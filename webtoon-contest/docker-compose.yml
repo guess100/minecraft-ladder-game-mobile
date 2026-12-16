@@ -1,7 +1,8 @@
+# 미리 불러온(docker load) 이미지로만 실행합니다. 인터넷에서 이미지를 받지 않습니다.
 services:
   webtoon-contest:
-    build: .
-    image: webtoon-contest:latest
+    image: webtoon-contest:1.0.0
+    pull_policy: never
     container_name: webtoon-contest
     restart: unless-stopped
     ports:
@@ -24,3 +25,4 @@ services:
 
 volumes:
   webtoon-data:
+    name: webtoon-contest-data

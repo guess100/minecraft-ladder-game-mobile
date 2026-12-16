@@ -9,34 +9,41 @@ Docker 컨테이너 하나로 동작하고, 접속 포트는 **38090** 입니다
 | `http://서버IP:38090/entry/번호` | 모든 직원 | 웹툰 전체를 세로 스크롤로 감상하고 투표 |
 | `http://서버IP:38090/admin` | **관리자만** | 작품 등록·수정·삭제·순서 변경, 투표 현황·명단·CSV, 투표 열기/닫기·마감 시각·결과 공개 |
 
-실행 중에는 외부 인터넷이 필요 없습니다 (글꼴은 PC에 설치된 시스템 글꼴, CDN 사용 안 함). 사내망 전용 서버에 올려도 됩니다.
+**사내망(이미지 pull 불가) 전용으로 배포합니다.** 실행 이미지를 zip에 넣어 `docker load`로 불러오므로
+서버에서는 인터넷, `docker pull`, 다른 이미지(nginx·busybox 포함)가 필요 없습니다.
+실행 중에도 외부로 접속하지 않습니다 (글꼴은 PC에 설치된 시스템 글꼴, CDN 사용 안 함).
 
 ---
 
-## 1. 실행하기 (Docker)
+## 1. 실행하기 (사내 서버, 인터넷 불필요)
 
-필요한 것: Docker, Docker Compose. 처음 빌드할 때만 인터넷이 필요합니다(Node 이미지·패키지 다운로드).
+배포 파일: `webtoon-contest-<버전>-offline.zip` (실행 이미지 + 설정 + 소스). 자세한 순서는 zip 안의 **`실행방법.txt`**.
+서버 조건: x86_64 Linux, Docker 20.10 이상 (Docker Compose 가 없으면 `실행방법.txt` 부록 A의 `docker run` 방법).
 
 ```bash
-cd webtoon-contest
-cp .env.example .env        # .env 를 열어 ADMIN_PASSWORD 를 정하세요
-docker compose up -d --build
+unzip webtoon-contest-1.0.0-offline.zip && cd webtoon-contest
+sudo docker load -i image/webtoon-contest-image.tar     # 파일에서 이미지 불러오기 (pull 아님)
+cp .env.example .env                                   # ADMIN_PASSWORD 를 정하세요
+sudo docker compose up -d                              # --build 는 붙이지 않습니다
 ```
 
 - 직원 접속: `http://서버IP:38090`
 - 관리자: `http://서버IP:38090/admin`
-- 로그 보기: `docker compose logs -f`
-- 중지: `docker compose down` (작품·투표 데이터는 그대로 남습니다)
+- 로그 보기: `sudo docker compose logs -f`
+- 중지: `sudo docker compose down` (작품·투표 데이터는 그대로 남습니다)
 - 서버 방화벽에서 **38090 포트**를 열어 주세요.
 - 포트를 바꾸려면 `docker-compose.yml` 의 `"38090:38090"` 에서 **왼쪽 숫자**만 바꾸면 됩니다.
+- `docker-compose.yml` 은 `pull_policy: never` 라서 인터넷에서 이미지를 받으려고 시도하지 않습니다.
 
-Compose 없이 실행할 때:
+### 배포 zip 만들기 (인터넷이 되는 x86_64 Linux PC)
 
 ```bash
-docker build -t webtoon-contest .
-docker run -d --name webtoon-contest --restart unless-stopped \
-  -p 38090:38090 -e ADMIN_PASSWORD='비밀번호' -v webtoon-data:/data webtoon-contest
+sh scripts/build-offline-package.sh
+# → dist/webtoon-contest-<버전>-offline.zip
 ```
+
+이미지를 빌드(`node:22-alpine` 기반, 패키지 설치 포함)하고 `docker save` 로 저장한 뒤 실행 파일·안내문과 함께 묶습니다.
+새 버전을 낼 때는 `docker-compose.yml` 의 `image: webtoon-contest:<버전>` 을 올린 뒤 다시 실행하세요.
 
 ## 2. 관리자
 
@@ -64,7 +71,7 @@ docker run -d --name webtoon-contest --restart unless-stopped \
 **샘플 작품으로 먼저 둘러보기** (작품이 하나도 없을 때만 들어가며, 관리자 화면에서 지우면 됩니다):
 
 ```bash
-docker compose exec webtoon-contest npm run seed:demo
+sudo docker compose exec webtoon-contest node scripts/seed-demo.js
 ```
 
 ## 4. 투표 규칙
@@ -79,7 +86,7 @@ docker compose exec webtoon-contest npm run seed:demo
 
 - 여러 직원이 **공유기/NAT 하나 뒤에** 있으면(일부 Wi-Fi, VPN 등) 서버에는 모두 같은 IP로 보여 **한 명만 투표**할 수 있습니다.
   사내망에서 서버에 바로 접속하면 보통 PC마다 IP가 달라 문제가 없지만, **오픈 전에 PC 두 대 이상으로 꼭 리허설**해 보세요.
-  문제가 되면 `.env` 에서 `IP_LIMIT=off` 로 바꾸면 사번 중복만 막습니다.
+  문제가 되면 `.env` 에서 `IP_LIMIT=off` 로 바꾸고 `sudo docker compose up -d` 하면 사번 중복만 막습니다.
 - 사번이 진짜 본인 것인지는 확인하지 않습니다. 필요하면 명단 CSV로 사후 확인하세요.
 
 ### IP가 모두 같게 찍힐 때
@@ -121,24 +128,23 @@ docker compose exec webtoon-contest npm run seed:demo
 
 ## 6. 데이터와 백업
 
-모든 데이터는 도커 볼륨 `webtoon-data` (컨테이너 안 `/data`)에 있습니다.
+모든 데이터는 도커 볼륨 `webtoon-contest-data` (컨테이너 안 `/data`)에 있습니다.
 
 - `contest.db` — 작품·투표·설정 (SQLite)
 - `uploads/` — 원고·표지·미리보기 이미지
 - `admin-password.txt` — 자동 생성된 관리자 비밀번호 (지정했다면 없음)
 
-백업 (잠깐 멈췄다가 압축):
+백업 (추가 이미지 없이 프로그램 이미지의 `tar` 사용, 현재 폴더에 `webtoon-backup.tgz` 생성):
 
 ```bash
-docker compose stop
-docker run --rm -v webtoon-contest_webtoon-data:/data -v "$PWD":/backup alpine \
-  tar czf /backup/webtoon-backup.tgz -C /data .
-docker compose start
+sudo docker compose stop
+sudo docker run --rm --user root -v webtoon-contest-data:/data -v "$PWD":/backup \
+  webtoon-contest:1.0.0 tar czf /backup/webtoon-backup.tgz -C /data .
+sudo docker compose start
 ```
 
-> 볼륨 이름은 `폴더이름_webtoon-data` 입니다. `docker volume ls` 로 확인하세요.
-
-공모전을 완전히 처음부터 다시 하려면 `docker compose down -v` (**작품과 투표가 모두 지워집니다**).
+복원은 `실행방법.txt` 의 "백업 / 복원" 을 보세요.
+공모전을 완전히 처음부터 다시 하려면 `sudo docker compose down -v` (**작품과 투표가 모두 지워집니다**).
 
 ## 7. Docker 없이 실행 (개발용)
 
@@ -155,14 +161,18 @@ ADMIN_PASSWORD='비밀번호' npm start      # http://localhost:38090
 
 ```
 webtoon-contest/
-├── Dockerfile, docker-compose.yml, .env.example
+├── Dockerfile               이미지 빌드 (빌드할 때만 인터넷 필요)
+├── docker-compose.yml       불러온 이미지로 실행 (pull 안 함)
+├── .env.example, 실행방법.txt
 ├── src/
 │   ├── server.js    페이지·API (Express). 관리자 API는 전부 로그인 검사
 │   ├── db.js        SQLite(node:sqlite) 스키마
 │   ├── auth.js      관리자 로그인(서명 쿠키), 시도 횟수 제한
 │   └── images.js    이미지 저장, 카드용 미리보기 생성(sharp)
 ├── public/          화면 — index(목록) · entry(감상) · admin(관리자)
-└── scripts/seed-demo.js   샘플 작품 등록
+└── scripts/
+    ├── build-offline-package.sh   사내망 배포용 zip 만들기
+    └── seed-demo.js               샘플 작품 등록
 ```
 
 디자인은 첨부된 디자인 가이드(Apple 스타일)를 따릅니다: 흰색·파치먼트(#f5f5f7)·다크 타일을 번갈아 쓰는 전면 섹션,
