@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>작품 보기</title>
+  <meta name="theme-color" content="#000000">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+  <header class="gnav">
+    <div class="gnav-inner">
+      <a class="gnav-brand" href="/">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 7h6M9 11h6M9 15h3"/></svg>
+        <span>웹툰 공모전</span>
+      </a>
+      <nav class="gnav-links" aria-label="주요 메뉴">
+        <a href="/#entries">‹ 전체 작품</a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="subnav">
+    <div class="subnav-inner">
+      <span class="subnav-title" id="subnav-title">작품 보기</span>
+      <div class="subnav-actions">
+        <button class="btn btn-sm" type="button" id="subnav-vote" hidden>투표하기</button>
+      </div>
+    </div>
+    <div class="progress" id="progress"></div>
+  </div>
+
+  <main id="main">
+    <section class="tile tile-light viewer-head center">
+      <div class="tile-inner">
+        <p class="eyebrow caption-strong muted" id="eyebrow">&nbsp;</p>
+        <h1 class="display-lg" id="title">불러오는 중…</h1>
+        <p class="tagline author" id="author"></p>
+        <p class="desc" id="desc"></p>
+        <div class="cta-row" id="head-cta" hidden>
+          <button class="btn" type="button" id="head-vote">투표하기</button>
+          <a class="btn btn-secondary" href="#reader">감상 시작</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="reader" id="reader" aria-label="웹툰 본문">
+      <div class="reader-strip" id="strip"></div>
+    </section>
+
+    <section class="tile tile-dark center on-dark viewer-end" id="end" hidden>
+      <div class="tile-inner">
+        <h2 class="display-lg">재미있게 보셨나요?</h2>
+        <p class="lead" id="end-lead">마음에 들었다면 이 작품에 한 표를 보내 주세요.</p>
+        <div class="cta-row">
+          <button class="btn btn-lg" type="button" id="end-vote">이 작품에 투표하기</button>
+        </div>
+        <p class="status-pill" id="end-status" style="justify-content:center;margin-top:20px"></p>
+        <nav class="pager" id="pager" aria-label="다른 작품"></nav>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="footer-inner">
+      <span id="footer-title">사내 웹툰 공모전</span>
+      <a href="/">전체 작품 보기</a>
+    </div>
+  </footer>
+
+  <script src="/js/common.js"></script>
+  <script src="/js/entry.js"></script>
+</body>
+</html>

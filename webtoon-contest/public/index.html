@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>사내 웹툰 공모전</title>
+  <meta name="theme-color" content="#000000">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+  <header class="gnav">
+    <div class="gnav-inner">
+      <a class="gnav-brand" href="/">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 7h6M9 11h6M9 15h3"/></svg>
+        <span>웹툰 공모전</span>
+      </a>
+      <nav class="gnav-links" aria-label="주요 메뉴">
+        <a href="#entries">출품작</a>
+        <a href="#how">참여 방법</a>
+        <a href="#results" id="nav-results" hidden>결과</a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="subnav">
+    <div class="subnav-inner">
+      <a class="subnav-title" href="/" id="subnav-title">사내 웹툰 공모전</a>
+      <div class="subnav-actions">
+        <a class="subnav-link" href="#entries">출품작</a>
+        <a class="subnav-link" href="#how">참여 방법</a>
+        <a class="btn btn-sm" href="#entries" id="subnav-cta">투표하기</a>
+      </div>
+    </div>
+  </div>
+
+  <main>
+    <section class="tile tile-light hero center" aria-labelledby="hero-title">
+      <div class="tile-inner">
+        <div id="hero-status" class="eyebrow"></div>
+        <h1 class="hero-display" id="hero-title">사내 웹툰 공모전</h1>
+        <p class="lead" id="hero-subtitle"></p>
+        <div class="cta-row">
+          <a class="btn" href="#entries">작품 보러 가기</a>
+          <a class="btn btn-secondary" href="#how">참여 방법</a>
+        </div>
+        <div class="shelf" id="shelf" aria-hidden="true"></div>
+      </div>
+    </section>
+
+    <section class="tile tile-parchment" id="entries" aria-labelledby="entries-title">
+      <div class="tile-inner">
+        <div class="section-head">
+          <h2 class="display-md" id="entries-title">출품작</h2>
+          <p class="caption muted" id="entries-meta">불러오는 중…</p>
+        </div>
+        <div class="grid" id="grid">
+          <div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="tile tile-light center" id="results" aria-labelledby="results-title" hidden>
+      <div class="tile-inner">
+        <h2 class="display-lg" id="results-title">투표 결과</h2>
+        <p class="caption muted" id="results-meta" style="margin:12px 0 40px"></p>
+        <ol class="ranking" id="ranking"></ol>
+      </div>
+    </section>
+
+    <section class="tile tile-dark center on-dark" id="how" aria-labelledby="how-title">
+      <div class="tile-inner">
+        <h2 class="display-lg" id="how-title">한 사람, 한 표.</h2>
+        <p class="lead-airy" style="margin-top:14px;color:var(--body-muted)">작품을 끝까지 감상하고, 가장 마음을 움직인 이야기에 투표해 주세요.</p>
+        <ol class="steps">
+          <li><span class="step-no">01</span><h3>미리보기로 둘러보기</h3><p>카드에 마우스를 올리면 첫 장면이 천천히 흘러가요. 휴대폰에서는 화면에 보이는 카드가 자동으로 움직여요.</p></li>
+          <li><span class="step-no">02</span><h3>눌러서 전체 감상</h3><p>카드를 누르면 웹툰 전체를 세로 스크롤로 볼 수 있어요.</p></li>
+          <li><span class="step-no">03</span><h3>이름·사번으로 투표</h3><p>마음에 드는 작품의 <strong>투표하기</strong>를 누르고 이름과 사번을 입력하면 끝이에요.</p></li>
+        </ol>
+        <ul class="rules" id="rules">
+          <li>· 투표는 한 사람당 한 번만 할 수 있어요.</li>
+          <li id="rule-ip">· 같은 PC(IP)에서는 한 번만 투표할 수 있어요.</li>
+          <li>· 제출한 투표는 바꿀 수 없어요.</li>
+        </ul>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="footer-inner">
+      <span id="footer-title">사내 웹툰 공모전</span>
+      <a href="/admin">관리자</a>
+    </div>
+  </footer>
+
+  <script src="/js/common.js"></script>
+  <script src="/js/home.js"></script>
+</body>
+</html>

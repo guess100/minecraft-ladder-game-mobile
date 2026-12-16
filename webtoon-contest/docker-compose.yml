@@ -1,0 +1,26 @@
+services:
+  webtoon-contest:
+    build: .
+    image: webtoon-contest:latest
+    container_name: webtoon-contest
+    restart: unless-stopped
+    ports:
+      - "38090:38090"
+    environment:
+      # 관리자 비밀번호. 비워 두면 첫 실행 때 자동 생성되어 로그에 찍힙니다 (docker compose logs).
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      # 같은 IP에서 두 번 투표 못 하게 막기 (on/off)
+      IP_LIMIT: ${IP_LIMIT:-on}
+      # nginx 등 리버스 프록시 뒤에 둘 때만 설정 (README 참고)
+      TRUST_PROXY: ${TRUST_PROXY:-}
+      DISPLAY_TZ: ${DISPLAY_TZ:-Asia/Seoul}
+      # 업로드 한도: 이미지 한 장 최대 MB, 작품당 최대 장수
+      MAX_FILE_MB: ${MAX_FILE_MB:-50}
+      MAX_PAGES: ${MAX_PAGES:-300}
+      # HTTPS 로만 운영할 때 1 (관리자 쿠키를 HTTPS 전용으로)
+      COOKIE_SECURE: ${COOKIE_SECURE:-}
+    volumes:
+      - webtoon-data:/data
+
+volumes:
+  webtoon-data:

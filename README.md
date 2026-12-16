@@ -63,3 +63,7 @@
 | 인프라 | Node.js + Socket.IO 서버, 로그인·유료 이용권 | 서버 없음(WebRTC + 공개 MQTT 중계), 무료·정적 호스팅 |
 
 ※ 화면 구성과 흐름만 참고했고, 코드·이미지·브랜드는 사용하지 않았습니다.
+
+## 함께 들어 있는 앱: 사내 웹툰 공모전 투표
+
+[`webtoon-contest/`](webtoon-contest/) 폴더는 별도의 서버 앱입니다 (Docker, 포트 38090). 출품작 미리보기·감상, 이름·사번 투표(IP·사번 중복 방지), 관리자 전용 작품 관리를 제공합니다. 실행 방법은 [`webtoon-contest/README.md`](webtoon-contest/README.md)를 보세요.
