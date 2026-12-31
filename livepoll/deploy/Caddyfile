@@ -1,0 +1,6 @@
+# /etc/caddy/Caddyfile 예시. 도메인만 바꾸면 인증서 발급·갱신은 Caddy가 알아서 한다.
+# 인터넷에 여는 포트는 443 하나(인증서 발급 확인용 80 포함)면 된다.
+poll.example.com {
+	encode gzip
+	reverse_proxy 127.0.0.1:3000
+}

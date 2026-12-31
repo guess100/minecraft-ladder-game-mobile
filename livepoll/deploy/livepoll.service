@@ -1,0 +1,29 @@
+# /etc/systemd/system/livepoll.service 로 복사한 뒤:
+#   sudo systemctl daemon-reload && sudo systemctl enable --now livepoll
+[Unit]
+Description=LivePoll (실시간 청중 참여 도구)
+After=network.target
+
+[Service]
+Type=simple
+User=livepoll
+WorkingDirectory=/opt/livepoll
+ExecStart=/usr/bin/node server/index.js
+Restart=always
+RestartSec=3
+# 앞단 웹 서버(Caddy)만 접속하도록 내부 주소에서만 듣는다.
+Environment=HOST=127.0.0.1
+Environment=PORT=3000
+Environment=TRUST_PROXY=1
+Environment=DATA_DIR=/var/lib/livepoll
+# 처음 한 번만 쓰인다(계정이 하나도 없을 때 관리자 계정을 만든다). 만든 뒤에는 지워도 된다.
+# Environment=ADMIN_USER=admin
+# Environment=ADMIN_PASSWORD=여기에-긴-비밀번호
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/livepoll
+
+[Install]
+WantedBy=multi-user.target

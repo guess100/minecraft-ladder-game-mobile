@@ -488,6 +488,7 @@ class Manager {
     this.db = db;
     this.live = new Map(); // id -> LiveSession
     this.byCode = new Map(); // code -> LiveSession
+    this.ended = new Map(); // code -> {s, until}
     this.banned = [];
     this.isBanned = (text) => {
       const t = String(text).toLowerCase().replace(/\s+/g, '');
@@ -501,6 +502,8 @@ class Manager {
     }
     this.tick = setInterval(() => {
       for (const s of this.live.values()) s.checkOnline();
+      const t = Date.now();
+      for (const [code, e] of this.ended) if (e.until < t) this.ended.delete(code);
     }, 3000);
     this.tick.unref();
   }
@@ -511,7 +514,7 @@ class Manager {
   newCode() {
     for (let i = 0; i < 200; i++) {
       const code = String(100000 + require('node:crypto').randomInt(900000));
-      if (!this.byCode.has(code)) return code;
+      if (!this.byCode.has(code) && !this.ended.has(code)) return code;
     }
     throw new HttpError(503, '참가 코드를 만들 수 없습니다. 잠시 후 다시 시도해 주세요.');
   }
@@ -533,6 +536,15 @@ class Manager {
   forget(s) {
     this.live.delete(s.id);
     if (this.byCode.get(s.code) === s) this.byCode.delete(s.code);
+    // 폴링으로 참가한 기기도 "끝났습니다"를 받을 수 있게 10분 동안 코드를 기억한다.
+    this.ended.set(s.code, { s, until: Date.now() + 10 * 60 * 1000 });
+  }
+  // 방금 끝난 발표에 이미 참가했던 기기인지 확인한다. 맞으면 {s, pid}.
+  endedFor(code, token) {
+    const e = this.ended.get(String(code));
+    if (!e || typeof token !== 'string') return null;
+    const pid = e.s.byToken.get(sha(token));
+    return pid ? { s: e.s, pid } : null;
   }
   // 종료된 회차도 결과를 볼 수 있게 읽기 전용으로 불러온다.
   load(id) {

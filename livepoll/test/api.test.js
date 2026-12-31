@@ -360,3 +360,18 @@ test('서버를 다시 띄워도 진행 상태와 응답이 남는다', async ()
   await a2.close();
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test('한 주소에서 새 기기가 너무 많이 참가하면 막는다', async () => {
+  const a3 = createApp({ memory: true, quiet: true, env: { ADMIN_USER: 'admin', ADMIN_PASSWORD: 'admin-pass-1234', JOIN_PER_IP: '2' } });
+  await new Promise((r) => a3.server.listen(0, '127.0.0.1', r));
+  const b3 = `http://127.0.0.1:${a3.server.address().port}`;
+  const u = a3.db.get('SELECT * FROM users LIMIT 1');
+  a3.db.run('INSERT INTO presentations(id, owner_id, title, settings, slides, created_at, updated_at) VALUES(?,?,?,?,?,?,?)', 'p1', u.id, '제한', '{}', JSON.stringify(require('../server/types').cleanSlides(SLIDES.slice(0, 1))), 1, 1);
+  const s = a3.mgr.start(u, a3.db.get("SELECT * FROM presentations WHERE id='p1'"));
+  const st = (n) => fetch(`${b3}/api/play/${s.code}/state`, { headers: { 'x-device-token': tok(n) } }).then((r) => r.status);
+  assert.equal(await st(1), 200);
+  assert.equal(await st(2), 200);
+  assert.equal(await st(3), 429, '세 번째 새 기기는 거절');
+  assert.equal(await st(1), 200, '이미 참가한 기기는 계속 쓸 수 있다');
+  await a3.close();
+});

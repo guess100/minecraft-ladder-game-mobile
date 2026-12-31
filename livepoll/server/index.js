@@ -46,6 +46,12 @@ function createApp(opts = {}) {
   const wrongCode = new RateLimiter(40, 5 * 60 * 1000);
   const playLimiter = new RateLimiter(240, 60 * 1000); // 기기 토큰당
   const authLimiter = new RateLimiter(60, 60 * 1000); // 로그인·가입 요청, 주소당
+  // 한 주소에서 새로 참가할 수 있는 기기 수(10분당). 가짜 참가자로 자리를 채우는 것을 막는다.
+  const joinLimiter = new RateLimiter(Number(env.JOIN_PER_IP) || 1000, 10 * 60 * 1000);
+  const joinSession = (s, token, ip) => {
+    if (typeof token === 'string' && !s.byToken.has(sha(token)) && !joinLimiter.hit(ip)) throw new HttpError(429, '이 네트워크에서 참가한 기기가 너무 많습니다. 잠시 후 다시 시도해 주세요.');
+    return s.join(token);
+  };
 
   const ipOf = (req) => {
     if (trustProxy && req.headers['x-forwarded-for']) return String(req.headers['x-forwarded-for']).split(',')[0].trim();
@@ -246,7 +252,7 @@ function createApp(opts = {}) {
     const s = playSession(req, params, ip);
     const token = String(req.headers['x-device-token'] || '');
     if (!playLimiter.hit(sha(token).slice(0, 16))) throw new HttpError(429, '요청이 너무 많습니다.');
-    const pid = s.join(token);
+    const pid = joinSession(s, token, ip);
     s.touchPoll(pid);
     return { s, pid };
   };
@@ -256,6 +262,8 @@ function createApp(opts = {}) {
     return { ok: true, title: s.title };
   });
   route('GET', '/api/play/:code/state', {}, ({ req, res, params, query, ip }) => {
+    const done = mgr.endedFor(params.code, String(req.headers['x-device-token'] || ''));
+    if (done) return done.s.stateFor(done.pid);
     const { s, pid } = playJoin(req, params, ip);
     if (query.get('v') === String(s.pv)) {
       res.writeHead(204, { 'Cache-Control': 'no-store' });
@@ -452,11 +460,13 @@ function createApp(opts = {}) {
           if (session) session.detach(pid, ws);
           session = null;
           const s = mgr.byCode.get(String(m.code));
+          const done = s ? null : mgr.endedFor(m.code, m.token);
+          if (done) return send(done.s.stateFor(done.pid));
           if (!s) {
             const allowed = wrongCode.hit(ip);
             return send({ type: 'gone', message: allowed ? '진행 중인 발표를 찾을 수 없습니다. 코드를 확인해 주세요.' : '잘못된 코드를 너무 많이 입력했습니다. 잠시 후 다시 시도해 주세요.' });
           }
-          pid = s.join(m.token);
+          pid = joinSession(s, m.token, ip);
           session = s;
           s.attach(pid, ws);
           return send(s.stateFor(pid));
