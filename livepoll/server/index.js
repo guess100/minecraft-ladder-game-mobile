@@ -1,0 +1,539 @@
+'use strict';
+// 서버 본체: 화면 파일 제공, HTTP API, 참가자 WebSocket.
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const { WebSocketServer } = require('ws');
+const { rid, sha, cleanText, HttpError, bad, RateLimiter } = require('./util');
+const dbOpen = require('./db').open;
+const createAuth = require('./auth');
+const { Manager } = require('./live');
+const T = require('./types');
+const { rawCsv, summaryCsv } = require('./export');
+const { runMaintenance, DEFAULT_RETENTION_DAYS } = require('./maintenance');
+
+const PUBLIC_DIR = path.join(__dirname, '..', 'public');
+const PAGES = new Set(['login', 'signup', 'app', 'edit', 'present', 'results', 'remote', 'admin', 'check', 'play']);
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.txt': 'text/plain; charset=utf-8' };
+const IMAGE_TYPES = {
+  'image/png': (b) => b.length > 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47,
+  'image/jpeg': (b) => b.length > 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff,
+  'image/gif': (b) => b.length > 6 && b.subarray(0, 3).toString('latin1') === 'GIF',
+  'image/webp': (b) => b.length > 12 && b.subarray(0, 4).toString('latin1') === 'RIFF' && b.subarray(8, 12).toString('latin1') === 'WEBP',
+};
+const MAX_PRESENTATIONS = 200;
+
+function createApp(opts = {}) {
+  const env = opts.env || process.env;
+  const dataDir = opts.dataDir || env.DATA_DIR || path.join(__dirname, '..', 'data');
+  if (!opts.memory) fs.mkdirSync(dataDir, { recursive: true });
+  const db = dbOpen(opts.memory ? ':memory:' : path.join(dataDir, 'livepoll.db'));
+  const auth = createAuth(db);
+  const mgr = new Manager(db);
+  const trustProxy = env.TRUST_PROXY === '1';
+  const log = opts.quiet ? () => {} : (m) => console.log(`[${new Date().toISOString()}] ${m}`);
+
+  const admin = auth.bootstrapAdmin(env);
+  if (admin && !opts.quiet) {
+    console.log('==============================================');
+    console.log(' 관리자 계정을 만들었습니다.');
+    console.log(`   아이디: ${admin.login}`);
+    if (admin.generated) console.log(`   비밀번호: ${admin.password}  (지금만 표시됩니다. 로그인 후 바꿔 주세요)`);
+    console.log('==============================================');
+  }
+
+  // 주소 하나에서 많은 참가자가 들어올 수 있으므로(회사·통신사 공유 주소) 주소 기준 한도는 넉넉하게 둔다.
+  const wrongCode = new RateLimiter(40, 5 * 60 * 1000);
+  const playLimiter = new RateLimiter(240, 60 * 1000); // 기기 토큰당
+  const authLimiter = new RateLimiter(60, 60 * 1000); // 로그인·가입 요청, 주소당
+
+  const ipOf = (req) => {
+    if (trustProxy && req.headers['x-forwarded-for']) return String(req.headers['x-forwarded-for']).split(',')[0].trim();
+    return req.socket.remoteAddress || '';
+  };
+  const isHttps = (req) => (trustProxy && req.headers['x-forwarded-proto'] === 'https') || !!req.socket.encrypted;
+  const sameOrigin = (req) => {
+    const o = req.headers.origin;
+    if (!o) return true;
+    try {
+      return new URL(o).host === req.headers.host;
+    } catch {
+      return false;
+    }
+  };
+
+  function securityHeaders(req, res) {
+    const host = req.headers.host || '';
+    res.setHeader('Content-Security-Policy', `default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' ws://${host} wss://${host}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    if (isHttps(req)) res.setHeader('Strict-Transport-Security', 'max-age=31536000');
+  }
+  function sendJson(res, status, obj) {
+    const body = JSON.stringify(obj);
+    res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Length': Buffer.byteLength(body) });
+    res.end(body);
+  }
+  function readBody(req, limit) {
+    return new Promise((resolve, reject) => {
+      const chunks = [];
+      let size = 0;
+      req.on('data', (c) => {
+        size += c.length;
+        if (size > limit) {
+          reject(new HttpError(413, '보낸 내용이 너무 큽니다.'));
+          req.destroy();
+        } else chunks.push(c);
+      });
+      req.on('end', () => resolve(Buffer.concat(chunks)));
+      req.on('error', reject);
+    });
+  }
+
+  // ---------- 경로 등록 ----------
+  const routes = [];
+  const route = (method, pattern, o, handler) => {
+    const keys = [];
+    const re = new RegExp('^' + pattern.replace(/:(\w+)/g, (_, k) => (keys.push(k), '([^/]+)')) + '$');
+    routes.push({ method, re, keys, o, handler });
+  };
+  const ownPresentation = (user, id) => {
+    const p = db.get('SELECT * FROM presentations WHERE id=?', id);
+    if (!p || p.owner_id !== user.id) throw new HttpError(404, '발표 자료를 찾을 수 없습니다.');
+    return p;
+  };
+  const ownSession = (user, id) => {
+    const s = mgr.load(id);
+    if (!s || s.ownerId !== user.id) throw new HttpError(404, '진행 회차를 찾을 수 없습니다.');
+    return s;
+  };
+  const cleanSettings = (raw) => {
+    const s = raw && typeof raw === 'object' ? raw : {};
+    return { autoOpen: s.autoOpen !== false, liveResults: s.liveResults !== false, names: !!s.names, qnaModeration: !!s.qnaModeration };
+  };
+  const presOut = (p) => ({ id: p.id, title: p.title, settings: cleanSettings(JSON.parse(p.settings)), slides: JSON.parse(p.slides), updatedAt: p.updated_at });
+
+  // --- 계정 ---
+  route('GET', '/api/me', {}, ({ user }) => {
+    if (!user) throw new HttpError(401, '로그인이 필요합니다.');
+    return { user };
+  });
+  route('POST', '/api/login', {}, ({ req, res, body, ip }) => {
+    if (!authLimiter.hit(ip)) throw new HttpError(429, '요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.');
+    const r = auth.login(body.login, body.password, ip);
+    res.setHeader('Set-Cookie', auth.cookieFor(r.token, isHttps(req), r.maxAge));
+    return { user: r.user };
+  });
+  route('POST', '/api/logout', {}, ({ req, res }) => {
+    auth.logout(req);
+    res.setHeader('Set-Cookie', auth.cookieFor('', isHttps(req), 0));
+    return { ok: true };
+  });
+  route('POST', '/api/signup', {}, ({ body, ip }) => {
+    if (!authLimiter.hit(ip)) throw new HttpError(429, '요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.');
+    auth.signup(body.invite, body.login, body.name, body.password);
+    return { ok: true };
+  });
+  route('POST', '/api/password', { auth: 'user' }, ({ user, body }) => {
+    auth.changePassword(user, body.old, body.new);
+    return { ok: true };
+  });
+
+  // --- 발표 자료 ---
+  route('GET', '/api/presentations', { auth: 'user' }, ({ user }) => ({
+    presentations: db.all('SELECT id, title, slides, updated_at FROM presentations WHERE owner_id=? ORDER BY updated_at DESC', user.id).map((p) => ({
+      id: p.id, title: p.title, updatedAt: p.updated_at, slideCount: JSON.parse(p.slides).length,
+    })),
+    sessions: db.all(
+      'SELECT s.id, s.presentation_id, s.title, s.code, s.status, s.started_at, s.ended_at, (SELECT COUNT(*) FROM participants p WHERE p.session_id = s.id) joined FROM sessions s WHERE s.owner_id=? ORDER BY s.started_at DESC LIMIT 300',
+      user.id
+    ).map((s) => ({ id: s.id, presentationId: s.presentation_id, title: s.title, code: s.code, status: s.status, startedAt: s.started_at, endedAt: s.ended_at, joined: s.joined })),
+  }));
+  route('POST', '/api/presentations', { auth: 'user' }, ({ user, body }) => {
+    if (db.get('SELECT COUNT(*) n FROM presentations WHERE owner_id=?', user.id).n >= MAX_PRESENTATIONS) throw bad(`발표 자료는 ${MAX_PRESENTATIONS}개까지 만들 수 있습니다.`);
+    const id = rid(9);
+    const now = Date.now();
+    const slides = [{ id: rid(6), type: 'choice', question: '', config: { options: ['', ''], multi: false } }];
+    db.run('INSERT INTO presentations(id, owner_id, title, settings, slides, created_at, updated_at) VALUES(?,?,?,?,?,?,?)', id, user.id, cleanText(body.title, 80) || '제목 없는 발표', JSON.stringify(cleanSettings({})), JSON.stringify(slides), now, now);
+    return { id };
+  });
+  route('GET', '/api/presentations/:id', { auth: 'user' }, ({ user, params }) => presOut(ownPresentation(user, params.id)));
+  route('PUT', '/api/presentations/:id', { auth: 'user', limit: 512 * 1024 }, ({ user, params, body }) => {
+    const p = ownPresentation(user, params.id);
+    const slides = T.cleanSlides(body.slides);
+    const title = cleanText(body.title, 80) || '제목 없는 발표';
+    db.run('UPDATE presentations SET title=?, settings=?, slides=?, updated_at=? WHERE id=?', title, JSON.stringify(cleanSettings(body.settings)), JSON.stringify(slides), Date.now(), p.id);
+    return presOut(db.get('SELECT * FROM presentations WHERE id=?', p.id));
+  });
+  route('DELETE', '/api/presentations/:id', { auth: 'user' }, ({ user, params }) => {
+    const p = ownPresentation(user, params.id);
+    db.run('DELETE FROM presentations WHERE id=?', p.id);
+    db.audit(user.id, 'presentation.delete', p.id);
+    return { ok: true };
+  });
+  route('POST', '/api/presentations/:id/duplicate', { auth: 'user' }, ({ user, params }) => {
+    const p = ownPresentation(user, params.id);
+    if (db.get('SELECT COUNT(*) n FROM presentations WHERE owner_id=?', user.id).n >= MAX_PRESENTATIONS) throw bad(`발표 자료는 ${MAX_PRESENTATIONS}개까지 만들 수 있습니다.`);
+    const id = rid(9);
+    const now = Date.now();
+    const slides = JSON.parse(p.slides).map((s) => ({ ...s, id: rid(6) }));
+    db.run('INSERT INTO presentations(id, owner_id, title, settings, slides, created_at, updated_at) VALUES(?,?,?,?,?,?,?)', id, user.id, (p.title + ' (복사본)').slice(0, 80), p.settings, JSON.stringify(slides), now, now);
+    return { id };
+  });
+  route('POST', '/api/images', { auth: 'user', raw: true, limit: 3 * 1024 * 1024 }, ({ req, user, body }) => {
+    const mime = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+    const check = IMAGE_TYPES[mime];
+    if (!check || !check(body)) throw bad('PNG, JPG, GIF, WebP 이미지만 올릴 수 있습니다.');
+    const id = rid(12);
+    db.run('INSERT INTO images(id, owner_id, mime, data, created_at) VALUES(?,?,?,?,?)', id, user.id, mime, body, Date.now());
+    return { id };
+  });
+
+  // --- 진행 회차 ---
+  route('POST', '/api/presentations/:id/sessions', { auth: 'user' }, ({ user, params }) => {
+    const p = ownPresentation(user, params.id);
+    const s = mgr.start(user, p);
+    db.audit(user.id, 'session.start', s.id);
+    return { id: s.id, code: s.code };
+  });
+  route('GET', '/api/host/sessions/:id/view', { auth: 'user' }, ({ user, params, query, res }) => {
+    const s = ownSession(user, params.id);
+    if (s.status !== 'live') return { v: s.v, id: s.id, status: 'ended', title: s.title };
+    if (query.get('v') === String(s.v)) {
+      res.writeHead(204, { 'Cache-Control': 'no-store' });
+      res.end();
+      return undefined;
+    }
+    return s.hostView(query.get('peek') === '1');
+  });
+  route('POST', '/api/host/sessions/:id/command', { auth: 'user' }, ({ user, params, body, query }) => {
+    const s = ownSession(user, params.id);
+    s.command(body || {});
+    if (body.type === 'end') db.audit(user.id, 'session.end', s.id);
+    if (s.status !== 'live') return { v: s.v, id: s.id, status: 'ended', title: s.title };
+    return s.hostView(query.get('peek') === '1');
+  });
+  route('GET', '/api/sessions/:id/results', { auth: 'user' }, ({ user, params }) => ownSession(user, params.id).results());
+  route('GET', '/api/sessions/:id/export', { auth: 'user' }, ({ user, params, query, res }) => {
+    const s = ownSession(user, params.id);
+    const kind = query.get('kind') === 'summary' ? 'summary' : 'raw';
+    const csv = kind === 'summary' ? summaryCsv(s) : rawCsv(s, query.get('protect') !== '0');
+    db.audit(user.id, 'session.export', `${s.id} ${kind}`);
+    const name = encodeURIComponent(`${s.title}-${kind === 'summary' ? '집계' : '응답목록'}.csv`);
+    res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="result.csv"; filename*=UTF-8''${name}`, 'Cache-Control': 'no-store' });
+    res.end(csv);
+    return undefined;
+  });
+  route('DELETE', '/api/sessions/:id', { auth: 'user' }, ({ user, params }) => {
+    const s = ownSession(user, params.id);
+    if (s.status === 'live') s.end();
+    db.run('DELETE FROM sessions WHERE id=?', s.id);
+    db.audit(user.id, 'session.delete', s.id);
+    return { ok: true };
+  });
+
+  // --- 참가자 (WebSocket이 안 되는 환경용 HTTPS 경로) ---
+  const playSession = (req, params, ip) => {
+    const s = mgr.byCode.get(params.code);
+    if (!s) {
+      if (!wrongCode.hit(ip)) throw new HttpError(429, '잘못된 코드를 너무 많이 입력했습니다. 잠시 후 다시 시도해 주세요.');
+      throw new HttpError(404, '진행 중인 발표를 찾을 수 없습니다. 코드를 확인해 주세요.');
+    }
+    return s;
+  };
+  const playJoin = (req, params, ip) => {
+    const s = playSession(req, params, ip);
+    const token = String(req.headers['x-device-token'] || '');
+    if (!playLimiter.hit(sha(token).slice(0, 16))) throw new HttpError(429, '요청이 너무 많습니다.');
+    const pid = s.join(token);
+    s.touchPoll(pid);
+    return { s, pid };
+  };
+  route('GET', '/api/play/:code', {}, ({ req, params, ip }) => {
+    if (!wrongCode.peek(ip)) throw new HttpError(429, '잘못된 코드를 너무 많이 입력했습니다. 잠시 후 다시 시도해 주세요.');
+    const s = playSession(req, params, ip);
+    return { ok: true, title: s.title };
+  });
+  route('GET', '/api/play/:code/state', {}, ({ req, res, params, query, ip }) => {
+    const { s, pid } = playJoin(req, params, ip);
+    if (query.get('v') === String(s.pv)) {
+      res.writeHead(204, { 'Cache-Control': 'no-store' });
+      res.end();
+      return undefined;
+    }
+    return s.stateFor(pid);
+  });
+  route('POST', '/api/play/:code/answer', {}, ({ req, params, body, ip }) => {
+    const { s, pid } = playJoin(req, params, ip);
+    return { ok: true, mine: s.answer(pid, body.slideId, body.value) };
+  });
+  route('POST', '/api/play/:code/name', {}, ({ req, params, body, ip }) => {
+    const { s, pid } = playJoin(req, params, ip);
+    s.setName(pid, body.nickname);
+    return s.stateFor(pid);
+  });
+  route('POST', '/api/play/:code/qna', {}, ({ req, params, body, ip }) => {
+    const { s, pid } = playJoin(req, params, ip);
+    s.qnaAction(pid, body.action, body.action === 'ask' ? body.text : body.id);
+    return s.stateFor(pid);
+  });
+
+  // --- 관리자 ---
+  route('GET', '/api/admin/overview', { auth: 'admin' }, () => ({
+    users: db.all('SELECT id, login, name, role, disabled, created_at FROM users ORDER BY created_at').map((u) => ({ id: u.id, login: u.login, name: u.name, role: u.role, disabled: !!u.disabled, createdAt: u.created_at })),
+    live: [...mgr.live.values()].map((s) => ({ id: s.id, title: s.title, code: s.code, owner: (db.get('SELECT login FROM users WHERE id=?', s.ownerId) || {}).login, participants: s.online(), startedAt: s.startedAt })),
+    settings: { retentionDays: db.setting('retentionDays', DEFAULT_RETENTION_DAYS), bannedWords: db.setting('bannedWords', []) },
+    audit: db.all('SELECT a.at, a.action, a.detail, u.login FROM audit_log a LEFT JOIN users u ON u.id = a.user_id ORDER BY a.id DESC LIMIT 200').map((a) => ({ at: a.at, action: a.action, detail: a.detail, login: a.login })),
+  }));
+  route('POST', '/api/admin/invites', { auth: 'admin' }, ({ user }) => ({ token: auth.createInvite(user) }));
+  route('PUT', '/api/admin/users/:id', { auth: 'admin' }, ({ user, params, body }) => {
+    const u = db.get('SELECT * FROM users WHERE id=?', params.id);
+    if (!u) throw new HttpError(404, '사용자를 찾을 수 없습니다.');
+    if (u.id === user.id) throw bad('자기 계정은 바꿀 수 없습니다.');
+    if (typeof body.disabled === 'boolean') {
+      db.run('UPDATE users SET disabled=? WHERE id=?', body.disabled ? 1 : 0, u.id);
+      if (body.disabled) db.run('DELETE FROM auth_sessions WHERE user_id=?', u.id);
+    }
+    if (body.role === 'admin' || body.role === 'presenter') db.run('UPDATE users SET role=? WHERE id=?', body.role, u.id);
+    db.audit(user.id, 'user.update', `${u.login} ${JSON.stringify({ disabled: body.disabled, role: body.role })}`);
+    return { ok: true };
+  });
+  route('PUT', '/api/admin/settings', { auth: 'admin' }, ({ user, body }) => {
+    const days = Math.round(Number(body.retentionDays));
+    if (!Number.isFinite(days) || days < 1 || days > 3650) throw bad('보존 기간은 1~3650일로 입력해 주세요.');
+    const words = (Array.isArray(body.bannedWords) ? body.bannedWords : []).map((w) => cleanText(w, 30)).filter(Boolean).slice(0, 1000);
+    db.setSetting('retentionDays', days);
+    db.setSetting('bannedWords', words);
+    mgr.loadBanned();
+    db.audit(user.id, 'settings.update', `보존 ${days}일, 금칙어 ${words.length}개`);
+    return { ok: true };
+  });
+  route('POST', '/api/admin/sessions/:id/end', { auth: 'admin' }, ({ user, params }) => {
+    const s = mgr.live.get(params.id);
+    if (!s) throw new HttpError(404, '진행 중인 회차가 아닙니다.');
+    s.end();
+    db.audit(user.id, 'session.end.admin', s.id);
+    return { ok: true };
+  });
+
+  // --- 사내 접속 시험 ---
+  let checkCounter = 0;
+  route('GET', '/api/check', {}, () => ({ n: ++checkCounter, now: Date.now() }));
+
+  // ---------- 요청 처리 ----------
+  async function serveStatic(req, res, pathname) {
+    let rel = pathname;
+    if (rel === '/') rel = '/index.html';
+    else if (/^\/j\/\d{6}$/.test(rel)) rel = '/play.html';
+    else if (PAGES.has(rel.slice(1))) rel = rel + '.html';
+    const m = /^\/img\/([A-Za-z0-9_-]{8,32})$/.exec(pathname);
+    if (m) {
+      const img = db.get('SELECT mime, data FROM images WHERE id=?', m[1]);
+      if (!img) return false;
+      res.writeHead(200, { 'Content-Type': img.mime, 'Cache-Control': 'private, max-age=86400', 'Content-Length': img.data.length });
+      res.end(Buffer.from(img.data));
+      return true;
+    }
+    const file = path.normalize(path.join(PUBLIC_DIR, rel));
+    if (!file.startsWith(PUBLIC_DIR + path.sep)) return false;
+    let st;
+    try {
+      st = await fs.promises.stat(file);
+    } catch {
+      return false;
+    }
+    if (!st.isFile()) return false;
+    const etag = `"${st.size.toString(36)}-${Math.round(st.mtimeMs).toString(36)}"`;
+    const headers = { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache', ETag: etag };
+    if (req.headers['if-none-match'] === etag) {
+      res.writeHead(304, headers);
+      res.end();
+      return true;
+    }
+    const buf = await fs.promises.readFile(file);
+    headers['Content-Length'] = buf.length;
+    res.writeHead(200, headers);
+    res.end(req.method === 'HEAD' ? undefined : buf);
+    return true;
+  }
+
+  async function handle(req, res) {
+    securityHeaders(req, res);
+    const url = new URL(req.url, 'http://x');
+    const pathname = decodeURIComponent(url.pathname);
+    if (!pathname.startsWith('/api/')) {
+      if (req.method !== 'GET' && req.method !== 'HEAD') throw new HttpError(405, '허용되지 않는 요청입니다.');
+      if (await serveStatic(req, res, pathname)) return;
+      throw new HttpError(404, '페이지를 찾을 수 없습니다.');
+    }
+    for (const r of routes) {
+      if (r.method !== req.method) continue;
+      const m = r.re.exec(pathname);
+      if (!m) continue;
+      const params = {};
+      r.keys.forEach((k, i) => (params[k] = m[i + 1]));
+      const mutating = req.method !== 'GET';
+      if (mutating && !sameOrigin(req)) throw new HttpError(403, '다른 사이트에서 보낸 요청은 받지 않습니다.');
+      const user = auth.userFromRequest(req);
+      if (r.o.auth && !user) throw new HttpError(401, '로그인이 필요합니다.');
+      if (r.o.auth === 'admin' && user.role !== 'admin') throw new HttpError(403, '관리자만 쓸 수 있습니다.');
+      let body = {};
+      if (mutating) {
+        const buf = await readBody(req, r.o.limit || 64 * 1024);
+        if (r.o.raw) body = buf;
+        else {
+          if (buf.length && !String(req.headers['content-type'] || '').startsWith('application/json')) throw new HttpError(415, 'JSON 형식으로 보내 주세요.');
+          try {
+            body = buf.length ? JSON.parse(buf.toString('utf8')) : {};
+          } catch {
+            throw bad('요청 형식이 올바르지 않습니다.');
+          }
+          if (!body || typeof body !== 'object' || Array.isArray(body)) throw bad('요청 형식이 올바르지 않습니다.');
+        }
+      }
+      const out = await r.handler({ req, res, params, query: url.searchParams, body, user, ip: ipOf(req) });
+      if (out !== undefined) sendJson(res, 200, out);
+      return;
+    }
+    throw new HttpError(404, '없는 주소입니다.');
+  }
+
+  const server = http.createServer((req, res) => {
+    handle(req, res).catch((e) => {
+      if (res.headersSent) return res.end();
+      const status = e.status || 500;
+      if (status >= 500) log(`오류: ${req.method} ${req.url} ${e.stack || e}`);
+      if (req.url.startsWith('/api/')) sendJson(res, status, { error: status >= 500 ? '서버 오류가 발생했습니다.' : e.message });
+      else {
+        res.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end(status === 404 ? '페이지를 찾을 수 없습니다.' : e.message);
+      }
+    });
+  });
+  server.requestTimeout = 30000;
+  server.headersTimeout = 15000;
+
+  // ---------- 참가자 WebSocket ----------
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 8 * 1024 });
+  server.on('upgrade', (req, socket, head) => {
+    const { pathname } = new URL(req.url, 'http://x');
+    if (pathname !== '/ws' || !sameOrigin(req)) {
+      socket.destroy();
+      return;
+    }
+    wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
+  });
+  wss.on('connection', (ws, req) => {
+    const ip = ipOf(req);
+    const limiter = { count: 0, reset: Date.now() + 10000 };
+    let session = null;
+    let pid = null;
+    ws.isAlive = true;
+    ws.on('pong', () => (ws.isAlive = true));
+    const send = (o) => ws.readyState === 1 && ws.send(JSON.stringify(o));
+    ws.on('message', (data) => {
+      const t = Date.now();
+      if (limiter.reset <= t) {
+        limiter.count = 0;
+        limiter.reset = t + 10000;
+      }
+      if (++limiter.count > 40) return send({ type: 'error', message: '요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.' });
+      let m;
+      try {
+        m = JSON.parse(data.toString('utf8'));
+      } catch {
+        return;
+      }
+      if (!m || typeof m !== 'object') return;
+      try {
+        if (m.t === 'ping') return send({ type: 'pong' });
+        if (m.t === 'join') {
+          if (session) session.detach(pid, ws);
+          session = null;
+          const s = mgr.byCode.get(String(m.code));
+          if (!s) {
+            const allowed = wrongCode.hit(ip);
+            return send({ type: 'gone', message: allowed ? '진행 중인 발표를 찾을 수 없습니다. 코드를 확인해 주세요.' : '잘못된 코드를 너무 많이 입력했습니다. 잠시 후 다시 시도해 주세요.' });
+          }
+          pid = s.join(m.token);
+          session = s;
+          s.attach(pid, ws);
+          return send(s.stateFor(pid));
+        }
+        if (!session) return send({ type: 'error', message: '먼저 참가해 주세요.' });
+        if (session.status !== 'live') return send(session.stateFor(pid));
+        if (m.t === 'answer') return send({ type: 'ack', slideId: m.slideId, mine: session.answer(pid, m.slideId, m.value) });
+        if (m.t === 'name') {
+          session.setName(pid, m.nickname);
+          return send(session.stateFor(pid));
+        }
+        if (m.t === 'qna') {
+          session.qnaAction(pid, m.action, m.action === 'ask' ? m.text : m.id);
+          return send(session.stateFor(pid));
+        }
+      } catch (e) {
+        if (!e.status) log('WebSocket 처리 오류: ' + (e.stack || e));
+        send({ type: 'error', for: m.t, message: e.status ? e.message : '처리 중 오류가 발생했습니다.' });
+        // 단계가 바뀌어 거절된 경우 최신 상태를 다시 보낸다.
+        if (e.status === 409 && session) send(session.stateFor(pid));
+      }
+    });
+    ws.on('close', () => {
+      if (session) session.detach(pid, ws);
+    });
+    ws.on('error', () => {});
+  });
+  const heartbeat = setInterval(() => {
+    for (const ws of wss.clients) {
+      if (!ws.isAlive) {
+        ws.terminate();
+        continue;
+      }
+      ws.isAlive = false;
+      ws.ping();
+    }
+  }, 30000);
+  heartbeat.unref();
+
+  // ---------- 유지보수 ----------
+  let daily = null;
+  if (!opts.memory) {
+    const run = () => {
+      try {
+        const r = runMaintenance(db, mgr, dataDir, log);
+        log(`유지보수 완료: 보존 ${r.retentionDays}일, 삭제 ${r.deleted}건`);
+      } catch (e) {
+        log('유지보수 실패: ' + e.message);
+      }
+    };
+    daily = setInterval(run, 24 * 3600000);
+    daily.unref();
+    setTimeout(run, 60000).unref();
+  }
+
+  function close() {
+    clearInterval(heartbeat);
+    clearInterval(daily);
+    mgr.stop();
+    for (const ws of wss.clients) ws.terminate();
+    server.closeAllConnections();
+    return new Promise((resolve) => server.close(() => {
+      db.close();
+      resolve();
+    }));
+  }
+  return { server, db, mgr, auth, close, admin };
+}
+
+if (require.main === module) {
+  const app = createApp();
+  const port = Number(process.env.PORT) || 3000;
+  const host = process.env.HOST || '0.0.0.0';
+  app.server.listen(port, host, () => console.log(`라이브폴 서버가 시작되었습니다: http://${host === '0.0.0.0' ? 'localhost' : host}:${port}`));
+  const stop = () => app.close().then(() => process.exit(0));
+  process.on('SIGINT', stop);
+  process.on('SIGTERM', stop);
+}
+
+module.exports = { createApp };

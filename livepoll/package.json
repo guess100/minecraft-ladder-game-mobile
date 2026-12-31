@@ -1,0 +1,17 @@
+{
+  "name": "livepoll",
+  "version": "1.0.0",
+  "private": true,
+  "description": "실시간 청중 참여 도구 (투표·워드클라우드·퀴즈·Q&A). 참가자는 WebSocket, 발표 화면은 HTTPS 폴링.",
+  "main": "server/index.js",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "start": "node server/index.js",
+    "test": "node --test test/api.test.js",
+    "load": "node test/load.js",
+    "e2e": "node test/e2e.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}
