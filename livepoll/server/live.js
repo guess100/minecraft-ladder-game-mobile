@@ -1,12 +1,45 @@
 'use strict';
 // 진행 회차 엔진: 진행 상태, 응답 접수, 집계, 참가자·발표 화면용 상태 만들기.
+//
+// 동작 모델
+//  - 시작 전에는 대기실. 발표자가 "다음"을 누르면 첫 슬라이드로 들어간다.
+//  - 투표형 슬라이드는 띄우는 즉시 응답을 받고, 결과를 바로 보여 준다. "다음"은 다음 슬라이드다.
+//    결과 숨김(hidden), 응답 닫기(closed), 정답 공개(shown)는 슬라이드마다 따로 켜고 끈다.
+//  - 퀴즈는 wait → open(제한 시간) → result(자동 공개) → board(순위표) 순서로 간다.
+const crypto = require('node:crypto');
 const { rid, sha, cleanText, HttpError, bad } = require('./util');
 const T = require('./types');
 
 const MAX_PARTICIPANTS = 3000;
 const MAX_QUESTIONS_PER_PERSON = 5;
 const POLL_ALIVE_MS = 9000;
-const POLL_TYPES = ['choice', 'wordcloud', 'open', 'scale', 'ranking'];
+const PEOPLE_MAX = 300;
+const MAX_TIMER_MS = 30 * 60 * 1000;
+const REACTIONS = ['heart', 'up', 'down', 'question', 'cat'];
+const THEMES = ['light', 'cream', 'lavender', 'dark', 'ocean', 'plum'];
+// public/js/avatars.js 의 캐릭터·배경·표정 수와 같아야 한다.
+const AVATAR = { kinds: 32, bgs: 8, moods: 4 };
+
+function cleanSettings(raw) {
+  const s = raw && typeof raw === 'object' ? raw : {};
+  const reactions = Array.isArray(s.reactions) ? REACTIONS.filter((r) => s.reactions.includes(r)) : REACTIONS.slice();
+  return {
+    theme: THEMES.includes(s.theme) ? s.theme : 'light',
+    reactions,
+    qna: s.qna === 'all' ? 'all' : 'slide',
+    qnaModeration: !!s.qnaModeration,
+    pace: s.pace === 'audience' ? 'audience' : 'presenter',
+    deviceResults: !!s.deviceResults,
+    names: !!s.names,
+    quizBoard: s.quizBoard === 'final' ? 'final' : 'each',
+  };
+}
+function cleanAvatar(v) {
+  const m = /^(\d{1,2})-(\d)-(\d)$/.exec(String(v || ''));
+  if (!m || Number(m[1]) >= AVATAR.kinds || Number(m[2]) >= AVATAR.bgs || Number(m[3]) >= AVATAR.moods) throw bad('캐릭터를 다시 골라 주세요.');
+  return `${Number(m[1])}-${m[2]}-${m[3]}`;
+}
+const newState = () => ({ started: false, index: 0, phase: 'open', closed: {}, hidden: {}, shown: {}, revealed: [], hiddenWords: {}, deadline: 0, openedAt: 0, timerMs: 0, highlight: null, qnaClosed: false });
 
 class LiveSession {
   constructor(mgr, row) {
@@ -20,32 +53,38 @@ class LiveSession {
     this.startedAt = row.started_at;
     this.endedAt = row.ended_at;
     this.slides = JSON.parse(row.slides);
-    this.settings = JSON.parse(row.settings || '{}');
-    this.needName = !!this.settings.names || this.slides.some((s) => s.type === 'quiz');
+    this.settings = cleanSettings(JSON.parse(row.settings || '{}'));
+    this.audience = this.settings.pace === 'audience';
+    this.lastQuiz = this.slides.map((s) => s.type).lastIndexOf('quiz');
     this.v = Date.now(); // 발표 화면용 버전
-    this.pv = this.v; // 참가자용 버전 (슬라이드·단계가 바뀔 때만 오른다)
-    this.participants = new Map(); // pid -> {id, nickname, seq, lastPoll}
+    this.pv = this.v; // 참가자용 버전 (슬라이드·단계가 바뀔 때 오른다)
+    this.peopleV = 1; // 입장자 목록 버전
+    this.participants = new Map(); // pid -> {id, nickname, avatar, seq, lastPoll, rxAt}
     this.byToken = new Map(); // token_hash -> pid
     this.conns = new Map(); // pid -> Set(ws)
-    this.responses = new Map(); // slideId -> Map(pid -> {id, pid, value, hidden, at})
+    this.responses = new Map(); // slideId -> Map(pid -> {id, pid, value, at})
     this.questions = new Map(); // id -> {id, pid, text, status, votes:Set, at}
+    this.ratings = new Map(); // pid -> stars
+    this.rx = Object.fromEntries(REACTIONS.map((r) => [r, 0])); // 반응 누적 수(메모리에만 둔다)
     this.timer = null;
-    this.qnaTimer = null;
+    this.pushTimer = null;
+    this.revealTimer = null;
     this.lastOnline = 0;
     this.boardCache = null;
 
-    for (const p of this.db.all('SELECT id, token_hash, nickname FROM participants WHERE session_id=? ORDER BY joined_at, rowid', this.id)) {
-      this.participants.set(p.id, { id: p.id, nickname: p.nickname, seq: this.participants.size + 1, lastPoll: 0 });
+    for (const p of this.db.all('SELECT id, token_hash, nickname, avatar FROM participants WHERE session_id=? ORDER BY joined_at, rowid', this.id)) {
+      this.participants.set(p.id, { id: p.id, nickname: p.nickname, avatar: p.avatar, seq: this.participants.size + 1, lastPoll: 0, rxAt: 0 });
       this.byToken.set(p.token_hash, p.id);
     }
-    for (const r of this.db.all('SELECT id, slide_id, participant_id, value, hidden, created_at FROM responses WHERE session_id=?', this.id)) {
-      this.bucket(r.slide_id).set(r.participant_id, { id: r.id, pid: r.participant_id, value: JSON.parse(r.value), hidden: !!r.hidden, at: r.created_at });
+    for (const r of this.db.all('SELECT id, slide_id, participant_id, value, created_at FROM responses WHERE session_id=?', this.id)) {
+      this.bucket(r.slide_id).set(r.participant_id, { id: r.id, pid: r.participant_id, value: JSON.parse(r.value), at: r.created_at });
     }
     for (const q of this.db.all('SELECT id, participant_id, text, status, votes, created_at FROM questions WHERE session_id=?', this.id)) {
       this.questions.set(q.id, { id: q.id, pid: q.participant_id, text: q.text, status: q.status, votes: new Set(JSON.parse(q.votes)), at: q.created_at });
     }
-    const st = row.state ? JSON.parse(row.state) : null;
-    this.state = st || { index: 0, phase: this.seq(this.slides[0])[0], resultsHidden: false, revealed: [], hiddenWords: {}, deadline: 0, openedAt: 0, highlight: null };
+    for (const r of this.db.all('SELECT participant_id, stars FROM ratings WHERE session_id=?', this.id)) this.ratings.set(r.participant_id, r.stars);
+    this.state = Object.assign(newState(), row.state ? JSON.parse(row.state) : null);
+    if (!row.state) this.state.phase = this.entryPhase(this.slides[0]);
     if (this.status === 'live') this.armTimer();
   }
 
@@ -61,19 +100,41 @@ class LiveSession {
   get slide() {
     return this.slides[this.state.index];
   }
-  seq(slide) {
-    const s = this.settings;
-    const pre = s.autoOpen === false ? ['wait'] : [];
-    switch (slide.type) {
-      case 'content':
-        return ['show'];
-      case 'qna':
-        return ['open', 'closed'];
-      case 'quiz':
-        return ['wait', 'open', 'closed', 'result', 'board'];
-      default:
-        return s.liveResults === false ? [...pre, 'open', 'closed', 'result'] : [...pre, 'open', 'result'];
-    }
+  isPoll(slide) {
+    return T.POLL_TYPES.includes(slide.type);
+  }
+  entryPhase(slide) {
+    if (slide.type === 'quiz') return this.state && this.state.revealed.includes(slide.id) ? 'result' : 'wait';
+    return slide.type === 'content' ? 'show' : 'open';
+  }
+  // 화면에 보여 줄 단계
+  displayPhase(slide) {
+    const st = this.state;
+    if (!st.started) return 'lobby';
+    if (slide.type === 'quiz') return slide === this.slide ? st.phase : st.revealed.includes(slide.id) ? 'result' : 'wait';
+    if (slide.type === 'content') return 'show';
+    return st.closed[slide.id] ? 'closed' : 'open';
+  }
+  canAnswer(slide) {
+    const st = this.state;
+    if (this.status !== 'live' || !st.started) return false;
+    if (slide.type === 'quiz') return slide === this.slide && st.phase === 'open';
+    if (!this.isPoll(slide) || st.closed[slide.id]) return false;
+    return this.audience || slide === this.slide;
+  }
+  isRevealed(slide) {
+    return slide.type === 'quiz' ? this.state.revealed.includes(slide.id) : !!this.state.shown[slide.id];
+  }
+  boardAfter(slide) {
+    return this.settings.quizBoard === 'each' || this.slides.indexOf(slide) === this.lastQuiz;
+  }
+  qnaVisible() {
+    return this.settings.qna === 'all' || this.slide.type === 'qna';
+  }
+  qnaAccepting() {
+    const st = this.state;
+    if (this.status !== 'live' || !st.started) return false;
+    return this.settings.qna === 'all' ? !st.qnaClosed : this.slide.type === 'qna' && !st.closed[this.slide.id];
   }
   save() {
     this.db.run('UPDATE sessions SET state=? WHERE id=?', JSON.stringify(this.state), this.id);
@@ -86,97 +147,167 @@ class LiveSession {
       this.pushAll();
     }
   }
+  // 자주 바뀌는 내용(질문 목록, 기기에 보여 주는 결과)은 1초에 한 번만 참가자에게 다시 보낸다.
+  pushSoon() {
+    if (this.pushTimer) return;
+    this.pushTimer = setTimeout(() => {
+      this.pushTimer = null;
+      if (this.status === 'live') {
+        this.pv++;
+        this.pushAll();
+      }
+    }, 1000);
+    this.pushTimer.unref();
+  }
   armTimer() {
     clearTimeout(this.timer);
     this.timer = null;
-    const st = this.state;
-    if (this.slide.type !== 'quiz' || st.phase !== 'open' || !st.deadline) return;
-    const left = st.deadline - Date.now();
-    const close = () => {
-      if (this.status === 'live' && this.state.phase === 'open' && this.slide.type === 'quiz') {
-        this.state.phase = 'closed';
-        this.save();
-        this.bump(true);
-      }
-    };
-    if (left <= 0) close();
+    if (!this.state.deadline) return;
+    const left = this.state.deadline - Date.now();
+    const fire = () => this.onDeadline();
+    if (left <= 0) fire();
     else {
-      this.timer = setTimeout(close, left + 30);
+      this.timer = setTimeout(fire, left + 30);
       this.timer.unref();
     }
   }
+  onDeadline() {
+    const st = this.state;
+    if (this.status !== 'live' || !st.deadline) return;
+    const slide = this.slide;
+    st.deadline = 0;
+    if (slide.type === 'quiz') {
+      if (st.phase === 'open') this.revealQuiz();
+    } else st.closed[slide.id] = true; // 카운트다운이 끝나면 응답을 닫는다
+    this.save();
+    this.bump(true);
+  }
 
   // ---------- 진행 조작 ----------
-  setPhase(phase) {
-    const st = this.state;
-    const slide = this.slide;
-    if (!this.seq(slide).includes(phase) && !(phase === 'wait' && POLL_TYPES.includes(slide.type))) throw bad('이 슬라이드에서 쓸 수 없는 단계입니다.');
-    st.phase = phase;
-    if (phase === 'open') {
-      st.openedAt = Date.now();
-      st.deadline = slide.type === 'quiz' ? st.openedAt + slide.config.seconds * 1000 : 0;
-    } else st.deadline = 0;
-    if (slide.type === 'quiz' && (phase === 'result' || phase === 'board') && !st.revealed.includes(slide.id)) st.revealed.push(slide.id);
-    this.armTimer();
-  }
-  firstPhaseFor(slide) {
-    const q = this.seq(slide);
-    if (slide.type === 'quiz' && this.state.revealed.includes(slide.id)) return 'result';
-    if (this.bucket(slide.id).size > 0 && q.includes('result')) return 'result';
-    return q[0];
-  }
   gotoSlide(i) {
     if (!Number.isInteger(i) || i < 0 || i >= this.slides.length) throw bad('없는 슬라이드입니다.');
-    this.state.index = i;
-    this.state.highlight = null;
-    this.state.resultsHidden = false;
-    this.setPhase(this.firstPhaseFor(this.slides[i]));
+    const st = this.state;
+    clearTimeout(this.revealTimer);
+    st.started = true;
+    st.index = i;
+    st.highlight = null;
+    st.deadline = 0;
+    st.timerMs = 0;
+    st.phase = this.entryPhase(this.slides[i]);
+    this.armTimer();
+  }
+  startQuiz() {
+    const st = this.state;
+    st.phase = 'open';
+    st.openedAt = Date.now();
+    st.timerMs = this.slide.config.seconds * 1000;
+    st.deadline = st.openedAt + st.timerMs;
+    this.armTimer();
+  }
+  revealQuiz() {
+    const st = this.state;
+    clearTimeout(this.revealTimer);
+    st.phase = 'result';
+    st.deadline = 0;
+    if (!st.revealed.includes(this.slide.id)) st.revealed.push(this.slide.id);
+    this.armTimer();
   }
   advance() {
-    const q = this.seq(this.slide);
-    const i = q.indexOf(this.state.phase);
-    if (i >= 0 && i < q.length - 1) this.setPhase(q[i + 1]);
-    else if (i < 0) this.setPhase(q[0]);
-    else if (this.state.index < this.slides.length - 1) this.gotoSlide(this.state.index + 1);
-    else return false;
-    return true;
+    const st = this.state;
+    if (!st.started) return this.gotoSlide(0);
+    const slide = this.slide;
+    if (slide.type === 'quiz') {
+      if (st.phase === 'wait') return this.startQuiz();
+      if (st.phase === 'open') return this.revealQuiz();
+      if (st.phase === 'result' && this.boardAfter(slide)) {
+        st.phase = 'board';
+        return undefined;
+      }
+    }
+    if (st.index < this.slides.length - 1) this.gotoSlide(st.index + 1);
+    return undefined;
   }
 
   command(cmd) {
     if (this.status !== 'live') throw new HttpError(409, '이미 종료된 진행입니다.');
     const st = this.state;
     const slide = this.slide;
+    const toggle = (map, want) => {
+      const on = typeof want === 'boolean' ? want : !map[slide.id];
+      if (on) map[slide.id] = true;
+      else delete map[slide.id];
+      return on;
+    };
     switch (cmd.type) {
       case 'next':
         this.advance();
         break;
       case 'prev':
-        if (st.index > 0) this.gotoSlide(st.index - 1);
+        if (st.started && st.index > 0) this.gotoSlide(st.index - 1);
         break;
       case 'goto':
         this.gotoSlide(cmd.index);
         break;
-      case 'phase':
-        this.setPhase(String(cmd.phase));
+      case 'reveal': // Enter: 퀴즈 시작·정답 공개, 투표형은 정답 표시 켜고 끄기
+        if (!st.started) this.gotoSlide(0);
+        else if (slide.type === 'quiz') {
+          if (st.phase === 'wait') this.startQuiz();
+          else if (st.phase === 'open') this.revealQuiz();
+        } else if (T.hasCorrect(slide)) toggle(st.shown, cmd.on);
         break;
-      case 'toggleResults':
-        st.resultsHidden = !st.resultsHidden;
+      case 'close': // 응답 닫기/다시 열기
+        if (!st.started) break;
+        if (this.isPoll(slide) || slide.type === 'qna') {
+          if (toggle(st.closed, cmd.on)) {
+            st.deadline = 0;
+            st.timerMs = 0;
+            this.armTimer();
+          }
+        }
         break;
+      case 'hide': // 결과 숨기기/보이기
+        if (this.isPoll(slide)) toggle(st.hidden, cmd.on);
+        break;
+      case 'timer': { // 카운트다운 더하기(초). 0이면 취소
+        if (!st.started || !this.isPoll(slide)) break;
+        const sec = Math.round(Number(cmd.seconds) || 0);
+        if (sec <= 0) {
+          st.deadline = 0;
+          st.timerMs = 0;
+        } else {
+          const now = Date.now();
+          delete st.closed[slide.id];
+          const base = st.deadline > now ? st.deadline : now;
+          st.deadline = Math.min(now + MAX_TIMER_MS, base + sec * 1000);
+          st.timerMs = st.deadline - now;
+        }
+        this.armTimer();
+        break;
+      }
       case 'reset': {
         this.db.run('DELETE FROM responses WHERE session_id=? AND slide_id=?', this.id, slide.id);
         this.responses.delete(slide.id);
         st.revealed = st.revealed.filter((x) => x !== slide.id);
         delete st.hiddenWords[slide.id];
-        this.setPhase(this.seq(slide)[0]);
+        delete st.closed[slide.id];
+        delete st.shown[slide.id];
+        st.deadline = 0;
+        st.timerMs = 0;
+        if (st.started) st.phase = this.entryPhase(slide);
+        this.armTimer();
         break;
       }
-      case 'hideResponse': {
-        for (const b of this.responses.values())
-          for (const r of b.values())
-            if (r.id === cmd.id) {
-              r.hidden = !!cmd.hidden;
-              this.db.run('UPDATE responses SET hidden=? WHERE id=?', r.hidden ? 1 : 0, r.id);
+      case 'hideResponse': { // 주관식 응답 한 건 숨기기
+        for (const b of this.responses.values()) {
+          for (const r of b.values()) {
+            if (!Array.isArray(r.value)) continue;
+            const e = r.value.find((x) => x && x.i === cmd.id);
+            if (e) {
+              e.h = cmd.hidden === false ? 0 : 1;
+              this.db.run('UPDATE responses SET value=? WHERE id=?', JSON.stringify(r.value), r.id);
             }
+          }
+        }
         break;
       }
       case 'hideWord': {
@@ -201,6 +332,9 @@ class LiveSession {
         }
         break;
       }
+      case 'qnaClose': // "모든 슬라이드에서 질문 받기"일 때 질문 받기를 닫거나 연다
+        st.qnaClosed = typeof cmd.on === 'boolean' ? cmd.on : !st.qnaClosed;
+        break;
       case 'end':
         this.end();
         return;
@@ -213,9 +347,12 @@ class LiveSession {
 
   end() {
     clearTimeout(this.timer);
-    clearTimeout(this.qnaTimer);
+    clearTimeout(this.pushTimer);
+    clearTimeout(this.revealTimer);
+    this.pushTimer = null;
     this.status = 'ended';
     this.endedAt = Date.now();
+    this.state.deadline = 0;
     this.db.run("UPDATE sessions SET status='ended', ended_at=?, state=? WHERE id=?", this.endedAt, JSON.stringify(this.state), this.id);
     this.bump(true);
     for (const set of this.conns.values()) for (const ws of set) ws.close(1000, 'ended');
@@ -231,8 +368,8 @@ class LiveSession {
     if (!pid) {
       if (this.participants.size >= MAX_PARTICIPANTS) throw new HttpError(429, '참가 인원이 가득 찼습니다.');
       pid = rid(9);
-      this.db.run('INSERT INTO participants(id, session_id, token_hash, nickname, joined_at) VALUES(?,?,?,?,?)', pid, this.id, th, null, Date.now());
-      this.participants.set(pid, { id: pid, nickname: null, seq: this.participants.size + 1, lastPoll: 0 });
+      this.db.run('INSERT INTO participants(id, session_id, token_hash, nickname, joined_at, avatar) VALUES(?,?,?,?,?,?)', pid, this.id, th, null, Date.now(), null);
+      this.participants.set(pid, { id: pid, nickname: null, avatar: null, seq: this.participants.size + 1, lastPoll: 0, rxAt: 0 });
       this.byToken.set(th, pid);
     }
     return pid;
@@ -258,10 +395,13 @@ class LiveSession {
     if (p) p.lastPoll = Date.now();
     this.checkOnline();
   }
+  isOnline(p, t) {
+    return this.conns.has(p.id) || p.lastPoll > t;
+  }
   online() {
     const t = Date.now() - POLL_ALIVE_MS;
-    let n = this.conns.size;
-    for (const p of this.participants.values()) if (p.lastPoll > t && !this.conns.has(p.id)) n++;
+    let n = 0;
+    for (const p of this.participants.values()) if (p.nickname && this.isOnline(p, t)) n++;
     return n;
   }
   checkOnline() {
@@ -271,64 +411,117 @@ class LiveSession {
       this.v++;
     }
   }
-  setName(pid, nickname) {
+  // 이름과 캐릭터를 정하면 입장이 끝난다. 나중에 바꿀 수도 있다.
+  setProfile(pid, nickname, avatar) {
     const p = this.participants.get(pid);
     if (!p) throw bad('참가 정보를 찾을 수 없습니다.');
-    const name = cleanText(nickname, 12);
+    const name = cleanText(nickname, 16);
     if (!name) throw bad('이름을 입력해 주세요.');
     if (this.mgr.isBanned(name)) throw bad('사용할 수 없는 이름입니다.');
-    for (const o of this.participants.values()) if (o.id !== pid && o.nickname === name) throw bad('이미 사용 중인 이름입니다.');
+    for (const o of this.participants.values()) if (o.id !== pid && o.nickname === name) throw bad('이미 다른 사람이 쓰는 이름입니다.');
     p.nickname = name;
-    this.db.run('UPDATE participants SET nickname=? WHERE id=?', name, pid);
+    p.avatar = cleanAvatar(avatar);
+    this.db.run('UPDATE participants SET nickname=?, avatar=? WHERE id=?', name, p.avatar, pid);
+    this.peopleV++;
+    this.lastOnline = this.online();
     this.bump(false);
-    return name;
   }
 
   answer(pid, slideId, value) {
     if (this.status !== 'live') throw new HttpError(409, '진행이 종료되었습니다.');
-    const slide = this.slide;
-    const st = this.state;
     const p = this.participants.get(pid);
     if (!p) throw bad('참가 정보를 찾을 수 없습니다.');
-    if (slide.id !== slideId) throw new HttpError(409, '다른 질문으로 넘어갔습니다.');
-    if (st.phase !== 'open') throw new HttpError(409, '지금은 응답을 받지 않습니다.');
-    if (this.needName && !p.nickname) throw bad('이름을 먼저 입력해 주세요.');
+    if (!p.nickname) throw bad('먼저 이름을 정하고 입장해 주세요.');
+    const st = this.state;
+    const slide = this.audience ? this.slides.find((s) => s.id === slideId) : this.slide;
+    if (!slide || slide.id !== slideId) throw new HttpError(409, '다른 질문으로 넘어갔습니다.');
+    if (!this.canAnswer(slide)) throw new HttpError(409, '지금은 응답을 받지 않습니다.');
     const b = this.bucket(slide.id);
     const prev = b.get(pid);
-    let v = T.checkAnswer(slide, value, this.mgr.isBanned);
+    const c = slide.config;
     const now = Date.now();
+    let v = T.checkAnswer(slide, value);
     if (slide.type === 'quiz') {
       if (prev) throw new HttpError(409, '이미 응답했습니다.');
       if (st.deadline && now > st.deadline) throw new HttpError(409, '시간이 끝났습니다.');
       v = { choice: v, ms: now - st.openedAt };
+    } else if (slide.type === 'open') {
+      // 금칙어가 들어간 응답은 거절하지 않고 화면에서만 가린다(결과 화면에서는 볼 수 있다).
+      const entry = { i: rid(6), t: v, a: now, h: this.mgr.isBanned(v) ? 1 : 0 };
+      if (c.multi && prev) {
+        if (prev.value.length >= T.MAX_ENTRIES) throw new HttpError(429, `응답은 ${T.MAX_ENTRIES}개까지 보낼 수 있습니다.`);
+        v = [...prev.value, entry];
+      } else v = [entry];
+    } else if (slide.type === 'wordcloud' && c.multi && prev) {
+      v = [...new Set([...prev.value, ...v])].slice(0, T.MAX_CLOUD_WORDS);
     }
     if (prev) {
       prev.value = v;
       prev.at = now;
-      prev.hidden = false;
-      this.db.run('UPDATE responses SET value=?, hidden=0, created_at=? WHERE id=?', JSON.stringify(v), now, prev.id);
+      this.db.run('UPDATE responses SET value=?, created_at=? WHERE id=?', JSON.stringify(v), now, prev.id);
     } else {
-      const r = { id: rid(9), pid, value: v, hidden: false, at: now };
+      const r = { id: rid(9), pid, value: v, at: now };
       this.db.run('INSERT INTO responses(id, session_id, slide_id, participant_id, value, hidden, created_at) VALUES(?,?,?,?,?,0,?)', r.id, this.id, slide.id, pid, JSON.stringify(v), now);
       b.set(pid, r);
     }
     this.bump(false);
-    return slide.type === 'quiz' ? v.choice : v;
+    if (this.settings.deviceResults && slide.type !== 'quiz') this.pushSoon();
+    if (slide.type === 'quiz') this.maybeRevealEarly(slide);
+    return this.mineOf(slide, b.get(pid));
+  }
+  // 접속해 있는 사람이 모두 답했으면 시간을 기다리지 않고 정답을 공개한다.
+  maybeRevealEarly(slide) {
+    const t = Date.now() - POLL_ALIVE_MS;
+    const b = this.bucket(slide.id);
+    let players = 0;
+    for (const p of this.participants.values()) {
+      if (!p.nickname || !this.isOnline(p, t)) continue;
+      players++;
+      if (!b.has(p.id)) return;
+    }
+    if (!players) return;
+    clearTimeout(this.revealTimer);
+    this.revealTimer = setTimeout(() => {
+      if (this.status === 'live' && this.slide === slide && this.state.phase === 'open') {
+        this.revealQuiz();
+        this.save();
+        this.bump(true);
+      }
+    }, 700);
+    this.revealTimer.unref();
+  }
+  mineOf(slide, r) {
+    if (!r) return null;
+    if (slide.type === 'quiz') return r.value.choice;
+    if (slide.type === 'open') return r.value.map((e) => e.t);
+    return r.value;
+  }
+
+  react(pid, kind) {
+    const p = this.participants.get(pid);
+    if (!p || !p.nickname || this.status !== 'live' || !this.settings.reactions.includes(kind)) return;
+    const now = Date.now();
+    if (now - p.rxAt < 250) return; // 한 사람이 너무 빨리 누르는 것은 버린다
+    p.rxAt = now;
+    this.rx[kind]++;
+    this.v++;
   }
 
   qnaAction(pid, action, payload) {
     if (this.status !== 'live') throw new HttpError(409, '진행이 종료되었습니다.');
     const p = this.participants.get(pid);
-    if (!p) throw bad('참가 정보를 찾을 수 없습니다.');
-    if (this.slide.type !== 'qna' || this.state.phase !== 'open') throw new HttpError(409, '지금은 질문을 받지 않습니다.');
+    if (!p || !p.nickname) throw bad('먼저 이름을 정하고 입장해 주세요.');
+    if (!this.qnaVisible()) throw new HttpError(409, '지금은 질문을 받지 않습니다.');
     if (action === 'ask') {
+      if (!this.qnaAccepting()) throw new HttpError(409, '지금은 질문을 받지 않습니다.');
       const text = cleanText(payload, 150);
       if (!text) throw bad('질문을 입력해 주세요.');
-      if (this.mgr.isBanned(text)) throw bad('사용할 수 없는 표현이 들어 있습니다.');
       let mine = 0;
       for (const q of this.questions.values()) if (q.pid === pid) mine++;
       if (mine >= MAX_QUESTIONS_PER_PERSON) throw new HttpError(429, `질문은 ${MAX_QUESTIONS_PER_PERSON}개까지 올릴 수 있습니다.`);
-      const q = { id: rid(9), pid, text, status: this.settings.qnaModeration ? 'pending' : 'visible', votes: new Set(), at: Date.now() };
+      // 금칙어가 들어간 질문은 숨김 상태로 저장한다.
+      const status = this.mgr.isBanned(text) ? 'hidden' : this.settings.qnaModeration ? 'pending' : 'visible';
+      const q = { id: rid(9), pid, text, status, votes: new Set(), at: Date.now() };
       this.questions.set(q.id, q);
       this.db.run('INSERT INTO questions(id, session_id, participant_id, text, status, votes, created_at) VALUES(?,?,?,?,?,?,?)', q.id, this.id, pid, text, q.status, '[]', q.at);
     } else if (action === 'vote') {
@@ -339,38 +532,41 @@ class LiveSession {
       this.db.run('UPDATE questions SET votes=? WHERE id=?', JSON.stringify([...q.votes]), q.id);
     } else throw bad('알 수 없는 요청입니다.');
     this.v++;
-    // 질문 목록은 1초에 한 번만 참가자에게 다시 보낸다.
-    if (!this.qnaTimer) {
-      this.qnaTimer = setTimeout(() => {
-        this.qnaTimer = null;
-        if (this.status === 'live') {
-          this.pv++;
-          this.pushAll();
-        }
-      }, 1000);
-      this.qnaTimer.unref();
-    }
+    this.pushSoon();
+  }
+
+  rate(pid, stars) {
+    const n = Math.round(Number(stars));
+    if (!this.participants.has(pid) || !(n >= 1 && n <= 5)) throw bad('별점을 골라 주세요.');
+    this.ratings.set(pid, n);
+    this.db.run('INSERT INTO ratings(session_id, participant_id, stars) VALUES(?,?,?) ON CONFLICT(session_id, participant_id) DO UPDATE SET stars=excluded.stars', this.id, pid, n);
   }
 
   // ---------- 점수 ----------
   leaderboard() {
     if (this.boardCache) return this.boardCache;
     const total = new Map();
+    const last = new Map(); // 가장 최근에 공개한 문제에서 얻은 점수
+    const lastId = this.state.revealed[this.state.revealed.length - 1];
     for (const id of this.state.revealed) {
       const slide = this.slides.find((s) => s.id === id);
       if (!slide) continue;
-      for (const r of this.bucket(id).values()) total.set(r.pid, (total.get(r.pid) || 0) + T.quizScore(slide, r.value));
+      for (const r of this.bucket(id).values()) {
+        const sc = T.quizScore(slide, r.value);
+        total.set(r.pid, (total.get(r.pid) || 0) + sc);
+        if (id === lastId) last.set(r.pid, sc);
+      }
     }
     const rows = [...this.participants.values()]
       .filter((p) => p.nickname)
-      .map((p) => ({ pid: p.id, name: p.nickname, score: total.get(p.id) || 0 }))
+      .map((p) => ({ pid: p.id, name: p.nickname, avatar: p.avatar, score: total.get(p.id) || 0, gain: last.get(p.id) || 0 }))
       .sort((a, b) => b.score - a.score || a.name.localeCompare(b.name));
     let rank = 0;
-    let last = null;
+    let prev = null;
     rows.forEach((r, i) => {
-      if (r.score !== last) {
+      if (r.score !== prev) {
         rank = i + 1;
-        last = r.score;
+        prev = r.score;
       }
       r.rank = rank;
     });
@@ -390,30 +586,68 @@ class LiveSession {
     }
     return out.sort((a, b) => b.votes - a.votes || a.at - b.at);
   }
-
+  tallyFor(slide, o = {}) {
+    return T.tally(slide, [...this.bucket(slide.id).values()], {
+      reveal: o.forExport || this.isRevealed(slide),
+      hiddenWords: new Set(this.state.hiddenWords[slide.id] || []),
+      isBanned: this.mgr.isBanned,
+      forHost: !!o.forHost, includeHidden: !!o.includeHidden,
+      maxItems: o.forExport ? 5000 : 150, maxWords: o.forExport ? 5000 : 70,
+    });
+  }
+  // 참가자에게 보내는 슬라이드 한 장
+  slideFor(slide, pid) {
+    const st = this.state;
+    const o = {
+      id: slide.id, type: slide.type, question: slide.question,
+      config: T.publicConfig(slide, this.isRevealed(slide)),
+      open: this.canAnswer(slide), phase: this.displayPhase(slide),
+      mine: this.mineOf(slide, this.bucket(slide.id).get(pid)),
+    };
+    if (this.settings.deviceResults && this.isPoll(slide) && !st.hidden[slide.id] && (o.mine !== null || !o.open)) o.tally = this.tallyFor(slide);
+    return o;
+  }
   stateFor(pid) {
     const p = this.participants.get(pid);
     const st = this.state;
-    const slide = this.slide;
-    const reveal = slide.type === 'quiz' && (st.phase === 'result' || st.phase === 'board');
+    const s = this.settings;
     const out = {
-      type: 'state', pv: this.pv, status: this.status, title: this.title,
-      index: st.index, total: this.slides.length, phase: st.phase,
-      needName: this.needName && !(p && p.nickname), nickname: p ? p.nickname : null,
-      slide: { id: slide.id, type: slide.type, question: slide.question, config: T.publicConfig(slide, reveal) },
-      mine: null,
+      type: 'state', pv: this.pv, status: this.status, title: this.title, theme: s.theme,
+      started: st.started, total: this.slides.length, names: s.names, reactions: s.reactions,
+      me: p && p.nickname ? { name: p.nickname, avatar: p.avatar } : null,
     };
-    const r = this.bucket(slide.id).get(pid);
-    if (r) out.mine = slide.type === 'quiz' ? r.value.choice : r.value;
-    if (slide.type === 'quiz') {
-      out.deadline = st.deadline;
-      out.now = Date.now();
-      if (reveal) {
-        const me = this.leaderboard().byPid.get(pid);
-        out.quiz = { got: r ? T.quizScore(slide, r.value) : 0, total: me ? me.score : 0, rank: me ? me.rank : null, players: this.leaderboard().rows.length };
-      }
+    if (this.status !== 'live') {
+      out.rated = this.ratings.get(pid) || 0;
+      return out;
     }
-    if (slide.type === 'qna') out.qna = this.qnaList(pid, false);
+    if (!st.started) {
+      out.phase = 'lobby';
+      out.joined = this.lastOnline;
+      return out;
+    }
+    const slide = this.slide;
+    out.index = st.index;
+    out.phase = this.displayPhase(slide);
+    out.slide = this.slideFor(slide, pid);
+    if (st.deadline) {
+      out.deadline = st.deadline;
+      out.timerMs = st.timerMs;
+    }
+    out.now = Date.now();
+    if (slide.type === 'quiz' && (st.phase === 'result' || st.phase === 'board')) {
+      const r = this.bucket(slide.id).get(pid);
+      const me = this.leaderboard().byPid.get(pid);
+      out.quiz = {
+        answered: !!r, right: r ? T.quizRight(slide, r.value) : false, got: r ? T.quizScore(slide, r.value) : 0,
+        total: me ? me.score : 0, rank: me ? me.rank : null, players: this.leaderboard().rows.length,
+        final: st.phase === 'board' && st.index === this.lastQuiz,
+      };
+    }
+    if (this.qnaVisible()) {
+      out.qna = this.qnaList(pid, false);
+      out.qnaOpen = this.qnaAccepting();
+    }
+    if (this.audience) out.deck = this.slides.map((x) => this.slideFor(x, pid));
     return out;
   }
 
@@ -424,61 +658,74 @@ class LiveSession {
     }
   }
 
-  tallyFor(slide, forHost, forExport) {
-    const list = [...this.bucket(slide.id).values()];
-    return T.tally(slide, list, {
-      hiddenWords: new Set(this.state.hiddenWords[slide.id] || []),
-      forHost, includeHidden: forHost && forExport, maxItems: forExport ? 5000 : 120, maxWords: forExport ? 5000 : 70,
-    });
+  namedCount() {
+    let n = 0;
+    for (const p of this.participants.values()) if (p.nickname) n++;
+    return n;
+  }
+  people() {
+    const list = [];
+    for (const p of this.participants.values()) if (p.nickname) list.push([p.nickname, p.avatar]);
+    return list.slice(-PEOPLE_MAX);
   }
 
-  // 발표 화면(폴링)용 상태. peek=true면 결과 숨김 여부와 무관하게 집계를 준다(리모컨용).
-  hostView(peek) {
+  // 발표 화면(폴링)용 상태. peek=true면 숨긴 결과와 발표자 메모도 준다(리모컨용).
+  // pk는 화면이 이미 가진 입장자 목록 버전. 다르면 목록을 다시 보낸다.
+  hostView(peek, pk) {
     const st = this.state;
     const slide = this.slide;
-    const seq = this.seq(slide);
     const b = this.bucket(slide.id);
+    const phase = this.displayPhase(slide);
     const isQuiz = slide.type === 'quiz';
-    const reveal = isQuiz && (st.phase === 'result' || st.phase === 'board');
-    const live = this.settings.liveResults !== false;
+    const hidden = !!st.hidden[slide.id];
     let showTally = false;
-    if (isQuiz) showTally = reveal;
-    else if (POLL_TYPES.includes(slide.type)) showTally = st.phase === 'result' || (live && (st.phase === 'open' || st.phase === 'closed'));
-    if (st.resultsHidden && !peek) showTally = false;
-    if (peek && !isQuiz && POLL_TYPES.includes(slide.type)) showTally = true;
+    if (isQuiz) showTally = st.phase === 'result' || st.phase === 'board';
+    else if (this.isPoll(slide)) showTally = st.started && (peek || !hidden);
     const out = {
       v: this.v, id: this.id, status: this.status, code: this.code, title: this.title,
-      index: st.index, total: this.slides.length, phase: st.phase, seq,
-      atEnd: st.index === this.slides.length - 1 && seq.indexOf(st.phase) === seq.length - 1,
-      resultsHidden: st.resultsHidden, participants: this.online(), joined: this.participants.size,
-      answered: b.size, needName: this.needName,
-      slide: { id: slide.id, type: slide.type, question: slide.question, config: T.publicConfig(slide, reveal) },
-      slideTitles: this.slides.map((s) => ({ type: s.type, question: s.question })),
-      tally: showTally ? this.tallyFor(slide, true, false) : null,
-      now: Date.now(), deadline: st.deadline,
+      started: st.started, index: st.index, total: this.slides.length, phase,
+      atEnd: st.started && st.index === this.slides.length - 1 && !(isQuiz && (st.phase === 'wait' || st.phase === 'open' || (st.phase === 'result' && this.boardAfter(slide)))),
+      hidden, closed: !!st.closed[slide.id], shown: !!st.shown[slide.id],
+      participants: this.lastOnline, joined: this.namedCount(), answered: b.size,
+      slide: { id: slide.id, type: slide.type, question: slide.question, config: T.publicConfig(slide, this.isRevealed(slide)) },
+      tally: showTally ? this.tallyFor(slide, { forHost: true, includeHidden: !!peek && slide.type === 'open' }) : null,
+      now: Date.now(), deadline: st.deadline, timerMs: st.timerMs,
+      rx: this.rx, settings: this.settings, pk: this.peopleV,
     };
-    if (slide.type === 'open' && peek) out.tally = T.tally(slide, [...b.values()], { includeHidden: true });
-    if (isQuiz && st.phase === 'board') out.board = this.leaderboard().rows.slice(0, 10).map((r) => ({ name: r.name, score: r.score, rank: r.rank }));
-    if (slide.type === 'qna') {
-      const all = this.qnaList(null, true);
+    if (String(pk) !== String(this.peopleV)) out.people = this.people();
+    if (isQuiz && st.phase === 'board') {
+      out.board = this.leaderboard().rows.slice(0, 10).map((r) => ({ name: r.name, avatar: r.avatar, score: r.score, rank: r.rank, gain: r.gain }));
+      out.final = st.index === this.lastQuiz;
+    }
+    const all = this.qnaList(null, true);
+    out.qnaCount = all.filter((q) => q.status === 'visible').length;
+    out.pending = all.filter((q) => q.status === 'pending').length;
+    if (this.qnaVisible() || peek) {
       out.qna = peek ? all : all.filter((q) => q.status === 'visible' || q.status === 'answered');
-      out.pending = all.filter((q) => q.status === 'pending').length;
       out.highlight = st.highlight;
+      out.qnaOpen = this.qnaAccepting();
+    }
+    if (peek) {
+      out.notes = slide.notes || '';
+      out.slideTitles = this.slides.map((s) => ({ type: s.type, question: s.question }));
     }
     return out;
   }
 
   // 결과 화면·내보내기용 전체 집계
   results() {
+    const stars = [...this.ratings.values()];
     return {
-      id: this.id, title: this.title, status: this.status, code: this.code,
-      startedAt: this.startedAt, endedAt: this.endedAt, joined: this.participants.size,
+      id: this.id, title: this.title, status: this.status, code: this.code, settings: this.settings,
+      startedAt: this.startedAt, endedAt: this.endedAt, joined: this.namedCount(),
+      rating: { count: stars.length, avg: stars.length ? Math.round((stars.reduce((a, b) => a + b, 0) / stars.length) * 10) / 10 : 0, dist: [1, 2, 3, 4, 5].map((k) => stars.filter((x) => x === k).length) },
       slides: this.slides.map((slide) => ({
         id: slide.id, type: slide.type, question: slide.question, config: slide.config,
-        tally: slide.type === 'qna' || slide.type === 'content' ? null : this.tallyFor(slide, true, true),
+        tally: slide.type === 'qna' || slide.type === 'content' ? null : this.tallyFor(slide, { forHost: true, forExport: true, includeHidden: true }),
         qna: slide.type === 'qna' ? this.qnaList(null, true) : undefined,
       })),
-      board: this.slides.some((s) => s.type === 'quiz') ? this.leaderboard().rows.map((r) => ({ name: r.name, score: r.score, rank: r.rank })) : null,
+      qna: this.settings.qna === 'all' && !this.slides.some((s) => s.type === 'qna') ? this.qnaList(null, true) : undefined,
+      board: this.slides.some((s) => s.type === 'quiz') ? this.leaderboard().rows.map((r) => ({ name: r.name, avatar: r.avatar, score: r.score, rank: r.rank })) : null,
     };
   }
 }
@@ -491,6 +738,7 @@ class Manager {
     this.ended = new Map(); // code -> {s, until}
     this.banned = [];
     this.isBanned = (text) => {
+      if (!this.banned.length) return false;
       const t = String(text).toLowerCase().replace(/\s+/g, '');
       return this.banned.some((w) => t.includes(w));
     };
@@ -513,7 +761,7 @@ class Manager {
   }
   newCode() {
     for (let i = 0; i < 200; i++) {
-      const code = String(100000 + require('node:crypto').randomInt(900000));
+      const code = String(100000 + crypto.randomInt(900000));
       if (!this.byCode.has(code) && !this.ended.has(code)) return code;
     }
     throw new HttpError(503, '참가 코드를 만들 수 없습니다. 잠시 후 다시 시도해 주세요.');
@@ -525,7 +773,7 @@ class Manager {
     const code = this.newCode();
     this.db.run(
       'INSERT INTO sessions(id, presentation_id, owner_id, title, code, status, settings, slides, state, started_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
-      id, pres.id, user.id, pres.title, code, 'live', pres.settings, JSON.stringify(slides), null, Date.now()
+      id, pres.id, user.id, pres.title, code, 'live', JSON.stringify(cleanSettings(JSON.parse(pres.settings || '{}'))), JSON.stringify(slides), null, Date.now()
     );
     const s = new LiveSession(this, this.db.get('SELECT * FROM sessions WHERE id=?', id));
     s.save();
@@ -536,8 +784,8 @@ class Manager {
   forget(s) {
     this.live.delete(s.id);
     if (this.byCode.get(s.code) === s) this.byCode.delete(s.code);
-    // 폴링으로 참가한 기기도 "끝났습니다"를 받을 수 있게 10분 동안 코드를 기억한다.
-    this.ended.set(s.code, { s, until: Date.now() + 10 * 60 * 1000 });
+    // 참가자가 "끝났습니다" 화면과 별점을 볼 수 있게 30분 동안 코드를 기억한다.
+    this.ended.set(s.code, { s, until: Date.now() + 30 * 60 * 1000 });
   }
   // 방금 끝난 발표에 이미 참가했던 기기인지 확인한다. 맞으면 {s, pid}.
   endedFor(code, token) {
@@ -557,9 +805,10 @@ class Manager {
     clearInterval(this.tick);
     for (const s of this.live.values()) {
       clearTimeout(s.timer);
-      clearTimeout(s.qnaTimer);
+      clearTimeout(s.pushTimer);
+      clearTimeout(s.revealTimer);
     }
   }
 }
 
-module.exports = { Manager, LiveSession };
+module.exports = { Manager, LiveSession, cleanSettings, REACTIONS, THEMES, AVATAR };

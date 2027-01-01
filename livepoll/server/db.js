@@ -82,6 +82,12 @@ CREATE TABLE IF NOT EXISTS questions (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS questions_session ON questions(session_id);
+CREATE TABLE IF NOT EXISTS ratings (
+  session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  participant_id TEXT NOT NULL,
+  stars INTEGER NOT NULL,
+  PRIMARY KEY (session_id, participant_id)
+);
 CREATE TABLE IF NOT EXISTS audit_log (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   at INTEGER NOT NULL,
@@ -99,6 +105,9 @@ function open(file) {
   const db = new DatabaseSync(file);
   db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=3000;');
   db.exec(SCHEMA);
+  // 예전 버전으로 만든 파일에 새 열을 더한다.
+  const cols = db.prepare('PRAGMA table_info(participants)').all().map((c) => c.name);
+  if (!cols.includes('avatar')) db.exec('ALTER TABLE participants ADD COLUMN avatar TEXT');
   const cache = new Map();
   const q = (sql) => {
     let s = cache.get(sql);

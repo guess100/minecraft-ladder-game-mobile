@@ -23,38 +23,37 @@ async function loginAs(login, password) {
   assert.equal(r.status, 200, r.text);
   return r.headers.get('set-cookie').split(';')[0];
 }
-// 참가자 한 명을 WebSocket으로 붙인다.
-function player(code, n) {
+// 참가자 한 명을 WebSocket으로 붙인다. name을 주면 이름과 캐릭터를 정해 입장까지 마친다.
+function player(code, n, name) {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(wsBase + '/ws');
     const p = { ws, state: null, msgs: [], waiters: [] };
-    p.next = (pred, ms = 2000) => new Promise((res, rej) => {
+    p.next = (pred, ms = 2500) => new Promise((res, rej) => {
       const hit = p.msgs.find(pred);
       if (hit) { p.msgs = p.msgs.filter((m) => m !== hit); return res(hit); }
-      const w = { pred, res, timer: setTimeout(() => rej(new Error('응답 대기 시간 초과')), ms) };
+      const w = { pred, res, timer: setTimeout(() => { p.waiters = p.waiters.filter((x) => x !== w); rej(new Error('응답 대기 시간 초과')); }, ms) };
       p.waiters.push(w);
     });
     p.send = (o) => ws.send(JSON.stringify(o));
-    p.answer = async (value) => { p.send({ t: 'answer', slideId: p.state.slide.id, value }); return p.next((m) => m.type === 'ack' || m.type === 'error'); };
+    p.answer = async (value, slideId) => { p.send({ t: 'answer', slideId: slideId || p.state.slide.id, value }); return p.next((m) => m.type === 'ack' || m.type === 'error'); };
+    p.profile = async (nickname, avatar = `${n % 32}-${n % 8}-${n % 4}`) => { p.send({ t: 'profile', nickname, avatar }); return p.next((m) => (m.type === 'state' && m.me) || m.type === 'error'); };
+    p.slideIs = (type) => p.next((m) => m.type === 'state' && m.slide && m.slide.type === type).catch(() => { assert.equal(p.state.slide && p.state.slide.type, type); });
+    let first = true;
     ws.on('open', () => p.send({ t: 'join', code, token: tok(n) }));
-    ws.on('message', (d) => {
+    ws.on('message', async (d) => {
       const m = JSON.parse(d);
       if (m.type === 'state') p.state = m;
       const w = p.waiters.find((x) => x.pred(m));
-      if (w) { clearTimeout(w.timer); p.waiters = p.waiters.filter((x) => x !== w); w.res(m); } else p.msgs.push(m);
-      if (m.type === 'state' || m.type === 'gone') resolve(p);
+      if (w) { clearTimeout(w.timer); p.waiters = p.waiters.filter((x) => x !== w); w.res(m); } else if (!first) p.msgs.push(m);
+      if (first && (m.type === 'state' || m.type === 'gone')) {
+        first = false;
+        if (name && m.type === 'state' && !m.me) await p.profile(name);
+        resolve(p);
+      }
     });
     ws.on('error', reject);
   });
 }
-const SLIDES = [
-  { type: 'choice', question: '점심 메뉴는?', config: { options: ['한식', '중식', '', '일식'], multi: false } },
-  { type: 'wordcloud', question: '올해를 한 단어로', config: { maxWords: 2 } },
-  { type: 'open', question: '건의 사항', config: { maxLen: 100 } },
-  { type: 'scale', question: '만족도', config: { items: ['내용', '진행'], max: 5 } },
-  { type: 'ranking', question: '우선순위', config: { options: ['가', '나', '다'] } },
-  { type: 'content', question: '안내', config: { body: '쉬는 시간' } },
-];
 
 test.before(async () => {
   app = createApp({ memory: true, quiet: true, env: { ADMIN_USER: 'admin', ADMIN_PASSWORD: 'admin-pass-1234' } });
@@ -66,88 +65,168 @@ test.before(async () => {
 });
 test.after(async () => { await app.close(); });
 
-async function makeSession(slides, settings) {
+async function makeSession(slides, settings, begin = true) {
   const c = await api('POST', '/api/presentations', { title: '시험 발표' });
   const id = c.json.id;
   const put = await api('PUT', `/api/presentations/${id}`, { title: '시험 발표', settings: settings || {}, slides });
   assert.equal(put.status, 200, put.text);
   const s = await api('POST', `/api/presentations/${id}/sessions`, {});
   assert.equal(s.status, 200, s.text);
-  return { presId: id, id: s.json.id, code: s.json.code };
+  const out = { presId: id, id: s.json.id, code: s.json.code };
+  if (begin) await cmd(out.id, { type: 'next' }); // 대기실에서 첫 슬라이드로
+  return out;
 }
-const view = (id, v, peek) => api('GET', `/api/host/sessions/${id}/view?v=${v || ''}${peek ? '&peek=1' : ''}`);
+const view = (id, v, peek, pk) => api('GET', `/api/host/sessions/${id}/view?v=${v || ''}${peek ? '&peek=1' : ''}${pk ? '&pk=' + pk : ''}`);
 const cmd = (id, body) => api('POST', `/api/host/sessions/${id}/command`, body);
+const next = async (id) => (await cmd(id, { type: 'next' })).json;
+const closeAll = (...ps) => ps.forEach((p) => p.ws.close());
 
 test('로그인 없이는 발표자 기능을 쓸 수 없다', async () => {
   assert.equal((await api('GET', '/api/presentations', undefined, { cookie: false })).status, 401);
   assert.equal((await api('POST', '/api/login', { login: 'admin', password: 'wrong' }, { cookie: false })).status, 401);
 });
 
-test('화면 파일과 보안 헤더', async () => {
+test('화면 파일, 글꼴, 보안 헤더', async () => {
   const r = await fetch(base + '/');
   assert.equal(r.status, 200);
   assert.match(r.headers.get('content-security-policy'), /default-src 'self'/);
   assert.equal((await fetch(base + '/j/123456')).status, 200);
+  const font = await fetch(base + '/fonts/pretendard.css');
+  assert.equal(font.status, 200);
+  assert.match(font.headers.get('cache-control'), /immutable/);
+  assert.equal((await fetch(base + '/fonts/PretendardVariable.subset.0.woff2')).headers.get('content-type'), 'font/woff2');
   assert.equal((await fetch(base + '/../server/index.js')).status, 404);
   assert.equal((await fetch(base + '/%2e%2e/package.json')).status, 404);
 });
 
-test('투표형 5종: 참가, 응답, 집계, 버전 폴링', async () => {
-  const s = await makeSession(SLIDES);
+test('대기실: 이름과 캐릭터로 입장, 입장자 목록', async () => {
+  const s = await makeSession([{ type: 'choice', question: '좋아하는 계절은?', config: { options: ['봄', '여름'] } }], {}, false);
   let v = (await view(s.id)).json;
-  assert.equal(v.code, s.code);
+  assert.equal(v.started, false);
+  assert.equal(v.phase, 'lobby');
+  assert.deepEqual(v.people, []);
+  const a = await player(s.code, 1);
+  assert.equal(a.state.phase, 'lobby');
+  assert.equal(a.state.me, null);
+  assert.equal(a.state.slide, undefined, '시작 전에는 질문을 보내지 않는다');
+  assert.equal((await a.answer([0], 'x')).type, 'error', '입장 전에는 응답할 수 없다');
+  assert.equal((await a.profile('용감한 수달', '99-0-0')).type, 'error', '없는 캐릭터는 거절');
+  const st = await a.profile('용감한 수달', '5-2-1');
+  assert.deepEqual(st.me, { name: '용감한 수달', avatar: '5-2-1' });
+  const b = await player(s.code, 2);
+  assert.equal((await b.profile('용감한 수달')).type, 'error', '같은 이름은 거절');
+  await b.profile('졸린 판다', '3-1-0');
+  v = (await view(s.id)).json;
+  assert.deepEqual(v.people, [['용감한 수달', '5-2-1'], ['졸린 판다', '3-1-0']]);
+  assert.equal(v.participants, 2);
+  assert.equal(v.joined, 2);
+  const again = (await view(s.id, '', false, v.pk)).json;
+  assert.equal(again.people, undefined, '이미 받은 목록은 다시 보내지 않는다');
+  // 시작
+  v = await next(s.id);
+  assert.equal(v.started, true);
+  assert.equal(v.phase, 'open');
+  const sa = await a.next((m) => m.type === 'state' && m.slide);
+  assert.equal(sa.slide.question, '좋아하는 계절은?');
+  assert.equal(sa.slide.open, true);
+  // 같은 기기로 다시 들어오면 이름과 캐릭터가 그대로다
+  const a2 = await player(s.code, 1);
+  assert.deepEqual(a2.state.me, { name: '용감한 수달', avatar: '5-2-1' });
+  await cmd(s.id, { type: 'end' });
+  closeAll(a, b, a2);
+});
+
+test('투표형: 바로 응답 받기, 실시간 결과, 다음 슬라이드로 바로 이동', async () => {
+  const s = await makeSession([
+    { type: 'choice', question: '점심 메뉴는?', config: { options: ['한식', '중식', '', '일식'], correct: [3] } },
+    { type: 'wordcloud', question: '올해를 한 단어로', config: { maxWords: 2, multi: true } },
+    { type: 'open', question: '건의 사항', config: { maxLen: 100, multi: true } },
+    { type: 'scale', question: '만족도', config: { items: ['내용', '진행'], max: 5 } },
+    { type: 'ranking', question: '우선순위', config: { options: ['가', '나', '다'] } },
+    { type: 'content', question: '안내', config: { layout: 'paragraph', body: '쉬는 시간' } },
+  ]);
+  let v = (await view(s.id)).json;
   assert.equal(v.slide.type, 'choice');
   assert.deepEqual(v.slide.config.options, ['한식', '중식', '일식'], '빈 보기는 시작할 때 빠진다');
+  assert.equal(v.slide.config.correct, undefined, '정답은 공개 전까지 내려가지 않는다');
+  assert.equal(v.slide.config.hasCorrect, true);
   assert.equal(v.phase, 'open');
-  assert.equal((await view(s.id, v.v)).status, 204, '바뀐 것이 없으면 내용 없는 응답');
+  assert.deepEqual(v.tally.counts, [0, 0, 0], '결과는 처음부터 보인다');
+  assert.equal((await view(s.id, v.v, false, v.pk)).status, 204, '바뀐 것이 없으면 내용 없는 응답');
 
-  const ps = await Promise.all([1, 2, 3, 4, 5].map((n) => player(s.code, n)));
-  assert.equal(ps[0].state.slide.question, '점심 메뉴는?');
+  const ps = await Promise.all([1, 2, 3, 4, 5].map((n) => player(s.code, n, `참가자${n}`)));
   assert.equal((await ps[0].answer([0])).type, 'ack');
   await ps[1].answer([0]);
   await ps[2].answer([2]);
   assert.equal((await ps[3].answer([0, 1])).type, 'error', '단일 선택에 두 개는 거절');
   assert.equal((await ps[3].answer([7])).type, 'error');
-  await ps[2].answer([1]); // 마감 전에는 고칠 수 있다
-  v = (await view(s.id, v.v)).json;
+  await ps[2].answer([1]); // 닫기 전에는 고칠 수 있다
+  v = (await view(s.id)).json;
   assert.deepEqual(v.tally.counts, [2, 1, 0]);
   assert.equal(v.answered, 3);
   assert.equal(v.participants, 5);
 
-  // 마감 후에는 거절
-  v = (await cmd(s.id, { type: 'next' })).json;
-  assert.equal(v.phase, 'result');
+  // H: 결과 숨김 (리모컨은 계속 볼 수 있다)
+  v = (await cmd(s.id, { type: 'hide' })).json;
+  assert.equal(v.hidden, true);
+  assert.equal(v.tally, null);
+  assert.deepEqual((await view(s.id, '', true)).json.tally.counts, [2, 1, 0]);
+  v = (await cmd(s.id, { type: 'hide' })).json;
+  assert.equal(v.hidden, false);
+  // Enter: 정답 공개
+  v = (await cmd(s.id, { type: 'reveal' })).json;
+  assert.equal(v.shown, true);
+  assert.deepEqual(v.slide.config.correct, [2]);
+  assert.deepEqual(v.tally.correct, [2]);
+  const shown = await ps[0].next((m) => m.type === 'state' && m.slide.config.correct);
+  assert.deepEqual(shown.slide.config.correct, [2]);
+  // C: 응답 닫기
+  v = (await cmd(s.id, { type: 'close' })).json;
+  assert.equal(v.closed, true);
+  assert.equal(v.phase, 'closed');
   assert.equal((await ps[4].answer([0])).type, 'error');
+  v = (await cmd(s.id, { type: 'close' })).json;
+  assert.equal(v.closed, false);
+  assert.equal((await ps[4].answer([0])).type, 'ack', '다시 열면 응답할 수 있다');
 
-  // 워드클라우드
-  v = (await cmd(s.id, { type: 'next' })).json;
+  // 다음 = 바로 다음 슬라이드. 워드클라우드(여러 번 제출)
+  v = await next(s.id);
   assert.equal(v.slide.type, 'wordcloud');
-  await ps[0].next((m) => m.type === 'state' && m.slide.type === 'wordcloud').catch(() => {});
+  await ps[0].slideIs('wordcloud');
   await ps[0].answer(['도전', '성장', '셋째']);
+  const more = await ps[0].answer(['여유']);
+  assert.deepEqual(more.mine, ['도전', '성장', '여유'], '여러 번 제출하면 쌓인다');
   await ps[1].answer([' 도전 ']);
   await ps[2].answer(['Growth']);
   v = (await view(s.id)).json;
   assert.deepEqual(v.tally.words[0], { word: '도전', count: 2 });
-  assert.equal(v.tally.words.length, 3, '1인당 2개까지만');
+  assert.equal(v.tally.words.length, 4);
   v = (await cmd(s.id, { type: 'hideWord', word: '성장' })).json;
   assert.ok(!v.tally.words.some((w) => w.word === '성장'));
 
-  // 주관식 + 숨김
-  await cmd(s.id, { type: 'next' });
-  v = (await cmd(s.id, { type: 'next' })).json;
+  // 주관식(여러 번 제출, 숨김, 금칙어 자동 숨김)
+  await api('PUT', '/api/admin/settings', { retentionDays: 90, bannedWords: ['바보'] });
+  v = await next(s.id);
   assert.equal(v.slide.type, 'open');
   await ps[0].answer('회의를 줄여 주세요');
+  await ps[0].answer('간식을 늘려 주세요');
   await ps[1].answer('<script>alert(1)</script>');
+  assert.equal((await ps[2].answer('이런 바 보 같은')).type, 'ack', '금칙어는 거절하지 않고 가린다');
   v = (await view(s.id)).json;
-  assert.equal(v.tally.items.length, 2);
+  assert.equal(v.tally.items.length, 3);
+  assert.equal(v.tally.n, 3);
   const target = v.tally.items.find((i) => i.text.includes('script'));
-  v = (await cmd(s.id, { type: 'hideResponse', id: target.id, hidden: true })).json;
-  assert.equal(v.tally.items.length, 1);
+  v = (await cmd(s.id, { type: 'hideResponse', id: target.id })).json;
+  assert.equal(v.tally.items.length, 2);
+  const peek = (await view(s.id, '', true)).json;
+  assert.equal(peek.tally.items.length, 4, '리모컨에서는 숨긴 응답도 표시와 함께 보인다');
+  assert.equal(peek.tally.items.filter((i) => i.hidden).length, 2);
+  await api('PUT', '/api/admin/settings', { retentionDays: 90, bannedWords: [] });
 
   // 척도
-  await cmd(s.id, { type: 'next' });
-  v = (await cmd(s.id, { type: 'next' })).json;
+  v = await next(s.id);
   assert.equal(v.slide.type, 'scale');
+  await ps[0].slideIs('scale');
   await ps[0].answer([5, 3]);
   await ps[1].answer([4, 3]);
   assert.equal((await ps[2].answer([6, 1])).type, 'error');
@@ -156,9 +235,9 @@ test('투표형 5종: 참가, 응답, 집계, 버전 폴링', async () => {
   assert.deepEqual(v.tally.items[1].dist, [0, 0, 2, 0, 0]);
 
   // 순위
-  await cmd(s.id, { type: 'next' });
-  v = (await cmd(s.id, { type: 'next' })).json;
+  v = await next(s.id);
   assert.equal(v.slide.type, 'ranking');
+  await ps[0].slideIs('ranking');
   await ps[0].answer([2, 0, 1]);
   await ps[1].answer([2, 1, 0]);
   assert.equal((await ps[2].answer([0, 0, 1])).type, 'error');
@@ -166,73 +245,179 @@ test('투표형 5종: 참가, 응답, 집계, 버전 폴링', async () => {
   assert.equal(v.tally.order[0], 2);
 
   // 내용 슬라이드, 끝
-  await cmd(s.id, { type: 'next' });
-  v = (await cmd(s.id, { type: 'next' })).json;
+  v = await next(s.id);
   assert.equal(v.slide.type, 'content');
+  assert.equal(v.phase, 'show');
   assert.equal(v.atEnd, true);
+  v = await next(s.id);
+  assert.equal(v.index, 5, '마지막에서는 더 넘어가지 않는다');
+  v = (await cmd(s.id, { type: 'prev' })).json;
+  assert.equal(v.slide.type, 'ranking');
 
-  // 결과와 내보내기
+  // 결과와 내보내기 (이름 기록을 켜지 않았으므로 "참가자 N")
   const res = (await api('GET', `/api/sessions/${s.id}/results`)).json;
   assert.equal(res.slides.length, 6);
-  assert.equal(res.slides[2].tally.items.length, 2, '결과 화면에는 숨긴 응답도 표시와 함께 나온다');
+  assert.equal(res.slides[2].tally.items.length, 4, '결과 화면에는 숨긴 응답도 나온다');
   const raw = await api('GET', `/api/sessions/${s.id}/export?kind=raw&protect=0`);
   assert.match(raw.headers.get('content-type'), /text\/csv/);
   const bytes = new Uint8Array(await (await fetch(base + `/api/sessions/${s.id}/export?kind=raw`, { headers: { cookie } })).arrayBuffer());
   assert.deepEqual([...bytes.slice(0, 3)], [0xef, 0xbb, 0xbf], '엑셀용 BOM');
   assert.match(raw.text, /회의를 줄여 주세요/);
+  assert.match(raw.text, /참가자 1,/);
+  assert.doesNotMatch(raw.text, /참가자1/, '익명 발표에서는 이름이 응답에 붙지 않는다');
   const sum = await api('GET', `/api/sessions/${s.id}/export?kind=summary`);
-  assert.match(sum.text, /한식,2/);
+  assert.match(sum.text, /한식,3,75/);
+  assert.match(sum.text, /일식,0,0,정답/);
 
-  // 종료
   v = (await cmd(s.id, { type: 'end' })).json;
   assert.equal(v.status, 'ended');
-  const late = await player(s.code, 99);
-  assert.equal(late.msgs.length + (late.state ? 1 : 0) >= 0, true);
   assert.equal((await api('GET', `/api/play/${s.code}`, undefined, { cookie: false })).status, 404);
-  for (const p of [...ps, late]) p.ws.close();
+  closeAll(...ps);
 });
 
-test('WebSocket 없이 HTTPS 폴링만으로 참가', async () => {
-  const s = await makeSession(SLIDES.slice(0, 2));
+test('100점 나누기, 2x2, 이미지에 핀, 숫자 맞히기', async () => {
+  // 1x1 PNG
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
+  const img = await api('POST', '/api/images', png, { raw: true, headers: { 'content-type': 'image/png' } });
+  assert.equal(img.status, 200, img.text);
+  assert.equal((await api('POST', '/api/images', Buffer.from('<svg/>'), { raw: true, headers: { 'content-type': 'image/png' } })).status, 400, '내용이 이미지가 아니면 거절');
+  assert.equal((await fetch(base + '/img/' + img.json.id)).headers.get('content-type'), 'image/png');
+  const s = await makeSession([
+    { type: 'points', question: '예산을 나눠 주세요', config: { options: ['교육', '장비', '회식'] } },
+    { type: 'grid', question: '과제를 평가해 주세요', config: { items: ['자동화', '문서'], xLabel: '노력', yLabel: '효과' } },
+    { type: 'pin', question: '어디가 문제일까요?', config: { imageId: img.json.id, correct: { x: 0.5, y: 0.5, w: 0.3, h: 0.3 } } },
+    { type: 'number', question: '직원 수는?', config: { min: 0, max: 200, step: 10, correct: 120, margin: 10, unit: '명' } },
+  ]);
+  const [a, b] = await Promise.all([1, 2].map((n) => player(s.code, n, `사람${n}`)));
+  assert.equal((await a.answer([50, 30, 30])).type, 'error', '100점을 넘으면 거절');
+  assert.equal((await a.answer([0, 0, 0])).type, 'error');
+  await a.answer([50, 30, 20]);
+  await b.answer([10, 80, 0]);
+  let v = (await view(s.id)).json;
+  assert.deepEqual(v.tally.sums, [60, 110, 20]);
+  assert.deepEqual(v.tally.order, [1, 0, 2]);
+
+  v = await next(s.id);
+  await a.slideIs('grid');
+  assert.equal((await a.answer([[1, 1]])).type, 'error');
+  await a.answer([[2, 8], [9, 3]]);
+  await b.answer([[4, 10], [7, 3]]);
+  v = (await view(s.id)).json;
+  assert.deepEqual(v.tally.items, [{ x: 3, y: 9 }, { x: 8, y: 3 }]);
+
+  v = await next(s.id);
+  await a.slideIs('pin');
+  assert.equal(v.slide.config.correct, undefined);
+  assert.equal((await a.answer({ x: 1.5, y: 0 })).type, 'error');
+  await a.answer({ x: 0.6, y: 0.61234 });
+  await b.answer({ x: 0.1, y: 0.1 });
+  v = (await view(s.id)).json;
+  assert.deepEqual(v.tally.pins, [[0.6, 0.612], [0.1, 0.1]]);
+  assert.equal(v.tally.hit, undefined);
+  v = (await cmd(s.id, { type: 'reveal' })).json;
+  assert.equal(v.tally.hit, 1);
+  assert.deepEqual(v.slide.config.correct, { x: 0.5, y: 0.5, w: 0.3, h: 0.3 });
+
+  v = await next(s.id);
+  await a.slideIs('number');
+  assert.equal((await a.answer(500)).type, 'error');
+  assert.equal((await a.answer(113)).mine, 110, '눈금에 맞춘다');
+  await b.answer(40);
+  v = (await view(s.id)).json;
+  assert.equal(v.tally.mean, 75);
+  assert.equal(v.tally.bins.length, 21);
+  assert.equal(v.tally.correct, undefined);
+  v = (await cmd(s.id, { type: 'reveal' })).json;
+  assert.equal(v.tally.correct, 120);
+  assert.equal(v.tally.hit, 1);
+  const sum = await api('GET', `/api/sessions/${s.id}/export?kind=summary`);
+  assert.match(sum.text, /장비,110/);
+  assert.match(sum.text, /자동화,3,9/);
+  await cmd(s.id, { type: 'end' });
+  closeAll(a, b);
+});
+
+test('카운트다운이 끝나면 응답이 자동으로 닫힌다', async () => {
+  const s = await makeSession([{ type: 'choice', question: '빨리 골라요', config: { options: ['a', 'b'] } }, { type: 'content', question: '끝', config: {} }]);
+  const a = await player(s.code, 1, '하나');
+  let v = (await cmd(s.id, { type: 'timer', seconds: 30 })).json;
+  assert.ok(v.deadline > Date.now() + 25000);
+  v = (await cmd(s.id, { type: 'timer', seconds: 10 })).json; // 더하기
+  assert.ok(v.deadline > Date.now() + 35000 && v.timerMs > 35000);
+  const st = await a.next((m) => m.type === 'state' && m.deadline);
+  assert.ok(st.deadline);
+  v = (await cmd(s.id, { type: 'timer', seconds: 0 })).json; // 취소
+  assert.equal(v.deadline, 0);
+  assert.equal(v.closed, false);
+  await cmd(s.id, { type: 'timer', seconds: 10 });
+  const live = app.mgr.live.get(s.id);
+  live.state.deadline = Date.now() + 80;
+  live.armTimer();
+  await sleep(250);
+  v = (await view(s.id)).json;
+  assert.equal(v.closed, true);
+  assert.equal((await a.answer([0])).type, 'error');
+  await cmd(s.id, { type: 'end' });
+  closeAll(a);
+});
+
+test('WebSocket 없이 HTTPS 폴링만으로 참가, 반응, 종료 후 별점', async () => {
+  const s = await makeSession([{ type: 'choice', question: '점심', config: { options: ['한식', '중식', '일식'] } }, { type: 'content', question: '끝', config: {} }], { reactions: ['heart', 'up'] });
   const h = { headers: { 'x-device-token': tok(500) }, cookie: false };
   let r = await api('GET', `/api/play/${s.code}/state`, undefined, h);
   assert.equal(r.status, 200);
+  assert.equal(r.json.me, null);
+  assert.deepEqual(r.json.reactions, ['heart', 'up']);
+  r = await api('POST', `/api/play/${s.code}/profile`, { nickname: '폴링 참가자', avatar: '1-1-1' }, h);
+  assert.equal(r.json.me.name, '폴링 참가자');
   assert.equal(r.json.slide.type, 'choice');
   assert.equal((await api('GET', `/api/play/${s.code}/state?v=${r.json.pv}`, undefined, h)).status, 204);
   const a = await api('POST', `/api/play/${s.code}/answer`, { slideId: r.json.slide.id, value: [1] }, h);
   assert.deepEqual(a.json, { ok: true, mine: [1] });
-  const v = (await view(s.id)).json;
+  let v = (await view(s.id)).json;
   assert.deepEqual(v.tally.counts, [0, 1, 0]);
   assert.equal(v.participants, 1, '폴링 참가자도 접속 인원에 잡힌다');
-  await cmd(s.id, { type: 'next' });
+  // 반응
+  await api('POST', `/api/play/${s.code}/react`, { k: 'heart' }, h);
+  await api('POST', `/api/play/${s.code}/react`, { k: 'heart' }, h); // 너무 빠른 연타는 버린다
+  await api('POST', `/api/play/${s.code}/react`, { k: 'cat' }, h); // 꺼 둔 반응
+  v = (await view(s.id)).json;
+  assert.equal(v.rx.heart, 1);
+  assert.equal(v.rx.cat, 0);
+  await sleep(300);
+  await api('POST', `/api/play/${s.code}/react`, { k: 'up' }, h);
+  assert.equal((await view(s.id)).json.rx.up, 1);
+  // 닫은 뒤에는 거절
+  await cmd(s.id, { type: 'close' });
   r = await api('GET', `/api/play/${s.code}/state?v=${r.json.pv}`, undefined, h);
-  assert.equal(r.json.phase, 'result');
-  assert.deepEqual(r.json.mine, [1]);
+  assert.equal(r.json.phase, 'closed');
+  assert.deepEqual(r.json.slide.mine, [1]);
   assert.equal((await api('POST', `/api/play/${s.code}/answer`, { slideId: r.json.slide.id, value: [0] }, h)).status, 409);
   assert.equal((await api('GET', `/api/play/${s.code}/state`, undefined, { headers: { 'x-device-token': 'short' }, cookie: false })).status, 400);
+  // 종료 후: 끝났다는 상태와 별점
   await cmd(s.id, { type: 'end' });
+  r = await api('GET', `/api/play/${s.code}/state`, undefined, h);
+  assert.equal(r.json.status, 'ended');
+  assert.equal(r.json.rated, 0);
+  assert.equal((await api('POST', `/api/play/${s.code}/rate`, { stars: 9 }, h)).status, 400);
+  r = await api('POST', `/api/play/${s.code}/rate`, { stars: 4 }, h);
+  assert.equal(r.json.rated, 4);
+  assert.equal((await api('POST', `/api/play/${s.code}/rate`, { stars: 5 }, { headers: { 'x-device-token': tok(999) }, cookie: false })).status, 404, '참가하지 않은 기기는 별점을 줄 수 없다');
+  const res = (await api('GET', `/api/sessions/${s.id}/results`)).json;
+  assert.deepEqual(res.rating, { count: 1, avg: 4, dist: [0, 0, 0, 1, 0] });
 });
 
-test('퀴즈: 정답 비공개, 제한 시간, 점수, 순위', async () => {
+test('퀴즈: 정답 비공개, 모두 답하면 자동 공개, 점수, 순위표', async () => {
   const s = await makeSession([
-    { type: 'quiz', question: '1+1은?', config: { options: ['1', '2', '3'], correct: 1, seconds: 5 } },
-    { type: 'quiz', question: '수도는?', config: { options: ['부산', '서울'], correct: 1, seconds: 5 } },
-  ]);
-  const [a, b, c] = await Promise.all([11, 12, 13].map((n) => player(s.code, n)));
-  assert.equal(a.state.needName, true);
+    { type: 'quiz', question: '1+1은?', config: { options: ['1', '2', '3'], correct: [1], seconds: 5 } },
+    { type: 'quiz', question: '대한민국의 수도는?', config: { mode: 'type', answers: ['서울', 'Seoul'], seconds: 5, scoring: 'flat' } },
+    { type: 'content', question: '끝', config: {} },
+  ], { quizBoard: 'each', names: true });
+  const [a, b, c] = await Promise.all([[11, '김하나'], [12, '이두리'], [13, '박세찌']].map(([n, nm]) => player(s.code, n, nm)));
   assert.equal(a.state.phase, 'wait');
   assert.equal(a.state.slide.config.correct, undefined, '정답은 내려가지 않는다');
-  a.send({ t: 'name', nickname: '김하나' });
-  await a.next((m) => m.type === 'state' && m.nickname === '김하나');
-  b.send({ t: 'name', nickname: '김하나' });
-  assert.equal((await b.next((m) => m.type === 'error')).for, 'name', '같은 이름은 거절');
-  b.send({ t: 'name', nickname: '이두리' });
-  await b.next((m) => m.type === 'state' && m.nickname === '이두리');
-  c.send({ t: 'name', nickname: '박세찌' });
-  await c.next((m) => m.type === 'state' && m.nickname);
-
   assert.equal((await a.answer(1)).type, 'error', '시작 전에는 응답 불가');
-  let v = (await cmd(s.id, { type: 'next' })).json;
+  let v = (await cmd(s.id, { type: 'reveal' })).json; // Enter = 카운트다운 시작
   assert.equal(v.phase, 'open');
   assert.ok(v.deadline > Date.now());
   assert.equal(v.tally, null, '응답 받는 중에는 분포를 주지 않는다');
@@ -241,41 +426,85 @@ test('퀴즈: 정답 비공개, 제한 시간, 점수, 순위', async () => {
   assert.equal((await a.answer(1)).type, 'ack');
   await sleep(300);
   assert.equal((await b.answer(1)).type, 'ack');
+  assert.equal((await b.answer(0)).type, 'error', '퀴즈는 한 번만');
+  assert.equal((await view(s.id)).json.phase, 'open', '아직 한 명이 남았다');
   assert.equal((await c.answer(0)).type, 'ack');
-  assert.equal((await c.answer(1)).type, 'error', '퀴즈는 한 번만');
-
-  await cmd(s.id, { type: 'next' }); // 마감
-  v = (await cmd(s.id, { type: 'next' })).json; // 정답 공개
-  assert.equal(v.phase, 'result');
-  assert.equal(v.slide.config.correct, 1);
-  assert.deepEqual(v.tally.counts, [1, 2, 0]);
-  const sa = await a.next((m) => m.type === 'state' && m.phase === 'result');
+  const sa = await a.next((m) => m.type === 'state' && m.phase === 'result', 3000); // 모두 답해서 자동 공개
+  assert.equal(sa.quiz.right, true);
   assert.ok(sa.quiz.got > 500 && sa.quiz.got <= 1000);
   assert.equal(sa.quiz.rank, 1);
-  v = (await cmd(s.id, { type: 'next' })).json;
+  assert.deepEqual(sa.slide.config.correct, [1]);
+  v = (await view(s.id)).json;
+  assert.equal(v.phase, 'result');
+  assert.deepEqual(v.tally.counts, [1, 2, 0]);
+  assert.deepEqual(v.tally.correct, [1]);
+  v = await next(s.id);
   assert.equal(v.phase, 'board');
   assert.deepEqual(v.board.map((r) => r.name), ['김하나', '이두리', '박세찌']);
+  assert.equal(v.board[0].avatar, '11-3-3');
   assert.equal(v.board[2].score, 0);
+  assert.equal(v.final, false);
+
+  // 직접 입력 퀴즈(고정 1000점)
+  v = await next(s.id);
+  assert.equal(v.slide.config.mode, 'type');
+  assert.equal(v.slide.config.answers, undefined);
+  assert.equal(v.phase, 'wait');
+  v = await next(s.id); // 다음 키로도 시작된다
+  assert.equal(v.phase, 'open');
+  await c.next((m) => m.type === 'state' && m.phase === 'open');
+  assert.equal((await c.answer(' seoul! ')).type, 'ack');
+  assert.equal((await b.answer('부산')).type, 'ack');
+  v = await next(s.id); // 한 명이 남았지만 발표자가 일찍 공개
+  assert.equal(v.phase, 'result');
+  assert.equal(v.tally.right, 1);
+  assert.deepEqual(v.tally.answers.map((x) => [x.text, x.ok]), [['seoul!', true], ['부산', false]]);
+  const sc = await c.next((m) => m.type === 'state' && m.phase === 'result' && m.slide.config.mode === 'type');
+  assert.equal(sc.quiz.got, 1000);
+  v = await next(s.id);
+  assert.equal(v.phase, 'board');
+  assert.equal(v.final, true, '마지막 퀴즈 뒤의 순위표는 최종 순위다');
+  assert.equal(v.board.find((r) => r.name === '박세찌').score, 1000);
+  assert.equal(v.board.find((r) => r.name === '박세찌').gain, 1000, '이번 문제에서 얻은 점수');
+  assert.equal(v.board.find((r) => r.name === '이두리').gain, 0);
+  v = await next(s.id);
+  assert.equal(v.slide.type, 'content');
+  // 이름 기록을 켠 발표는 내보내기에 이름이 나온다
+  const raw = await api('GET', `/api/sessions/${s.id}/export?kind=raw&protect=0`);
+  assert.match(raw.text, /김하나,2,O,/);
   await cmd(s.id, { type: 'end' });
-  for (const p of [a, b, c]) p.ws.close();
+  closeAll(a, b, c);
 });
 
-test('퀴즈 제한 시간이 지나면 자동으로 마감된다', async () => {
-  const s = await makeSession([{ type: 'quiz', question: '빨리', config: { options: ['a', 'b'], correct: 0, seconds: 5 } }]);
+test('퀴즈: 제한 시간이 지나면 자동 공개, 순위표는 마지막에만', async () => {
+  const s = await makeSession([
+    { type: 'quiz', question: '하나', config: { options: ['a', 'b'], correct: [0], seconds: 5 } },
+    { type: 'quiz', question: '둘', config: { options: ['a', 'b'], correct: [0], seconds: 5 } },
+  ], { quizBoard: 'final' });
   const live = app.mgr.live.get(s.id);
-  await cmd(s.id, { type: 'next' });
+  await next(s.id);
   live.state.deadline = Date.now() + 80;
   live.armTimer();
   await sleep(250);
-  assert.equal((await view(s.id)).json.phase, 'closed');
+  let v = (await view(s.id)).json;
+  assert.equal(v.phase, 'result');
+  assert.equal(v.atEnd, false);
+  v = await next(s.id);
+  assert.equal(v.index, 1, '마지막에만 순위표를 보이는 설정이면 바로 다음 문제로');
+  await next(s.id);
+  await next(s.id);
+  v = await next(s.id);
+  assert.equal(v.phase, 'board');
+  assert.equal(v.final, true);
+  assert.equal(v.atEnd, true);
   await cmd(s.id, { type: 'end' });
 });
 
-test('Q&A: 질문, 공감, 승인제, 숨김', async () => {
+test('Q&A 슬라이드: 질문, 공감, 승인제, 숨김', async () => {
   const s = await makeSession([{ type: 'qna', question: '질문 받습니다', config: {} }], { qnaModeration: true });
-  const [a, b] = await Promise.all([21, 22].map((n) => player(s.code, n)));
+  const [a, b] = await Promise.all([21, 22].map((n) => player(s.code, n, `질문자${n}`)));
   a.send({ t: 'qna', action: 'ask', text: '일정이 어떻게 되나요?' });
-  let st = await a.next((m) => m.type === 'state' && m.qna.length === 1);
+  let st = await a.next((m) => m.type === 'state' && m.qna && m.qna.length === 1);
   assert.equal(st.qna[0].status, 'pending');
   let v = (await view(s.id)).json;
   assert.equal(v.qna.length, 0, '승인 전에는 큰 화면에 나오지 않는다');
@@ -285,18 +514,82 @@ test('Q&A: 질문, 공감, 승인제, 숨김', async () => {
   await cmd(s.id, { type: 'qna', id: qid, action: 'approve' });
   await b.next((m) => m.type === 'state' && m.qna && m.qna.length === 1);
   b.send({ t: 'qna', action: 'vote', id: qid });
-  st = await b.next((m) => m.type === "state" && m.qna && m.qna[0] && m.qna[0].votes === 1);
+  st = await b.next((m) => m.type === 'state' && m.qna && m.qna[0] && m.qna[0].votes === 1);
   assert.equal(st.qna[0].voted, true);
   v = (await cmd(s.id, { type: 'qna', id: qid, action: 'highlight' })).json;
   assert.equal(v.highlight, qid);
+  v = (await cmd(s.id, { type: 'qna', id: qid, action: 'answer' })).json;
+  assert.equal(v.qna[0].status, 'answered');
   v = (await cmd(s.id, { type: 'qna', id: qid, action: 'hide' })).json;
   assert.equal(v.qna.length, 0);
+  v = (await cmd(s.id, { type: 'close' })).json;
+  assert.equal(v.qnaOpen, false);
+  a.send({ t: 'qna', action: 'ask', text: '늦은 질문' });
+  assert.equal((await a.next((m) => m.type === 'error')).for, 'qna');
   await cmd(s.id, { type: 'end' });
-  for (const p of [a, b]) p.ws.close();
+  closeAll(a, b);
+});
+
+test('Q&A를 모든 슬라이드에서 받기', async () => {
+  const s = await makeSession([{ type: 'choice', question: '투표', config: { options: ['a', 'b'] } }, { type: 'content', question: '내용', config: {} }], { qna: 'all' });
+  const a = await player(s.code, 31, '질문왕');
+  assert.deepEqual(a.state.qna, []);
+  assert.equal(a.state.qnaOpen, true);
+  a.send({ t: 'qna', action: 'ask', text: '투표 슬라이드에서 질문' });
+  await a.next((m) => m.type === 'state' && m.qna.length === 1);
+  let v = await next(s.id);
+  assert.equal(v.slide.type, 'content');
+  assert.equal(v.qna.length, 1, '슬라이드가 바뀌어도 질문은 남는다');
+  assert.equal(v.qnaCount, 1);
+  v = (await cmd(s.id, { type: 'qnaClose' })).json;
+  assert.equal(v.qnaOpen, false);
+  a.send({ t: 'qna', action: 'ask', text: '닫힌 뒤' });
+  assert.equal((await a.next((m) => m.type === 'error')).for, 'qna');
+  const res = (await api('GET', `/api/sessions/${s.id}/results`)).json;
+  assert.equal(res.qna.length, 1);
+  await cmd(s.id, { type: 'end' });
+  closeAll(a);
+});
+
+test('청중 속도: 참가자가 슬라이드를 오가며 응답', async () => {
+  const s = await makeSession([
+    { type: 'choice', question: '하나', config: { options: ['a', 'b'] } },
+    { type: 'open', question: '둘', config: {} },
+    { type: 'quiz', question: '퀴즈', config: { options: ['a', 'b'], correct: [0] } },
+  ], { pace: 'audience' });
+  const a = await player(s.code, 41, '각자');
+  assert.equal(a.state.deck.length, 3);
+  assert.equal(a.state.deck[1].open, true, '아직 발표자가 가지 않은 슬라이드도 열려 있다');
+  assert.equal(a.state.deck[2].open, false, '퀴즈는 발표자 속도로만 진행한다');
+  assert.equal((await a.answer('미리 쓴 의견', a.state.deck[1].id)).type, 'ack');
+  assert.equal((await a.answer(0, a.state.deck[2].id)).type, 'error');
+  let v = await next(s.id);
+  assert.equal(v.slide.type, 'open');
+  assert.equal(v.tally.items[0].text, '미리 쓴 의견');
+  await cmd(s.id, { type: 'close' });
+  assert.equal((await a.answer('닫힌 뒤', a.state.deck[1].id)).type, 'error');
+  assert.equal((await a.answer([1], a.state.deck[0].id)).type, 'ack', '지나간 슬라이드에도 응답할 수 있다');
+  await cmd(s.id, { type: 'end' });
+  closeAll(a);
+});
+
+test('참가자 기기에 결과 보이기', async () => {
+  const s = await makeSession([{ type: 'choice', question: '하나', config: { options: ['a', 'b'] } }], { deviceResults: true });
+  const [a, b] = await Promise.all([51, 52].map((n) => player(s.code, n, `기기${n}`)));
+  assert.equal(a.state.slide.tally, undefined, '응답하기 전에는 결과를 주지 않는다');
+  await a.answer([0]);
+  await b.answer([1]);
+  const st = await a.next((m) => m.type === 'state' && m.slide.tally && m.slide.tally.n === 2, 3000);
+  assert.deepEqual(st.slide.tally.counts, [1, 1]);
+  await cmd(s.id, { type: 'hide' });
+  const hid = await a.next((m) => m.type === 'state' && !m.slide.tally);
+  assert.equal(hid.slide.tally, undefined, '결과를 숨기면 기기에서도 사라진다');
+  await cmd(s.id, { type: 'end' });
+  closeAll(a, b);
 });
 
 test('다른 사람의 자료와 결과는 볼 수 없다', async () => {
-  const s = await makeSession(SLIDES.slice(0, 1));
+  const s = await makeSession([{ type: 'choice', question: '하나', config: { options: ['a', 'b'] } }]);
   const inv = await api('POST', '/api/admin/invites', {});
   const su = await api('POST', '/api/signup', { invite: inv.json.token, login: 'guest1', name: '손님', password: 'guest-pass-99' }, { cookie: false });
   assert.equal(su.status, 200, su.text);
@@ -312,44 +605,59 @@ test('다른 사람의 자료와 결과는 볼 수 없다', async () => {
   await cmd(s.id, { type: 'end' });
 });
 
-test('시작 전 검증, 금칙어, 삭제', async () => {
+test('시작 전 검증, 템플릿으로 만들기, 복제, 삭제', async () => {
   const c = await api('POST', '/api/presentations', { title: '빈 자료' });
   const bad = await api('POST', `/api/presentations/${c.json.id}/sessions`, {});
   assert.equal(bad.status, 400);
   assert.match(bad.json.error, /질문을 입력/);
+  const t = await api('POST', '/api/presentations', { title: '템플릿', settings: { theme: 'ocean', qna: 'all' }, slides: [{ type: 'quiz', question: 'q', config: { options: ['a', ''], correct: [1] } }, { type: 'pin', question: '핀', config: {} }, { type: 'number', question: '수', config: { min: 5, max: 1 } }] });
+  const got = (await api('GET', `/api/presentations/${t.json.id}`)).json;
+  assert.equal(got.settings.theme, 'ocean');
+  assert.equal(got.settings.qna, 'all');
+  assert.equal(got.slides.length, 3);
+  const bad2 = await api('POST', `/api/presentations/${t.json.id}/sessions`, {});
+  assert.match(bad2.json.error, /보기를 2개 이상/);
+  assert.match(bad2.json.error, /이미지를 올려/);
+  assert.match(bad2.json.error, /최댓값/);
+  const dup = await api('POST', `/api/presentations/${t.json.id}/duplicate`, {});
+  assert.equal((await api('GET', `/api/presentations/${dup.json.id}`)).json.title, '템플릿 (복사본)');
 
-  await api('PUT', '/api/admin/settings', { retentionDays: 30, bannedWords: ['바보'] });
   const s = await makeSession([{ type: 'open', question: '의견', config: {} }]);
-  const p = await player(s.code, 31);
-  assert.equal((await p.answer('이런 바 보 같은')).type, 'error');
+  const p = await player(s.code, 61, '지움');
   assert.equal((await p.answer('좋아요')).type, 'ack');
   p.ws.close();
   assert.equal((await api('DELETE', `/api/sessions/${s.id}`)).status, 200);
   assert.equal((await api('GET', `/api/sessions/${s.id}/results`)).status, 404);
   assert.equal(app.db.get('SELECT COUNT(*) n FROM responses WHERE session_id=?', s.id).n, 0, '응답도 함께 지워진다');
-  await api('PUT', '/api/admin/settings', { retentionDays: 90, bannedWords: [] });
+  assert.equal(app.db.get('SELECT COUNT(*) n FROM participants WHERE session_id=?', s.id).n, 0);
 });
 
 test('서버를 다시 띄워도 진행 상태와 응답이 남는다', async () => {
   const os = require('node:os'); const fs = require('node:fs'); const path = require('node:path');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'livepoll-test-'));
   const env = { ADMIN_USER: 'admin', ADMIN_PASSWORD: 'admin-pass-1234' };
+  const T = require('../server/types');
   let a2 = createApp({ dataDir: dir, quiet: true, env });
   const u = a2.db.get('SELECT * FROM users LIMIT 1');
-  a2.db.run('INSERT INTO presentations(id, owner_id, title, settings, slides, created_at, updated_at) VALUES(?,?,?,?,?,?,?)', 'p1', u.id, '재시작', '{}', JSON.stringify(require('../server/types').cleanSlides(SLIDES.slice(0, 2))), 1, 1);
+  const slides = T.cleanSlides([{ type: 'choice', question: '하나', config: { options: ['a', 'b', 'c'] } }, { type: 'content', question: '끝', config: {} }]);
+  a2.db.run('INSERT INTO presentations(id, owner_id, title, settings, slides, created_at, updated_at) VALUES(?,?,?,?,?,?,?)', 'p1', u.id, '재시작', '{}', JSON.stringify(slides), 1, 1);
   const s = a2.mgr.start(u, a2.db.get("SELECT * FROM presentations WHERE id='p1'"));
-  const pid = s.join(tok(41));
-  s.answer(pid, s.slide.id, [2]);
   s.command({ type: 'next' });
+  const pid = s.join(tok(71));
+  s.setProfile(pid, '다시', '2-2-2');
+  s.answer(pid, s.slide.id, [2]);
+  s.command({ type: 'close' });
   const { id, code } = s;
   await a2.close();
   a2 = createApp({ dataDir: dir, quiet: true, env });
   const again = a2.mgr.byCode.get(code);
   assert.ok(again, '참가 코드가 유지된다');
   assert.equal(again.id, id);
-  assert.equal(again.state.phase, 'result');
+  assert.equal(again.state.started, true);
+  assert.equal(again.hostView(false).closed, true);
   assert.deepEqual(again.hostView(false).tally.counts, [0, 0, 1]);
-  assert.equal(again.join(tok(41)), pid, '같은 기기는 같은 참가자로 돌아온다');
+  assert.equal(again.join(tok(71)), pid, '같은 기기는 같은 참가자로 돌아온다');
+  assert.deepEqual(again.stateFor(pid).me, { name: '다시', avatar: '2-2-2' });
   // 보존 기간이 지난 결과는 지워진다
   again.end();
   a2.db.run('UPDATE sessions SET ended_at=? WHERE id=?', Date.now() - 100 * 86400000, id);
@@ -366,7 +674,8 @@ test('한 주소에서 새 기기가 너무 많이 참가하면 막는다', asyn
   await new Promise((r) => a3.server.listen(0, '127.0.0.1', r));
   const b3 = `http://127.0.0.1:${a3.server.address().port}`;
   const u = a3.db.get('SELECT * FROM users LIMIT 1');
-  a3.db.run('INSERT INTO presentations(id, owner_id, title, settings, slides, created_at, updated_at) VALUES(?,?,?,?,?,?,?)', 'p1', u.id, '제한', '{}', JSON.stringify(require('../server/types').cleanSlides(SLIDES.slice(0, 1))), 1, 1);
+  const slides = require('../server/types').cleanSlides([{ type: 'choice', question: '하나', config: { options: ['a', 'b'] } }]);
+  a3.db.run('INSERT INTO presentations(id, owner_id, title, settings, slides, created_at, updated_at) VALUES(?,?,?,?,?,?,?)', 'p1', u.id, '제한', '{}', JSON.stringify(slides), 1, 1);
   const s = a3.mgr.start(u, a3.db.get("SELECT * FROM presentations WHERE id='p1'"));
   const st = (n) => fetch(`${b3}/api/play/${s.code}/state`, { headers: { 'x-device-token': tok(n) } }).then((r) => r.status);
   assert.equal(await st(1), 200);

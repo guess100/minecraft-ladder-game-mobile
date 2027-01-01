@@ -7,14 +7,14 @@ const { WebSocketServer } = require('ws');
 const { rid, sha, cleanText, HttpError, bad, RateLimiter } = require('./util');
 const dbOpen = require('./db').open;
 const createAuth = require('./auth');
-const { Manager } = require('./live');
+const { Manager, cleanSettings } = require('./live');
 const T = require('./types');
 const { rawCsv, summaryCsv } = require('./export');
 const { runMaintenance, DEFAULT_RETENTION_DAYS } = require('./maintenance');
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 const PAGES = new Set(['login', 'signup', 'app', 'edit', 'present', 'results', 'remote', 'admin', 'check', 'play']);
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.txt': 'text/plain; charset=utf-8' };
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.txt': 'text/plain; charset=utf-8', '.woff2': 'font/woff2' };
 const IMAGE_TYPES = {
   'image/png': (b) => b.length > 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47,
   'image/jpeg': (b) => b.length > 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff,
@@ -114,10 +114,6 @@ function createApp(opts = {}) {
     if (!s || s.ownerId !== user.id) throw new HttpError(404, '진행 회차를 찾을 수 없습니다.');
     return s;
   };
-  const cleanSettings = (raw) => {
-    const s = raw && typeof raw === 'object' ? raw : {};
-    return { autoOpen: s.autoOpen !== false, liveResults: s.liveResults !== false, names: !!s.names, qnaModeration: !!s.qnaModeration };
-  };
   const presOut = (p) => ({ id: p.id, title: p.title, settings: cleanSettings(JSON.parse(p.settings)), slides: JSON.parse(p.slides), updatedAt: p.updated_at });
 
   // --- 계정 ---
@@ -156,12 +152,13 @@ function createApp(opts = {}) {
       user.id
     ).map((s) => ({ id: s.id, presentationId: s.presentation_id, title: s.title, code: s.code, status: s.status, startedAt: s.started_at, endedAt: s.ended_at, joined: s.joined })),
   }));
-  route('POST', '/api/presentations', { auth: 'user' }, ({ user, body }) => {
+  route('POST', '/api/presentations', { auth: 'user', limit: 512 * 1024 }, ({ user, body }) => {
     if (db.get('SELECT COUNT(*) n FROM presentations WHERE owner_id=?', user.id).n >= MAX_PRESENTATIONS) throw bad(`발표 자료는 ${MAX_PRESENTATIONS}개까지 만들 수 있습니다.`);
     const id = rid(9);
     const now = Date.now();
-    const slides = [{ id: rid(6), type: 'choice', question: '', config: { options: ['', ''], multi: false } }];
-    db.run('INSERT INTO presentations(id, owner_id, title, settings, slides, created_at, updated_at) VALUES(?,?,?,?,?,?,?)', id, user.id, cleanText(body.title, 80) || '제목 없는 발표', JSON.stringify(cleanSettings({})), JSON.stringify(slides), now, now);
+    // 템플릿으로 시작하면 슬라이드와 설정이 함께 온다.
+    const slides = Array.isArray(body.slides) && body.slides.length ? T.cleanSlides(body.slides) : T.cleanSlides([{ type: 'choice', question: '', config: { options: ['', ''] } }]);
+    db.run('INSERT INTO presentations(id, owner_id, title, settings, slides, created_at, updated_at) VALUES(?,?,?,?,?,?,?)', id, user.id, cleanText(body.title, 80) || '제목 없는 발표', JSON.stringify(cleanSettings(body.settings)), JSON.stringify(slides), now, now);
     return { id };
   });
   route('GET', '/api/presentations/:id', { auth: 'user' }, ({ user, params }) => presOut(ownPresentation(user, params.id)));
@@ -211,14 +208,14 @@ function createApp(opts = {}) {
       res.end();
       return undefined;
     }
-    return s.hostView(query.get('peek') === '1');
+    return s.hostView(query.get('peek') === '1', query.get('pk'));
   });
   route('POST', '/api/host/sessions/:id/command', { auth: 'user' }, ({ user, params, body, query }) => {
     const s = ownSession(user, params.id);
     s.command(body || {});
     if (body.type === 'end') db.audit(user.id, 'session.end', s.id);
     if (s.status !== 'live') return { v: s.v, id: s.id, status: 'ended', title: s.title };
-    return s.hostView(query.get('peek') === '1');
+    return s.hostView(query.get('peek') === '1', query.get('pk'));
   });
   route('GET', '/api/sessions/:id/results', { auth: 'user' }, ({ user, params }) => ownSession(user, params.id).results());
   route('GET', '/api/sessions/:id/export', { auth: 'user' }, ({ user, params, query, res }) => {
@@ -276,10 +273,22 @@ function createApp(opts = {}) {
     const { s, pid } = playJoin(req, params, ip);
     return { ok: true, mine: s.answer(pid, body.slideId, body.value) };
   });
-  route('POST', '/api/play/:code/name', {}, ({ req, params, body, ip }) => {
+  route('POST', '/api/play/:code/profile', {}, ({ req, params, body, ip }) => {
     const { s, pid } = playJoin(req, params, ip);
-    s.setName(pid, body.nickname);
+    s.setProfile(pid, body.nickname, body.avatar);
     return s.stateFor(pid);
+  });
+  route('POST', '/api/play/:code/react', {}, ({ req, params, body, ip }) => {
+    const { s, pid } = playJoin(req, params, ip);
+    s.react(pid, String(body.k));
+    return { ok: true };
+  });
+  // 별점은 발표가 끝난 뒤에 받는다.
+  route('POST', '/api/play/:code/rate', {}, ({ req, params, body }) => {
+    const done = mgr.endedFor(params.code, String(req.headers['x-device-token'] || ''));
+    if (!done) throw new HttpError(404, '별점을 남길 수 있는 발표를 찾을 수 없습니다.');
+    done.s.rate(done.pid, body.stars);
+    return done.s.stateFor(done.pid);
   });
   route('POST', '/api/play/:code/qna', {}, ({ req, params, body, ip }) => {
     const { s, pid } = playJoin(req, params, ip);
@@ -353,7 +362,7 @@ function createApp(opts = {}) {
     }
     if (!st.isFile()) return false;
     const etag = `"${st.size.toString(36)}-${Math.round(st.mtimeMs).toString(36)}"`;
-    const headers = { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache', ETag: etag };
+    const headers = { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': rel.startsWith('/fonts/') ? 'public, max-age=31536000, immutable' : 'no-cache', ETag: etag };
     if (req.headers['if-none-match'] === etag) {
       res.writeHead(304, headers);
       res.end();
@@ -474,10 +483,11 @@ function createApp(opts = {}) {
         if (!session) return send({ type: 'error', message: '먼저 참가해 주세요.' });
         if (session.status !== 'live') return send(session.stateFor(pid));
         if (m.t === 'answer') return send({ type: 'ack', slideId: m.slideId, mine: session.answer(pid, m.slideId, m.value) });
-        if (m.t === 'name') {
-          session.setName(pid, m.nickname);
+        if (m.t === 'profile') {
+          session.setProfile(pid, m.nickname, m.avatar);
           return send(session.stateFor(pid));
         }
+        if (m.t === 'react') return session.react(pid, String(m.k));
         if (m.t === 'qna') {
           session.qnaAction(pid, m.action, m.action === 'ask' ? m.text : m.id);
           return send(session.stateFor(pid));

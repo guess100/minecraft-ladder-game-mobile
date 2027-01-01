@@ -16,84 +16,144 @@ const stamp = (t) => {
   const d = new Date(t + 9 * 3600000); // 한국 시간
   return d.toISOString().replace('T', ' ').slice(0, 19);
 };
+const pct = (a, b) => (b ? Math.round((a / b) * 1000) / 10 : 0);
 
 function valueText(slide, value) {
   const c = slide.config;
   switch (slide.type) {
     case 'choice': return value.map((i) => c.options[i]).join(' / ');
-    case 'quiz': return c.options[value.choice];
+    case 'quiz': return c.mode === 'type' ? value.choice : c.options[value.choice];
     case 'wordcloud': return value.join(' / ');
-    case 'open': return value;
     case 'scale': return value.map((v, i) => `${c.items[i]}=${v}`).join(' / ');
     case 'ranking': return value.map((i, pos) => `${pos + 1}.${c.options[i]}`).join(' / ');
+    case 'points': return value.map((v, i) => `${c.options[i]}=${v}`).join(' / ');
+    case 'grid': return value.map((p, i) => `${c.items[i]}=(${p[0]}, ${p[1]})`).join(' / ');
+    case 'pin': return `x=${value.x}, y=${value.y}`;
+    case 'number': return `${value}${c.unit || ''}`;
     default: return '';
   }
 }
 
-// 응답 한 건이 한 줄. protect=true면 참가자가 5명 미만일 때 주관식 내용을 뺀다.
+// 응답 한 건이 한 줄. protect=true면 참가자가 5명 미만일 때 글로 쓴 응답을 뺀다.
+// 이름은 "응답에 이름 기록" 설정을 켠 발표에서만 붙는다. 그 밖에는 "참가자 N"으로 나온다.
 function rawCsv(s, protect) {
   const small = protect && s.participants.size < SMALL_GROUP;
+  const named = s.settings.names;
+  const who = (pid) => {
+    const p = s.participants.get(pid);
+    if (!p) return '';
+    return named && p.nickname ? p.nickname : `참가자 ${p.seq}`;
+  };
   const rows = [['슬라이드', '유형', '질문', '참가자', '응답', '정답 여부', '점수', '숨김', '제출 시각']];
+  const qnaRows = (label, question) => {
+    for (const q of [...s.questions.values()].sort((a, b) => a.at - b.at)) {
+      rows.push([label, 'Q&A', question, who(q.pid), small ? '(인원이 적어 제외)' : q.text, '', `공감 ${q.votes.size}`, q.status === 'hidden' ? '숨김' : q.status === 'answered' ? '답변 완료' : q.status === 'pending' ? '승인 안 됨' : '', stamp(q.at)]);
+    }
+  };
+  let qnaDone = false;
   s.slides.forEach((slide, i) => {
     const list = [...s.bucket(slide.id).values()].sort((a, b) => a.at - b.at);
+    const isQuiz = slide.type === 'quiz';
+    const hiddenWords = new Set(s.state.hiddenWords[slide.id] || []);
     for (const r of list) {
-      const p = s.participants.get(r.pid);
-      const who = p ? p.nickname || `참가자 ${p.seq}` : '';
-      const freeText = slide.type === 'open' || slide.type === 'wordcloud';
-      const isQuiz = slide.type === 'quiz';
+      const base = [i + 1, T.TYPE_NAMES[slide.type], slide.question, who(r.pid)];
+      if (slide.type === 'open') {
+        for (const e of r.value) rows.push([...base, small ? '(인원이 적어 제외)' : e.t, '', '', e.h ? '숨김' : '', stamp(e.a || r.at)]);
+        continue;
+      }
+      const free = slide.type === 'wordcloud' || (isQuiz && slide.config.mode === 'type');
       rows.push([
-        i + 1, T.TYPE_NAMES[slide.type], slide.question, who,
-        small && freeText ? '(인원이 적어 제외)' : valueText(slide, r.value),
-        isQuiz ? (r.value.choice === slide.config.correct ? 'O' : 'X') : '',
+        ...base, small && free ? '(인원이 적어 제외)' : valueText(slide, r.value),
+        isQuiz ? (T.quizRight(slide, r.value) ? 'O' : 'X') : '',
         isQuiz ? T.quizScore(slide, r.value) : '',
-        r.hidden ? '숨김' : '', stamp(r.at),
+        slide.type === 'wordcloud' && r.value.some((w) => hiddenWords.has(w)) ? '일부 단어 숨김' : '', stamp(r.at),
       ]);
     }
-    if (slide.type === 'qna') {
-      for (const q of [...s.questions.values()].sort((a, b) => a.at - b.at)) {
-        const p = s.participants.get(q.pid);
-        rows.push([i + 1, 'Q&A', slide.question, p ? p.nickname || `참가자 ${p.seq}` : '', small ? '(인원이 적어 제외)' : q.text, '', `공감 ${q.votes.size}`, q.status === 'hidden' ? '숨김' : q.status === 'answered' ? '답변 완료' : '', stamp(q.at)]);
-      }
+    if (slide.type === 'qna' && !qnaDone) {
+      qnaDone = true;
+      qnaRows(i + 1, slide.question);
     }
   });
+  if (!qnaDone && s.questions.size) qnaRows('', '청중 질문');
   return toCsv(rows);
 }
 
 // 문항별 집계.
 function summaryCsv(s) {
-  const rows = [['진행', s.title], ['시작', stamp(s.startedAt)], ['종료', stamp(s.endedAt)], ['참가 기기 수', s.participants.size], []];
+  const res = s.results();
+  const rows = [['진행', s.title], ['시작', stamp(s.startedAt)], ['종료', stamp(s.endedAt)], ['참가자 수', res.joined]];
+  if (res.rating.count) rows.push(['참가자 평점', `${res.rating.avg} / 5 (${res.rating.count}명)`]);
+  rows.push([]);
+  const qnaBlock = (list) => {
+    rows.push(['질문', '공감', '상태']);
+    for (const q of list) rows.push([q.text, q.votes, { visible: '', answered: '답변 완료', hidden: '숨김', pending: '승인 안 됨' }[q.status]]);
+    rows.push([]);
+  };
   s.slides.forEach((slide, i) => {
     if (slide.type === 'content') return;
     rows.push([`${i + 1}. ${slide.question}`, T.TYPE_NAMES[slide.type]]);
     const c = slide.config;
-    if (slide.type === 'qna') {
-      rows.push(['질문', '공감', '상태']);
-      for (const q of s.qnaList(null, true)) rows.push([q.text, q.votes, q.status]);
-      rows.push([]);
-      return;
-    }
-    const t = s.tallyFor(slide, true, true);
-    rows.push(['응답 수', t.n]);
-    if (slide.type === 'choice' || slide.type === 'quiz') {
-      rows.push(['보기', '응답 수', '비율(%)', slide.type === 'quiz' ? '정답' : '']);
-      c.options.forEach((o, k) => rows.push([o, t.counts[k], t.n ? Math.round((t.counts[k] / t.n) * 1000) / 10 : 0, slide.type === 'quiz' && k === c.correct ? '정답' : '']));
-    } else if (slide.type === 'wordcloud') {
-      rows.push(['단어', '횟수']);
-      for (const w of t.words) rows.push([w.word, w.count]);
-    } else if (slide.type === 'scale') {
-      rows.push(['항목', '평균', ...Array.from({ length: c.max }, (_, k) => `${k + 1}점`)]);
-      c.items.forEach((it, k) => rows.push([it, t.items[k].avg, ...t.items[k].dist]));
-    } else if (slide.type === 'ranking') {
-      rows.push(['순위', '보기', '점수', '1위로 고른 수']);
-      t.order.forEach((opt, pos) => rows.push([pos + 1, c.options[opt], t.score[opt], t.firsts[opt]]));
-    } else if (slide.type === 'open') {
-      rows.push(['응답은 "응답 목록" 파일에 있습니다.']);
+    if (slide.type === 'qna') return qnaBlock(s.qnaList(null, true));
+    const t = s.tallyFor(slide, { forHost: true, forExport: true, includeHidden: true });
+    rows.push(['응답자 수', t.n]);
+    switch (slide.type) {
+      case 'choice':
+        rows.push(['보기', '응답 수', '비율(%)', c.correct.length ? '정답' : '']);
+        c.options.forEach((o, k) => rows.push([o, t.counts[k], pct(t.counts[k], t.n), c.correct.includes(k) ? '정답' : '']));
+        break;
+      case 'quiz':
+        rows.push(['정답자 수', t.right]);
+        if (c.mode === 'type') {
+          rows.push(['입력한 답', '응답 수', '정답']);
+          for (const a of t.answers) rows.push([a.text, a.count, a.ok ? '정답' : '']);
+        } else {
+          rows.push(['보기', '응답 수', '비율(%)', '정답']);
+          c.options.forEach((o, k) => rows.push([o, t.counts[k], pct(t.counts[k], t.n), c.correct.includes(k) ? '정답' : '']));
+        }
+        break;
+      case 'wordcloud':
+        rows.push(['단어', '횟수', '숨김']);
+        for (const w of t.words) rows.push([w.word, w.count, w.hidden ? '숨김' : '']);
+        break;
+      case 'scale':
+        rows.push(['항목', '평균', ...Array.from({ length: c.max }, (_, k) => `${k + 1}점`)]);
+        c.items.forEach((it, k) => rows.push([it, t.items[k].avg, ...t.items[k].dist]));
+        break;
+      case 'ranking':
+        rows.push(['순위', '보기', '점수', '1위로 고른 수']);
+        t.order.forEach((opt, pos) => rows.push([pos + 1, c.options[opt], t.score[opt], t.firsts[opt]]));
+        break;
+      case 'points':
+        rows.push(['보기', '받은 점수 합', '비율(%)', '1인 평균']);
+        t.order.forEach((opt) => rows.push([c.options[opt], t.sums[opt], pct(t.sums[opt], t.total), t.avg[opt]]));
+        break;
+      case 'grid':
+        rows.push(['항목', `${c.xLabel || '가로축'} 평균`, `${c.yLabel || '세로축'} 평균`]);
+        c.items.forEach((it, k) => rows.push([it, t.items[k].x, t.items[k].y]));
+        break;
+      case 'pin':
+        if (c.correct) rows.push(['정답 영역 안에 꽂은 수', t.hit]);
+        rows.push(['핀의 위치는 "응답 목록" 파일에 있습니다.']);
+        break;
+      case 'number':
+        rows.push(['평균', t.mean], ['중앙값', t.median]);
+        if (c.correct !== null) rows.push(['정답', c.correct], ['허용 오차', c.margin], ['맞힌 수', t.hit]);
+        rows.push([t.exact ? '값' : '구간', '응답 수']);
+        for (const b of t.bins) rows.push([t.exact ? b.from : `${b.from}~${b.to}`, b.count]);
+        break;
+      case 'open':
+        rows.push(['응답 수', t.total], ['응답 내용은 "응답 목록" 파일에 있습니다.']);
+        break;
     }
     rows.push([]);
   });
-  if (s.slides.some((x) => x.type === 'quiz')) {
+  if (res.qna) {
+    rows.push(['청중 질문']);
+    qnaBlock(res.qna);
+  }
+  if (res.board) {
     rows.push(['퀴즈 순위'], ['순위', '이름', '점수']);
-    for (const r of s.leaderboard().rows) rows.push([r.rank, r.name, r.score]);
+    for (const r of res.board) rows.push([r.rank, r.name, r.score]);
   }
   return toCsv(rows);
 }
