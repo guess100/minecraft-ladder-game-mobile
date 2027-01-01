@@ -64,7 +64,17 @@ body.editing #root { height: 100vh; display: flex; flex-direction: column; }
 .area-pick { position: relative; line-height: 0; border-radius: 12px; overflow: hidden; touch-action: none; cursor: crosshair; user-select: none; }
 .area-pick img { width: 100%; display: block; pointer-events: none; }
 .area-pick i { position: absolute; border: 2.5px solid var(--good-fill); background: color-mix(in srgb, var(--good-fill) 20%, transparent); border-radius: 6px; pointer-events: none; }
+@media (max-width: 720px) {
+  /* 좁은 화면: 위쪽 줄을 두 줄로 나누고, 결과 카드의 제목을 한 줄 통째로 쓴다 */
+  body.editing .topbar { flex-wrap: wrap; row-gap: 6px; }
+  body.editing .topbar-center { order: 3; flex-basis: 100%; }
+  body.editing .title-input { max-width: none; flex: 1; }
+  .ed-stage { padding: 14px 14px 20px; }
+  .ed-stage-bar .muted { display: none; }
+}
 @media (max-width: 1080px) {
+  .ed, .ed > * { min-width: 0; }
+  .ed-add { padding: 0 12px 12px; border-top: 0; }
   body.editing { height: auto; overflow: auto; }
   body.editing #root { height: auto; }
   .ed { grid-template-columns: 1fr; }
@@ -130,4 +140,11 @@ body.remote-page { background: var(--bg); }
   .res-card, .stat { box-shadow: none; border: 1px solid #d9dbe7; break-inside: avoid; }
   .res-card { margin-top: 12px; }
   * { -webkit-print-color-adjust: exact; print-color-adjust: exact; animation: none !important; transition: none !important; }
+}
+
+/* 좁은 화면의 결과 카드: 제목이 한 줄을 통째로 쓰고, 응답 수와 '표로 보기'는 아래 줄로 내린다 */
+@media (max-width: 720px) {
+  .res-card { padding: 18px 16px; }
+  .res-card .res-head { flex-wrap: wrap; }
+  .res-card .res-head h2 { flex: 1 1 calc(100% - 60px); }
 }

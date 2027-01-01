@@ -91,6 +91,12 @@
     busy = false;
   }
 
+  // 휴대폰처럼 좁은 화면으로 열었으면 리모컨을 권한다(발표 화면은 큰 화면용).
+  if (window.innerWidth < 700) {
+    const tip = document.body.appendChild(el('div', { class: 'phone-tip' }, el('span', { text: '휴대폰에서는 리모컨이 더 편해요' }),
+      el('a', { class: 'btn primary sm', href: '/remote?s=' + encodeURIComponent(sid), text: '리모컨 열기' }), el('button', { class: 'icon-btn sm', 'aria-label': '닫기', onclick: () => tip.remove() }, icon('x', 16))));
+  }
+
   // 위쪽의 참가 주소·코드 줄을 보일지. 발표자가 끄면 이 기기에 기억해 둔다.
   let joinBar = true;
   try { joinBar = localStorage.getItem('lp-joinbar') !== '0'; } catch (e) { /* 기본값 사용 */ }

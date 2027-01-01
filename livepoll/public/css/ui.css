@@ -175,7 +175,13 @@ label.field > small { font-weight: 400; color: var(--ink-3); }
 .user-chip { display: inline-flex; align-items: center; gap: 8px; border: 0; background: transparent; padding: 5px 8px 5px 5px; border-radius: 999px; color: var(--ink-2); font-weight: 600; font-size: .9rem; }
 .user-chip:hover { background: rgba(22, 24, 45, .06); }
 .user-dot { width: 30px; height: 30px; border-radius: 50%; background: var(--brand-soft); color: var(--brand-strong); display: inline-flex; align-items: center; justify-content: center; font-weight: 800; font-size: .88rem; }
-@media (max-width: 640px) { .user-name { display: none; } .topbar { padding: 8px 14px; gap: 10px; } }
+@media (max-width: 640px) {
+  .user-name { display: none; }
+  .topbar { padding: 8px 14px; gap: 10px; }
+  .page { padding: 22px 16px 80px; }
+  .item .grow { min-width: 170px; }
+  .table-scroll table.simple { min-width: 560px; }
+}
 
 /* ---------- 쪽 배치 ---------- */
 .page { max-width: 1120px; margin: 0 auto; padding: 32px 24px 96px; }

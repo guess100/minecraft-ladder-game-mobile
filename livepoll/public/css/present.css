@@ -145,3 +145,6 @@ body.present { margin: 0; height: 100vh; overflow: hidden; background: var(--sta
 .theme-dark .tool.on, .theme-ocean .tool.on, .theme-plum .tool.on { background: color-mix(in srgb, var(--series) 26%, transparent); color: var(--stage-ink); }
 .theme-dark .st-tools .btn.ghost, .theme-ocean .st-tools .btn.ghost, .theme-plum .st-tools .btn.ghost { color: var(--stage-ink); }
 .theme-dark .st-tools .btn.ghost:hover, .theme-ocean .st-tools .btn.ghost:hover, .theme-plum .st-tools .btn.ghost:hover { background: var(--stage-track); }
+
+.phone-tip { position: fixed; left: 12px; right: 12px; top: 56px; z-index: 60; display: flex; align-items: center; gap: 10px; background: var(--surface); color: var(--ink); border-radius: 16px; padding: 10px 10px 10px 16px; box-shadow: var(--shadow-2); font-size: 14px; font-weight: 700; }
+.phone-tip span { flex: 1; }
