@@ -52,7 +52,7 @@ function cleanSlide(raw) {
     case 'choice': {
       const options = optionList(c.options, MAX_OPTIONS, 80);
       // 예전 형식(correct가 숫자 하나)도 받아 준다.
-      s.config = { options, multi: !!c.multi, correct: indexList(Array.isArray(c.correct) ? c.correct : [], options.length), layout: pick(c.layout, ['bars', 'donut', 'pie', 'dots']) };
+      s.config = { options, multi: !!c.multi, correct: indexList(Array.isArray(c.correct) ? c.correct : [], options.length), layout: pick(c.layout, ['bars', 'donut', 'pie', 'dots']), percent: !!c.percent };
       break;
     }
     case 'wordcloud':
