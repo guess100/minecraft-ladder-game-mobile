@@ -343,7 +343,8 @@ function tally(slide, list, opts = {}) {
         const m = new Map();
         for (const r of list) {
           const key = normAnswer(r.value.choice);
-          const e = m.get(key) || { text: cleanText(String(r.value.choice), 40), count: 0, ok: quizRight(slide, r.value) };
+          const ok = quizRight(slide, r.value);
+          const e = m.get(key) || { text: ok ? c.answers.find((x) => normAnswer(x) === key) : cleanText(String(r.value.choice), 40), count: 0, ok };
           e.count++;
           m.set(key, e);
         }

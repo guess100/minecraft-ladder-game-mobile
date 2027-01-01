@@ -221,7 +221,8 @@ table.simple tbody tr:hover td { background: #fbfbfe; }
 /* 작은 미리보기(카드·편집 목록에서 쓰는 축소 슬라이드) */
 .mini { position: absolute; inset: 0; padding: 9% 9% 7%; display: flex; flex-direction: column; gap: 7%; pointer-events: none; }
 .mini-q { font-weight: 800; font-size: clamp(9px, 1.05em, 15px); line-height: 1.25; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; letter-spacing: -.02em; }
-.mini-body { flex: 1; min-height: 0; display: flex; align-items: flex-end; gap: 5%; opacity: .9; }
+.mini-body { flex: 1; min-height: 0; display: flex; }
+.mini-body svg { width: 100%; height: 100%; display: block; }
 .mini-bar { flex: 1; border-radius: 3px 3px 0 0; background: var(--series, var(--brand)); min-height: 8%; }
 .mini-line { height: 7%; min-height: 3px; border-radius: 99px; background: currentColor; opacity: .18; }
 .mini-ico { margin: auto; opacity: .55; }

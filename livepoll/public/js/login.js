@@ -1,11 +1,12 @@
 'use strict';
+// 발표자 로그인·가입
 (function () {
-  const { $, el, api, qs } = LP;
+  const { $, el, api, qs, brand } = LP;
   const isSignup = location.pathname.startsWith('/signup');
-  const login = el('input', { type: 'text', autocomplete: 'username', autocapitalize: 'none', required: true });
+  const login = el('input', { type: 'text', autocomplete: 'username', autocapitalize: 'none', spellcheck: 'false', required: true });
   const name = el('input', { type: 'text', autocomplete: 'name', maxlength: '30', required: true });
   const pw = el('input', { type: 'password', autocomplete: isSignup ? 'new-password' : 'current-password', required: true });
-  const msg = el('p', { class: 'error-text small' });
+  const msg = el('p', { class: 'error-text' });
   const btn = el('button', { class: 'btn primary big block', type: 'submit', text: isSignup ? '가입하기' : '로그인' });
   const form = el('form', { class: 'stack' },
     el('label', { class: 'field' }, '아이디', login),
@@ -25,10 +26,9 @@
       btn.disabled = false;
     }
   });
-  $('#root').append(el('main', { class: 'hero' },
-    el('div', { class: 'brand', style: { fontSize: '1.6rem' } }, el('i'), '라이브폴'),
+  $('#root').append(el('main', { class: 'hero' }, brand(),
     el('div', { class: 'card stack' }, el('h1', { text: isSignup ? '발표자 가입' : '발표자 로그인' }),
-      isSignup ? el('p', { class: 'muted small', text: '초대 링크로만 가입할 수 있습니다.' }) : null, form),
+      el('p', { class: 'muted', text: isSignup ? '초대받은 분만 가입할 수 있어요.' : '발표 자료를 만들고 진행하려면 로그인하세요.' }), form),
     el('a', { class: 'muted small', href: '/', text: '참가 코드 입력하러 가기' })));
   login.focus();
 })();

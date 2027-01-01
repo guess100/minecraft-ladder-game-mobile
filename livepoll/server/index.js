@@ -144,11 +144,15 @@ function createApp(opts = {}) {
 
   // --- 발표 자료 ---
   route('GET', '/api/presentations', { auth: 'user' }, ({ user }) => ({
-    presentations: db.all('SELECT id, title, slides, updated_at FROM presentations WHERE owner_id=? ORDER BY updated_at DESC', user.id).map((p) => ({
-      id: p.id, title: p.title, updatedAt: p.updated_at, slideCount: JSON.parse(p.slides).length,
-    })),
+    presentations: db.all('SELECT id, title, slides, settings, updated_at FROM presentations WHERE owner_id=? ORDER BY updated_at DESC', user.id).map((p) => {
+      const slides = JSON.parse(p.slides);
+      return {
+        id: p.id, title: p.title, updatedAt: p.updated_at, slideCount: slides.length, theme: cleanSettings(JSON.parse(p.settings)).theme,
+        first: slides[0] ? { type: slides[0].type, question: slides[0].question, config: { layout: slides[0].config.layout, mode: slides[0].config.mode } } : null,
+      };
+    }),
     sessions: db.all(
-      'SELECT s.id, s.presentation_id, s.title, s.code, s.status, s.started_at, s.ended_at, (SELECT COUNT(*) FROM participants p WHERE p.session_id = s.id) joined FROM sessions s WHERE s.owner_id=? ORDER BY s.started_at DESC LIMIT 300',
+      'SELECT s.id, s.presentation_id, s.title, s.code, s.status, s.started_at, s.ended_at, (SELECT COUNT(*) FROM participants p WHERE p.session_id = s.id AND p.nickname IS NOT NULL) joined FROM sessions s WHERE s.owner_id=? ORDER BY s.started_at DESC LIMIT 300',
       user.id
     ).map((s) => ({ id: s.id, presentationId: s.presentation_id, title: s.title, code: s.code, status: s.status, startedAt: s.started_at, endedAt: s.ended_at, joined: s.joined })),
   }));

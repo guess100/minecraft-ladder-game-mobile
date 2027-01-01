@@ -425,6 +425,7 @@ class LiveSession {
     this.peopleV++;
     this.lastOnline = this.online();
     this.bump(false);
+    if (!this.state.started) this.pushSoon(); // 대기실의 "몇 명이 함께" 숫자를 새로 알린다
   }
 
   answer(pid, slideId, value) {
@@ -700,11 +701,10 @@ class LiveSession {
     const all = this.qnaList(null, true);
     out.qnaCount = all.filter((q) => q.status === 'visible').length;
     out.pending = all.filter((q) => q.status === 'pending').length;
-    if (this.qnaVisible() || peek) {
-      out.qna = peek ? all : all.filter((q) => q.status === 'visible' || q.status === 'answered');
-      out.highlight = st.highlight;
-      out.qnaOpen = this.qnaAccepting();
-    }
+    out.qna = peek ? all : all.filter((q) => q.status === 'visible' || q.status === 'answered');
+    out.highlight = st.highlight;
+    out.qnaOpen = this.qnaAccepting();
+    out.boardNext = isQuiz && st.phase === 'result' && this.boardAfter(slide);
     if (peek) {
       out.notes = slide.notes || '';
       out.slideTitles = this.slides.map((s) => ({ type: s.type, question: s.question }));

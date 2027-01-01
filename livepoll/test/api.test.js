@@ -458,7 +458,7 @@ test('퀴즈: 정답 비공개, 모두 답하면 자동 공개, 점수, 순위�
   v = await next(s.id); // 한 명이 남았지만 발표자가 일찍 공개
   assert.equal(v.phase, 'result');
   assert.equal(v.tally.right, 1);
-  assert.deepEqual(v.tally.answers.map((x) => [x.text, x.ok]), [['seoul!', true], ['부산', false]]);
+  assert.deepEqual(v.tally.answers.map((x) => [x.text, x.ok]), [['Seoul', true], ['부산', false]]); // 정답은 출제자가 적은 표기로 보인다
   const sc = await c.next((m) => m.type === 'state' && m.phase === 'result' && m.slide.config.mode === 'type');
   assert.equal(sc.quiz.got, 1000);
   v = await next(s.id);

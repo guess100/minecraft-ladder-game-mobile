@@ -221,6 +221,7 @@
     return fmtDate(t).slice(0, 10);
   }
   const fmtCode = (c) => String(c).replace(/^(\d{3})(\d{3})$/, '$1 $2');
+  const fmtNum = (n) => (Number.isInteger(n) ? n.toLocaleString() : (Math.round(n * 100) / 100).toLocaleString());
   async function copyText(text) {
     try {
       await navigator.clipboard.writeText(text);
@@ -253,6 +254,80 @@
   const typeTile = (type, size) => el('span', { class: `type-tile tone-${(TYPES[type] || TYPES.content).tone}` }, icon((TYPES[type] || TYPES.content).icon, size || 20));
 
   // QR 코드를 SVG로 그린다(외부 서비스 호출 없음).
+  // 슬라이드 축소판: 질문 글과 유형별 작은 그림. 목록·편집 화면에서 어떤 슬라이드인지 한눈에 알아보게 한다.
+  function mini(slide, fallbackTitle) {
+    const NS = 'http://www.w3.org/2000/svg';
+    const S = 'var(--series, var(--brand))';
+    const sv = document.createElementNS(NS, 'svg');
+    sv.setAttribute('viewBox', '0 0 100 44');
+    sv.setAttribute('preserveAspectRatio', 'xMidYMax meet');
+    sv.setAttribute('aria-hidden', 'true');
+    const add = (tag, attrs) => {
+      const n = sv.appendChild(document.createElementNS(NS, tag));
+      for (const k in attrs) n.setAttribute(k, attrs[k]);
+      return n;
+    };
+    const rect = (x, y, w, h, fill, r, op) => add('rect', { x, y, width: w, height: h, rx: r === undefined ? 1.5 : r, fill: fill || 'currentColor', opacity: op === undefined ? (fill ? 1 : 0.14) : op });
+    const dot = (x, y, r, fill, op) => add('circle', { cx: x, cy: y, r, fill: fill || 'currentColor', opacity: op === undefined ? (fill ? 1 : 0.14) : op });
+    const c = slide.config || {};
+    const t = slide.type;
+    const layout = c.layout;
+    if (t === 'choice' && (layout === 'donut' || layout === 'pie')) {
+      const ring = (from, to, color, op) => {
+        const R = 15, L = 2 * Math.PI * R;
+        add('circle', { cx: 30, cy: 22, r: R, fill: 'none', stroke: color, 'stroke-width': layout === 'pie' ? 15 : 8, 'stroke-dasharray': `${(to - from) * L} ${L}`, 'stroke-dashoffset': -from * L, transform: 'rotate(-90 30 22)', opacity: op });
+      };
+      ring(0, 0.5, S, 1); ring(0.52, 0.8, S, 0.55); ring(0.82, 0.99, S, 0.28);
+      [12, 20, 28].forEach((y, i) => { dot(60, y + 2, 2.2, S, [1, 0.55, 0.28][i]); rect(66, y, [26, 20, 14][i], 4); });
+    } else if (t === 'choice' && layout === 'dots') {
+      [[22, 3], [44, 5], [66, 2], [88, 4]].forEach(([x, n]) => { for (let i = 0; i < n; i++) for (let k = 0; k < 2; k++) dot(x - 8 + k * 6 - 3, 38 - i * 6, 2.3, S); });
+      rect(4, 42, 92, 0.8, null, 0);
+    } else if (['choice', 'number'].includes(t)) {
+      const hs = t === 'number' ? [6, 14, 26, 36, 24, 12, 5] : [18, 36, 12, 26];
+      const w = t === 'number' ? 9 : 14;
+      const gap = (100 - hs.length * w) / (hs.length + 1);
+      hs.forEach((h, i) => rect(gap + i * (w + gap), 42 - h, w, h, S, 2));
+      rect(4, 42, 92, 0.8, null, 0);
+    } else if (t === 'quiz') {
+      if (c.mode === 'type') { rect(14, 12, 72, 16, null, 5); rect(22, 18, 30, 4, S, 2); dot(78, 20, 3, S); }
+      else [[6, 6], [52, 6], [6, 26], [52, 26]].forEach(([x, y], i) => { rect(x, y, 42, 15, null, 4, i === 1 ? 0.3 : 0.12); dot(x + 8, y + 7.5, 3, i === 1 ? S : 'currentColor', i === 1 ? 1 : 0.3); rect(x + 15, y + 5.5, 18, 4, 'currentColor', 2, 0.28); });
+    } else if (t === 'wordcloud') {
+      rect(30, 14, 40, 13, S, 4); rect(8, 8, 22, 6, S, 3, 0.55); rect(72, 9, 20, 6, 'currentColor', 3, 0.3); rect(10, 30, 18, 6, 'currentColor', 3, 0.3);
+      rect(36, 31, 26, 7, S, 3, 0.7); rect(70, 28, 22, 6, S, 3, 0.4); rect(40, 4, 18, 5, 'currentColor', 2.5, 0.2);
+    } else if (t === 'open') {
+      if (layout === 'spotlight') { rect(16, 8, 68, 26, null, 5); rect(26, 15, 48, 4, 'currentColor', 2, 0.3); rect(32, 23, 36, 4, 'currentColor', 2, 0.3); }
+      else [[4, 4, 28], [36, 4, 28], [68, 4, 28], [4, 25, 28], [36, 25, 28]].forEach(([x, y, w]) => { rect(x, y, w, 17, null, 4); rect(x + 4, y + 5, w - 10, 2.6, 'currentColor', 1.3, 0.3); rect(x + 4, y + 10, w - 16, 2.6, 'currentColor', 1.3, 0.3); });
+    } else if (t === 'scale') {
+      if (layout === 'spider') { add('polygon', { points: '50,3 78,17 68,41 32,41 22,17', fill: 'none', stroke: 'currentColor', 'stroke-opacity': 0.2, 'stroke-width': 1 }); add('polygon', { points: '50,10 70,19 60,35 38,33 30,19', fill: S, 'fill-opacity': 0.25, stroke: S, 'stroke-width': 1.6, 'stroke-linejoin': 'round' }); }
+      else [[9, 74], [22, 52], [35, 64]].forEach(([y, x]) => { rect(4, y - 2, 22, 4); rect(32, y - 0.4, 64, 0.8, null, 0, 0.25); dot(x, y, 3.2, S); });
+    } else if (t === 'ranking' || t === 'points') {
+      [[6, 62], [17, 46], [28, 30], [39, 16]].forEach(([y, w], i) => { if (t === 'ranking') dot(8, y + 2.5, 3.4, 'currentColor', 0.16); else rect(4, y, 14, 5); rect(t === 'ranking' ? 16 : 24, y, w, 5, S, 2, 1 - i * 0.18); });
+    } else if (t === 'grid') {
+      rect(28, 2, 44, 40, null, 4); rect(49.6, 2, 0.8, 40, 'currentColor', 0, 0.2); rect(28, 21.6, 44, 0.8, 'currentColor', 0, 0.2);
+      dot(40, 12, 3.4, S); dot(60, 30, 3.4, S); dot(58, 10, 3.4, S, 0.5);
+    } else if (t === 'pin') {
+      rect(22, 2, 56, 40, null, 5); rect(28, 8, 20, 12, 'currentColor', 3, 0.12); rect(52, 8, 20, 12, 'currentColor', 3, 0.12); rect(28, 24, 44, 12, 'currentColor', 3, 0.12);
+      dot(60, 14, 3, S); dot(56, 18, 3, S); dot(38, 30, 3, S);
+    } else if (t === 'qna') {
+      [6, 24].forEach((y, i) => { rect(6, y, 88, 14, null, 4); rect(10, y + 3, 9, 8, i ? 'currentColor' : S, 2.5, i ? 0.25 : 1); rect(24, y + 5, i ? 40 : 56, 3.4, 'currentColor', 1.7, 0.3); });
+    } else if (layout === 'bullets') {
+      [8, 20, 32].forEach((y, i) => { dot(10, y + 2, 2.2, S); rect(17, y, [60, 48, 54][i], 4); });
+    } else if (layout === 'image') {
+      rect(16, 2, 68, 40, null, 5); dot(34, 14, 4.5, S, 0.6); add('path', { d: 'M20 38 L40 22 L52 31 L64 20 L80 34 L80 38 Z', fill: S, opacity: 0.35 });
+    } else if (layout === 'quote') {
+      rect(8, 6, 6, 12, S, 2); rect(17, 6, 6, 12, S, 2); rect(30, 8, 58, 4); rect(30, 17, 44, 4); rect(30, 30, 24, 3, 'currentColor', 1.5, 0.3);
+    } else if (layout === 'number') {
+      rect(20, 6, 60, 20, S, 6); rect(30, 32, 40, 4);
+    } else if (layout === 'join') {
+      rect(8, 4, 34, 34, null, 4); [[13, 9], [29, 9], [13, 25]].forEach(([x, y]) => rect(x, y, 8, 8, 'currentColor', 1.5, 0.45)); rect(27, 23, 4, 4, 'currentColor', 1, 0.45); rect(33, 29, 4, 4, 'currentColor', 1, 0.45);
+      rect(50, 10, 40, 9, S, 3); rect(50, 26, 28, 4);
+    } else {
+      rect(20, 10, 60, 6); rect(28, 24, 44, 4);
+    }
+    const q = slide.question || (t === 'content' ? c.body || '' : '') || fallbackTitle || '';
+    return el('div', { class: 'mini' }, q ? el('div', { class: 'mini-q', text: q }) : null, el('div', { class: 'mini-body' }, sv));
+  }
+
   function qrSvg(text) {
     const qr = g.qrcode(0, 'M');
     qr.addData(text);
@@ -292,5 +367,5 @@
     return r.user;
   }
 
-  g.LP = { $, $$, el, put, clear, api, icon, reactionIcon, REACTIONS, toast, modal, confirmBox, menu, qs, fmtDate, fmtAgo, fmtCode, copyText, TYPES, TYPE_NAMES, THEMES, typeTile, qrSvg, brand, topbar, requireUser };
+  g.LP = { $, $$, el, put, clear, api, icon, reactionIcon, REACTIONS, toast, modal, confirmBox, menu, qs, fmtDate, fmtAgo, fmtCode, fmtNum, copyText, TYPES, TYPE_NAMES, THEMES, typeTile, mini, qrSvg, brand, topbar, requireUser };
 })(window);

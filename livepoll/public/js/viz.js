@@ -70,7 +70,9 @@
         const label = el('div', { class: 'vz-col-label' }, mark, el('span', { text: name }));
         return { slot, bar, val, label, name };
       });
-      root.append(el('div', { class: 'vz-cols' }, el('div', { class: 'vz-cols-plot' }, cols.map((c) => c.slot)), el('div', { class: 'vz-cols-labels' }, cols.map((c) => c.label))));
+      const wrap = el('div', { class: 'vz-cols' }, el('div', { class: 'vz-cols-plot' }, cols.map((c) => c.slot)), el('div', { class: 'vz-cols-labels' }, cols.map((c) => c.label)));
+      wrap.style.maxWidth = opts.length * 11 + 'em'; // 보기가 적을 때 막대가 너무 멀리 떨어지지 않게
+      root.append(wrap);
       return cols;
     });
     const counts = t ? t.counts : opts.map(() => 0);
@@ -90,6 +92,36 @@
     });
   }
 
+  let compactNow = false; // 작은 화면(휴대폰, 리모컨)용으로 그리는 중인지
+  let fitNow = false; // 높이가 정해진 칸(발표 화면, 편집 미리보기)에 맞춰 글자 크기를 조절할지
+  // 내용의 자연스러운 높이를 재서, 칸을 넘지 않는 선에서 가장 크게(최대 max배) 보이도록 글자 크기를 정한다.
+  // 항목이 적으면 커지고 많으면 작아진다. 크기는 모두 em 단위라 글자 크기만 바꾸면 전체가 함께 변한다.
+  function fitTo(root, wrap, max, min) {
+    wrap.style.fontSize = '';
+    if (!fitNow || !wrap.isConnected) return;
+    const H = root.clientHeight - 8;
+    if (H < 40) return;
+    const lo = min || 0.6;
+    const keep = [wrap.style.minHeight, wrap.style.height];
+    wrap.style.minHeight = '0';
+    wrap.style.height = 'auto';
+    const at = (k) => {
+      wrap.style.fontSize = k + 'em';
+      return wrap.offsetHeight;
+    };
+    let k = 1;
+    let h = at(1);
+    for (let i = 0; i < 3 && h > 0; i++) {
+      const next = Math.min(max, Math.max(lo, k * (H / h) * 0.97));
+      if (Math.abs(next - k) < 0.02) break;
+      k = next;
+      h = at(k);
+      if (h <= H && k >= max) break;
+    }
+    if (h > H && k > lo) at(Math.max(lo, k * (H / h) * 0.97));
+    wrap.style.minHeight = keep[0];
+    wrap.style.height = keep[1];
+  }
   // ===== 가로 막대(긴 보기, 순위, 100점, 입력형 퀴즈 답) =====
   // items: [{id, label, value(막대 길이 기준), text(끝에 쓰는 숫자), tip:[값,이름], rank, ok, dim}]
   function rows(root, key, items, o) {
@@ -97,6 +129,7 @@
     const max = Math.max(1e-9, ...items.map((x) => x.value));
     const seen = new Set();
     v.wrap.classList.toggle('dense', items.length > 6);
+    v.wrap.dataset.n = compactNow ? '' : items.length <= 3 ? 'xs' : items.length <= 5 ? 's' : ''; // 항목이 적으면 크게 그린다
     items.forEach((it, pos) => {
       seen.add(it.id);
       let r = v.map.get(it.id);
@@ -127,6 +160,7 @@
       }
     }
     setEmpty(v.wrap, !items.length, (o && o.empty) || '응답이 들어오면 여기에 나타납니다.');
+    fitTo(root, v.wrap, 1.7);
   }
   function choiceRows(root, slide, t, key, o) {
     const opts = slide.config.options;
@@ -314,6 +348,8 @@
     if (layout === 'spotlight' && !o.compact) return spotlight(root, items, key + ':spot', o);
     const v = ensure(root, key + ':' + layout, () => ({ grid: root.appendChild(el('div', { class: 'vz-open ' + (layout === 'bubbles' ? 'bubbles' : 'grid') })), map: new Map() }));
     const seen = new Set();
+    // 응답이 적을 때는 크게, 많아지면 촘촘하게
+    v.grid.classList.toggle('few', !o.compact && items.length <= 4);
     items.forEach((it, i) => {
       seen.add(it.id);
       let card = v.map.get(it.id);
@@ -333,6 +369,7 @@
       }
     }
     setEmpty(v.grid, !items.length, '응답이 들어오면 여기에 나타납니다.');
+    fitTo(root, v.grid, 1.9, 0.7);
   }
   // 하나씩 크게 보기. 새 응답이 오면 맨 앞으로 따라간다.
   function spotlight(root, items, key, o) {
@@ -384,7 +421,7 @@
         const row = el('div', { class: 'vz-srow' }, el('div', { class: 'vz-slabel', text: name }), el('div', { class: 'vz-sbox' }, hist, el('div', { class: 'vz-axis' }, dot)), avg);
         return { row, hist, dot, avg, name };
       });
-      root.append(el('div', { class: 'vz-scale' }, rowsEl.map((r) => r.row),
+      root.append(el('div', { class: 'vz-scale', data: { n: o.compact ? '' : c.items.length <= 3 ? 'xs' : c.items.length <= 5 ? 's' : '' } }, rowsEl.map((r) => r.row),
         el('div', { class: 'vz-srow vz-ends' }, el('div'), el('div', { class: 'vz-ends-in' }, el('span', { text: `1${c.minLabel ? ' · ' + c.minLabel : ''}` }), el('span', { text: `${c.maxLabel ? c.maxLabel + ' · ' : ''}${c.max}` })), el('div'))));
       return rowsEl;
     });
@@ -397,6 +434,7 @@
       r.avg.textContent = it.avg ? it.avg.toFixed(1) : '–';
       bindTip(r.row, () => [it.avg ? it.avg.toFixed(2) + '점' : '응답 없음', `${r.name} · ${it.dist.map((d, k) => `${k + 1}점 ${d}명`).join(', ')}`]);
     });
+    if (v[0]) fitTo(root, v[0].row.parentNode, 1.5);
   }
   function spider(root, slide, t, key) {
     const c = slide.config;
@@ -556,19 +594,22 @@
   }
 
   // ===== 보기 목록(결과를 보이기 전) =====
-  function options(root, slide) {
+  function options(root, slide, o) {
     ensure(root, slide.id + ':options', () => {
       const list = slide.config.options || slide.config.items || [];
-      root.appendChild(el('div', { class: 'vz-options' }, list.map((name, i) => el('div', { class: 'vz-option' }, el('b', { text: String(i + 1) }), el('span', { text: name })))));
-      return {};
+      const wrap = root.appendChild(el('div', { class: 'vz-options', data: { n: String(list.length) } }, list.map((name, i) => el('div', { class: 'vz-option' }, el('b', { text: String(i + 1) }), el('span', { text: name })))));
+      return { wrap };
     });
+    fitNow = !!(o && o.fit);
+    fitTo(root, root._v.wrap, 1.15);
   }
 
   // ===== 순위표 =====
   function board(root, rowsIn, key, o) {
     const list = rowsIn || [];
+    fitNow = !!(o && o.fit);
     const sig = key + (o && o.final ? ':final' : '') + JSON.stringify(list);
-    if (root.dataset.vkey === sig) return;
+    if (root.dataset.vkey === sig) return root._v && root._v.wrap ? fitTo(root, root._v.wrap, root._v.max) : undefined;
     clear(root);
     root.dataset.vkey = sig;
     root._v = {};
@@ -576,7 +617,7 @@
       root.appendChild(emptyNote('아직 점수가 없습니다.'));
       return;
     }
-    const wrap = root.appendChild(el('div', { class: 'vz-board' + (o && o.final ? ' final' : '') }));
+    const wrap = root.appendChild(el('div', { class: 'vz-board' + (o && o.final ? ' final' : ''), data: { n: list.length <= 5 ? 'few' : '' } }));
     let rest = list;
     if (o && o.final && list.length >= 3) {
       const top = list.slice(0, 3);
@@ -594,6 +635,9 @@
         el('span', { class: 'grow vz-bname', text: r.name }), r.gain ? el('span', { class: 'vz-bgain', text: '+' + num(r.gain) }) : null, el('b', { class: 'vz-bscore', text: num(r.score) })));
       row.style.animationDelay = i * 70 + 'ms';
     });
+    root._v.wrap = wrap;
+    root._v.max = rest.length > 5 ? 1 : 1.45; // 두 줄로 나눌 때는 이름이 잘리지 않게 키우지 않는다
+    fitTo(root, wrap, root._v.max);
   }
 
   // ===== Q&A 목록 =====
@@ -601,6 +645,7 @@
     const v = ensure(root, key, () => ({ wrap: root.appendChild(el('div', { class: 'vz-qna' })), map: new Map() }));
     const hl = o && o.highlight;
     const sorted = [...(list || [])].sort((a, b) => (b.id === hl) - (a.id === hl) || (a.status === 'answered') - (b.status === 'answered') || b.votes - a.votes || a.at - b.at);
+    v.wrap.dataset.n = sorted.length <= 4 ? 'few' : '';
     const seen = new Set();
     sorted.forEach((q, i) => {
       seen.add(q.id);
@@ -627,32 +672,37 @@
       }
     }
     setEmpty(v.wrap, !sorted.length, (o && o.empty) || '질문이 올라오면 여기에 나타납니다.');
+    fitNow = !!(o && o.fit);
+    fitTo(root, v.wrap, 1.35, 0.9); // 질문이 많아지면 줄이지 않고 스크롤한다
   }
 
   // ===== 내용 슬라이드 =====
   function content(root, slide, key, o) {
     const c = slide.config;
     const layout = c.layout || 'paragraph';
-    ensure(root, key + ':' + layout + ':' + (c.imageId || '') + ':' + (c.body || '').length + ':' + (c.big || ''), () => {
+    const v = ensure(root, key + ':' + layout + ':' + (c.imageId || '') + ':' + (c.body || '').length + ':' + (c.big || ''), () => {
       const img = c.imageId ? el('img', { src: '/img/' + c.imageId, alt: '' }) : null;
       const lines = (c.body || '').split('\n').map((x) => x.trim()).filter(Boolean);
       let body;
       if (layout === 'heading') body = el('div', { class: 'vz-ct heading' }, el('h1', { text: slide.question }), c.body ? el('p', { text: c.body }) : null);
-      else if (layout === 'bullets') body = el('div', { class: 'vz-ct bullets' }, el('ul', null, lines.map((x) => el('li', { text: x.replace(/^[-•·*]\s*/, '') }))), img);
+      else if (layout === 'bullets') body = el('div', { class: 'vz-ct bullets', data: { n: lines.length <= 4 ? 'few' : '' } }, el('ul', null, lines.map((x) => el('li', { text: x.replace(/^[-•·*]\s*/, '') }))), img);
       else if (layout === 'image') body = el('div', { class: 'vz-ct image' }, img || el('div', { class: 'vz-pin-noimg', text: '이미지를 올려 주세요' }), c.body ? el('p', { text: c.body }) : null);
       else if (layout === 'quote') body = el('div', { class: 'vz-ct quote' }, el('blockquote', { text: c.body || slide.question }), c.author ? el('cite', { text: '— ' + c.author }) : null);
       else if (layout === 'number') body = el('div', { class: 'vz-ct number' }, el('b', { text: c.big || '0' }), c.body ? el('p', { text: c.body }) : null);
       else if (layout === 'join') body = el('div', { class: 'vz-ct join' }, o && o.join ? o.join() : el('p', { text: '발표 화면에 참가 코드와 QR이 크게 나옵니다.' }));
       else body = el('div', { class: 'vz-ct paragraph' }, c.body ? el('p', { text: c.body }) : null, img);
       root.appendChild(body);
-      return {};
+      return { body, flow: !img && (layout === 'bullets' || layout === 'paragraph') };
     });
+    if (v.flow) fitTo(root, v.body, 1.9, 0.6); // 글만 있는 슬라이드는 칸에 맞춰 크게
   }
 
   // ===== 대기실: 입장한 캐릭터들 =====
   function crowd(root, list, key) {
     const v = ensure(root, key, () => ({ wrap: root.appendChild(el('div', { class: 'vz-crowd' })), map: new Map() }));
     const seen = new Set();
+    v.wrap.classList.toggle('few', (list || []).length <= 12);
+    v.wrap.classList.toggle('many', (list || []).length > 40);
     (list || []).forEach((p) => {
       const id = p[0];
       seen.add(id);
@@ -677,6 +727,8 @@
     const o = opts || {};
     const key = slide.id + ':' + slide.type;
     root.classList.add('vz');
+    compactNow = !!o.compact;
+    fitNow = !!o.fit && !o.compact;
     switch (slide.type) {
       case 'choice': return choice(root, slide, tally, key, Object.assign({ reveal: !!(tally && tally.correct) || o.reveal }, o));
       case 'quiz': return slide.config.mode === 'type' ? typed(root, slide, tally, key + ':typed') : choice(root, { id: slide.id, type: 'choice', config: Object.assign({}, slide.config, { layout: 'bars' }) }, tally, key, Object.assign({}, o, { reveal: true }));

@@ -1,23 +1,28 @@
 'use strict';
-// 휴대폰 리모컨: 슬라이드 넘기기, 결과 미리 보기, 응답·질문 관리.
+// 휴대폰 리모컨: 슬라이드 넘기기, 발표자 메모, 결과 미리 보기, 응답·질문 관리.
 (async function () {
-  const { $, el, clear, api, toast, qs, fmtCode, PHASE_NAMES, TYPE_NAMES } = LP;
+  const { $, el, put, clear, api, toast, qs, fmtCode, icon, typeTile, TYPES, brand, confirmBox, menu } = LP;
   const sid = qs('s');
   if (!sid) {
     location.replace('/app');
     return;
   }
   await LP.requireUser();
+  const POLL = ['choice', 'wordcloud', 'open', 'scale', 'ranking', 'points', 'grid', 'pin', 'number'];
   const root = $('#root');
-  root.className = 'remote';
-  const head = el('div', { class: 'card stack', style: { gap: '4px' } });
-  const btnPrev = el('button', { class: 'btn', text: '← 이전' });
-  const btnNext = el('button', { class: 'btn primary', text: '다음 →' });
-  const btnHide = el('button', { class: 'btn block', text: '결과 숨김' });
-  const peek = el('div', { class: 'card', style: { fontSize: '15px' } });
-  const mod = el('div', { class: 'card hidden' });
-  const btnEnd = el('button', { class: 'btn danger block', text: '발표 종료' });
-  root.append(head, el('div', { class: 'nav' }, btnPrev, btnNext), btnHide, peek, mod, btnEnd, el('a', { class: 'btn ghost block', href: '/app', text: '목록으로' }));
+  root.className = 'rm';
+  const head = el('div', { class: 'rm-card' });
+  const notes = el('div', { class: 'rm-card hidden' });
+  const btnPrev = el('button', { class: 'btn', 'aria-label': '이전 슬라이드' }, icon('arrowLeft', 24));
+  const btnNext = el('button', { class: 'btn primary', id: 'rm-next' });
+  const actions = el('div', { class: 'rm-actions' });
+  const peek = el('div', { class: 'rm-card hidden' });
+  const peekBox = el('div', { class: 'rm-peek theme-light' });
+  peek.append(el('b', { class: 'small muted', text: '지금까지의 결과' }), peekBox);
+  const mod = el('div', { class: 'rm-card hidden' });
+  put(root, el('div', { class: 'rm-head' }, brand('/app'), el('div', { class: 'grow' }), el('a', { class: 'btn sm ghost', href: '/present?s=' + encodeURIComponent(sid), text: '발표 화면' })),
+    head, el('div', { class: 'rm-nav' }, btnPrev, btnNext), actions, notes, peek, mod,
+    el('button', { class: 'btn danger block', onclick: async () => (await confirmBox('발표를 종료할까요?', '참가 코드는 더 이상 쓸 수 없게 됩니다.', '종료', true)) && command('end') }, '발표 종료'));
 
   let view = null;
   let version = '';
@@ -28,17 +33,18 @@
     render();
   }
   async function loop() {
+    let r = null;
     try {
-      const r = await api('GET', `/api/host/sessions/${sid}/view?peek=1&v=${version}`);
-      if (r) apply(r);
+      r = await api('GET', `/api/host/sessions/${sid}/view?peek=1&v=${version}&pk=x`);
     } catch (e) { /* 다음 주기에 다시 시도 */ }
-    if (!view || view.status !== 'ended') setTimeout(loop, 1000);
+    if (!r || r.status !== 'ended') setTimeout(loop, 1000);
+    if (r) apply(r);
   }
   async function command(type, extra) {
     if (busy) return;
     busy = true;
     try {
-      apply(await api('POST', `/api/host/sessions/${sid}/command?peek=1`, Object.assign({ type }, extra)));
+      apply(await api('POST', `/api/host/sessions/${sid}/command?peek=1&pk=x`, Object.assign({ type }, extra)));
     } catch (e) {
       toast(e.message, true);
     }
@@ -46,66 +52,69 @@
   }
   btnPrev.onclick = () => command('prev');
   btnNext.onclick = () => command('next');
-  btnHide.onclick = () => command('toggleResults');
-  btnEnd.onclick = () => confirm('발표를 종료할까요?') && command('end');
+  const tool = (ic, label, fn, on, disabled) => el('button', { class: 'tool' + (on ? ' on' : ''), disabled, onclick: fn }, icon(ic, 22), el('span', { text: label }));
+  const chip = (cls, text) => el('span', { class: 'badge ' + cls, text });
 
   function render() {
     const v = view;
     if (v.status === 'ended') {
-      clear(root).append(el('div', { class: 'card center stack' }, el('h2', { text: '발표가 종료되었습니다' }), el('a', { class: 'btn primary', href: '/results?s=' + sid, text: '결과 보기' })));
+      put(clear(root), el('div', { class: 'rm-card center' }, el('h2', { text: '발표가 종료되었습니다' }), el('a', { class: 'btn primary', href: '/results?s=' + sid, text: '결과 보기' })));
       return;
     }
     const s = v.slide;
-    clear(head).append(
-      el('div', { class: 'row' }, el('span', { class: 'badge', text: `${v.index + 1} / ${v.total} · ${TYPE_NAMES[s.type]}` }), el('div', { class: 'grow' }), el('span', { class: 'muted small', text: `코드 ${fmtCode(v.code)}` })),
-      el('b', { text: s.question || '(제목 없음)', style: { fontSize: '1.15rem' } }),
-      el('span', { class: 'muted small', text: s.type === 'qna'
-        ? `${v.phase === 'open' ? '질문을 받고 있습니다' : '질문 받기 종료'} · 접속 ${v.participants}명 · 질문 ${v.qna.length}개`
-        : `${PHASE_NAMES[v.phase] || '내용 슬라이드'} · 접속 ${v.participants}명${s.type === 'content' ? '' : ` · 응답 ${v.answered}명`}` }));
-    const i = v.seq.indexOf(v.phase);
-    const nx = v.seq[i + 1];
-    btnNext.textContent = (nx === 'open' ? '응답 받기 시작' : nx === 'closed' ? '응답 마감' : nx === 'result' ? (s.type === 'quiz' ? '정답 공개' : '결과 보기') : nx === 'board' ? '순위 보기' : v.atEnd ? '마지막 슬라이드' : '다음 슬라이드') + ' →';
+    const isPoll = POLL.includes(s.type);
+    put(clear(head),
+      el('div', { class: 'row' }, typeTile(s.type, 16), el('span', { class: 'small muted grow', text: v.started ? `${v.index + 1} / ${v.total} · ${TYPES[s.type].name}` : '대기실' }), el('span', { class: 'small muted', text: `코드 ${fmtCode(v.code)}` })),
+      el('h2', { text: v.started ? s.question || '(제목 없음)' : '참가자를 기다리는 중' }),
+      el('div', { class: 'rm-chips' }, chip('gray', `접속 ${v.participants}명`), v.started && (isPoll || s.type === 'quiz') ? chip('gray', `응답 ${v.answered}명`) : null,
+        v.closed ? chip('warn', '응답 마감') : null, v.hidden ? chip('warn', '결과 숨김') : null, v.deadline ? chip('', '타이머 진행 중') : null, v.pending ? chip('warn', `승인 대기 ${v.pending}`) : null));
+    const label = !v.started ? '시작하기' : s.type === 'quiz' && v.phase === 'wait' ? '카운트다운 시작' : s.type === 'quiz' && v.phase === 'open' ? '정답 공개' : v.boardNext ? '순위 보기' : v.atEnd ? '마지막 슬라이드' : '다음';
+    put(clear(btnNext), label, icon('arrowRight', 24));
     btnNext.disabled = v.atEnd;
-    btnPrev.disabled = v.index === 0;
-    btnHide.textContent = v.resultsHidden ? '큰 화면에 결과 보이기' : '큰 화면에서 결과 숨기기';
-    btnHide.classList.toggle('hidden', !['choice', 'wordcloud', 'open', 'scale', 'ranking'].includes(s.type));
+    btnPrev.disabled = !v.started || v.index === 0;
+    put(clear(actions),
+      tool(v.hidden ? 'eye' : 'eyeOff', v.hidden ? '결과 보이기' : '결과 숨김', () => command('hide'), v.hidden, !v.started || !isPoll),
+      tool(v.closed ? 'unlock' : 'lock', v.closed ? '응답 열기' : '응답 닫기', () => command('close'), v.closed, !v.started || !(isPoll || s.type === 'qna')),
+      tool('check', v.shown ? '정답 숨김' : '정답 공개', () => command('reveal'), v.shown, !v.started || !s.config.hasCorrect || s.type === 'quiz'),
+      tool('timer', '타이머', (e) => menu(e.currentTarget, [[10, '10초'], [30, '30초'], [60, '1분'], [120, '2분'], [300, '5분']].map(([sec, l]) => ({ label: l + ' 더하기', icon: 'timer', onclick: () => command('timer', { seconds: sec }) })).concat([{ label: '타이머 취소', icon: 'x', onclick: () => command('timer', { seconds: 0 }) }])), !!v.deadline, !v.started || !isPoll));
 
-    // 미리 보기
-    peek.classList.toggle('hidden', s.type === 'content' || s.type === 'qna' || s.type === 'open');
-    if (s.type === 'quiz' && v.phase === 'board') Viz.board(peek, v.board, s.id + ':board');
-    else if (v.tally && s.type !== 'open') {
-      peek.style.height = s.type === 'wordcloud' ? '240px' : '';
-      Viz.draw(peek, s, v.tally);
-    } else if (s.type === 'quiz') Viz.options(peek, s);
+    notes.classList.toggle('hidden', !v.notes);
+    if (v.notes) put(clear(notes), el('b', { class: 'small muted', text: '발표자 메모' }), el('div', { class: 'rm-notes', text: v.notes }));
 
-    // 관리
+    // 결과 미리 보기
+    const showPeek = v.started && ((isPoll && s.type !== 'open' && v.tally) || (s.type === 'quiz' && (v.phase === 'result' || v.phase === 'board')));
+    peek.classList.toggle('hidden', !showPeek);
+    if (showPeek) {
+      peekBox.classList.toggle('tall', ['wordcloud', 'pin', 'grid', 'number'].includes(s.type));
+      if (s.type === 'quiz' && v.phase === 'board') Viz.board(peekBox, v.board, s.id + ':board', {});
+      else Viz.draw(peekBox, s, v.tally, { compact: true, reveal: v.shown });
+    }
+
+    // 응답·질문 관리
     clear(mod);
-    mod.classList.add('hidden');
-    const row = (text, off, buttons) => el('div', { class: 'mod-row' + (off ? ' off' : '') }, el('div', { class: 'txt', text }), buttons);
-    if (s.type === 'open' && v.tally) {
-      mod.classList.remove('hidden');
+    const row = (text, off, buttons, votes) => el('div', { class: 'mod-row' + (off ? ' off' : '') }, el('div', { class: 'txt' }, votes === undefined ? null : el('span', { class: 'votes', text: '▲ ' + votes }), el('span', { text })), el('div', { class: 'btns' }, buttons));
+    const act = (label, fn, cls) => el('button', { class: 'btn sm ' + (cls || ''), text: label, onclick: fn });
+    if (v.started && s.type === 'open' && v.tally) {
       mod.append(el('b', { text: `응답 ${v.tally.items.length}개` }));
-      for (const it of v.tally.items) mod.append(row(it.text, it.hidden, el('button', { class: 'btn sm', text: it.hidden ? '보이기' : '숨김', onclick: () => command('hideResponse', { id: it.id, hidden: !it.hidden }) })));
+      for (const it of v.tally.items) mod.append(row(it.text, it.hidden, act(it.hidden ? '보이기' : '숨김', () => command('hideResponse', { id: it.id, hidden: !it.hidden }))));
     }
-    if (s.type === 'wordcloud' && v.tally) {
-      mod.classList.remove('hidden');
+    if (v.started && s.type === 'wordcloud' && v.tally && (v.tally.words.length || (v.tally.hiddenWords || []).length)) {
       mod.append(el('b', { text: '단어 숨기기' }));
-      for (const w of v.tally.words) mod.append(row(`${w.word} (${w.count})`, false, el('button', { class: 'btn sm', text: '숨김', onclick: () => command('hideWord', { word: w.word }) })));
-      for (const w of v.tally.hiddenWords || []) mod.append(row(w, true, el('button', { class: 'btn sm', text: '보이기', onclick: () => command('hideWord', { word: w, hidden: false }) })));
+      for (const w of v.tally.words) mod.append(row(`${w.word} (${w.count})`, false, act('숨김', () => command('hideWord', { word: w.word }))));
+      for (const w of v.tally.hiddenWords || []) mod.append(row(w, true, act('보이기', () => command('hideWord', { word: w, hidden: false }))));
     }
-    if (s.type === 'qna') {
-      mod.classList.remove('hidden');
-      mod.append(el('b', { text: `질문 ${v.qna.length}개${v.pending ? ` · 승인 대기 ${v.pending}` : ''}` }));
+    if (v.qna && v.qna.length) {
+      mod.append(el('b', { text: `청중 질문 ${v.qna.length}개` }));
       const order = { pending: 0, visible: 1, answered: 2, hidden: 3 };
       for (const q of [...v.qna].sort((a, b) => order[a.status] - order[b.status] || b.votes - a.votes)) {
-        const act = (label, action, cls) => el('button', { class: 'btn sm ' + (cls || ''), text: label, onclick: () => command('qna', { id: q.id, action }) });
-        const btns = el('div', { class: 'row wrap', style: { gap: '4px', justifyContent: 'flex-end' } });
-        if (q.status === 'pending') btns.append(act('승인', 'approve', 'primary'), act('숨김', 'hide'));
-        else if (q.status === 'hidden') btns.append(act('보이기', 'unhide'));
-        else btns.append(act(v.highlight === q.id ? '강조 해제' : '강조', 'highlight'), act(q.status === 'answered' ? '답변 취소' : '답변 완료', q.status === 'answered' ? 'unanswer' : 'answer'), act('숨김', 'hide'));
-        mod.append(row(`▲${q.votes}  ${q.text}${q.status === 'pending' ? '  (승인 대기)' : ''}`, q.status === 'hidden', btns));
+        const q1 = (action) => () => command('qna', { id: q.id, action });
+        const btns = q.status === 'pending' ? [act('승인', q1('approve'), 'primary'), act('숨김', q1('hide'))]
+          : q.status === 'hidden' ? [act('보이기', q1('unhide'))]
+            : [act(v.highlight === q.id ? '강조 해제' : '크게 보기', q1('highlight'), 'soft'), act(q.status === 'answered' ? '답변 취소' : '답변 완료', q1(q.status === 'answered' ? 'unanswer' : 'answer')), act('숨김', q1('hide'))];
+        mod.append(row(q.text + (q.status === 'pending' ? ' (승인 대기)' : q.status === 'answered' ? ' (답변 완료)' : ''), q.status === 'hidden', btns, q.votes));
       }
     }
+    mod.classList.toggle('hidden', !mod.children.length);
   }
   loop();
 })();

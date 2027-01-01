@@ -1,6 +1,7 @@
 'use strict';
 // 실제 브라우저로 발표자 1명 + 참가자 3명을 띄워 처음부터 끝까지 진행해 본다.
 // 참가자 한 명은 WebSocket 없이 HTTPS 폴링만 쓴다(사내 PC 상황).
+//   SHOT_SCALE=2 node test/e2e.js   (사람이 볼 선명한 그림)
 const path = require('node:path');
 const fs = require('node:fs');
 const assert = require('node:assert/strict');
@@ -8,16 +9,21 @@ const { chromium } = require('playwright');
 const { createApp } = require('../server/index.js');
 
 const SHOTS = path.join(__dirname, 'shots');
-const SCALE = Number(process.env.SHOT_SCALE) || 1; // 사람이 볼 그림은 SHOT_SCALE=2
-const DECK = [
-  { type: 'choice', question: '오늘 워크숍에서 가장 기대하는 것은?', config: { options: ['새로운 아이디어', '팀과의 대화', '맛있는 점심', '일찍 끝나는 것'], multi: false } },
-  { type: 'wordcloud', question: '우리 팀을 한 단어로 표현한다면?', config: { maxWords: 3 } },
-  { type: 'open', question: '내년에 꼭 바꾸고 싶은 한 가지는?', config: { maxLen: 150 } },
+const SCALE = Number(process.env.SHOT_SCALE) || 1;
+const deck = (imageId) => [
+  { type: 'choice', question: '오늘 워크숍에서 가장 기대하는 것은?', config: { options: ['새로운 아이디어', '팀과의 대화', '맛있는 점심', '일찍 끝나기'] } },
+  { type: 'wordcloud', question: '우리 팀을 한 단어로 표현한다면?', config: { maxWords: 3, multi: true } },
+  { type: 'open', question: '내년에 꼭 바꾸고 싶은 한 가지는?', config: { layout: 'bubbles' } },
   { type: 'scale', question: '이번 분기를 돌아보면', config: { items: ['목표가 분명했다', '협업이 원활했다', '일정이 적절했다'], max: 5, minLabel: '전혀 아니다', maxLabel: '매우 그렇다' } },
   { type: 'ranking', question: '다음 분기 우선순위를 정해 주세요', config: { options: ['품질 개선', '신규 기능', '자동화', '문서 정리'] } },
-  { type: 'quiz', question: '우리 회사 창립 연도는?', config: { options: ['1995년', '2001년', '2008년', '2015년'], correct: 1, seconds: 20 } },
+  { type: 'points', question: '교육 예산 100점을 나눠 주세요', config: { options: ['외부 강의', '도서 구입', '컨퍼런스'] } },
+  { type: 'grid', question: '과제를 평가해 주세요', config: { items: ['배포 자동화', '문서 정리'], xLabel: '노력', yLabel: '효과', xLow: '적음', xHigh: '많음', yLow: '작음', yHigh: '큼' } },
+  { type: 'pin', question: '사무실에서 가장 좋아하는 자리는?', config: { imageId, correct: { x: 0.55, y: 0.1, w: 0.4, h: 0.45 } } },
+  { type: 'number', question: '우리 팀의 평균 근속 연수는?', config: { min: 0, max: 20, step: 1, correct: 7, margin: 1, unit: '년' } },
+  { type: 'quiz', question: '우리 회사 창립 연도는?', config: { mode: 'select', options: ['1995년', '2001년', '2008년', '2015년'], correct: [1], seconds: 20 } },
+  { type: 'quiz', question: '대한민국의 수도는?', config: { mode: 'type', answers: ['서울'], seconds: 20, scoring: 'flat' } },
   { type: 'qna', question: '무엇이든 물어보세요', config: {} },
-  { type: 'content', question: '참여해 주셔서 감사합니다', config: { body: '결과는 정리해서 공유하겠습니다.\n오후 일정은 2시에 시작합니다.' } },
+  { type: 'content', question: '오늘의 정리', config: { layout: 'bullets', body: '결과는 정리해서 공유합니다\n오후 일정은 2시에 시작합니다\n참여해 주셔서 감사합니다' }, notes: '마무리 인사 후 종료' },
 ];
 
 (async () => {
@@ -32,274 +38,513 @@ const DECK = [
     page.on('pageerror', (e) => problems.push(`${name}: ${e.message}`));
     page.on('console', (m) => m.type() === 'error' && !/Failed to load resource/.test(m.text()) && problems.push(`${name}: ${m.text()}`));
   };
-  const shot = (page, name) => page.screenshot({ path: path.join(SHOTS, name + '.png') });
+  const shot = async (page, name, wait = 450) => {
+    await page.waitForTimeout(wait);
+    await page.screenshot({ path: path.join(SHOTS, name + '.png') });
+  };
   let step = '';
   try {
-    // ----- 발표자: 로그인, 자료 만들기 -----
+    // ================= 발표자: 로그인 =================
     step = '로그인';
-    const hostCtx = await browser.newContext({ viewport: { width: 1366, height: 768 }, deviceScaleFactor: SCALE });
+    const hostCtx = await browser.newContext({ viewport: { width: 1440, height: 810 }, deviceScaleFactor: SCALE });
     const host = await hostCtx.newPage();
     watch(host, 'host');
     await host.goto(base + '/app');
     await host.waitForURL(/\/login/);
-    await host.fill('input[type=text]', 'admin');
+    await shot(host, '01-login');
+    await host.fill('input[autocomplete=username]', 'admin');
     await host.fill('input[type=password]', 'admin-pass-1234');
     await host.click('button[type=submit]');
     await host.waitForURL(/\/app/);
     await host.waitForSelector('text=내 발표 자료');
+    const hostApi = (method, url, body) => host.evaluate(async ([m, u, b]) => {
+      const r = await fetch(u, { method: m, headers: b ? { 'Content-Type': 'application/json' } : {}, body: b ? JSON.stringify(b) : undefined });
+      return r.json();
+    }, [method, url, body]);
 
+    // ================= 편집 화면 =================
     step = '편집';
-    await host.click('text=+ 새 발표 자료');
+    await host.click('#new-deck');
     await host.waitForURL(/\/edit\?id=/);
     const presId = new URL(host.url()).searchParams.get('id');
-    await host.fill('header input[type=text]', '분기 워크숍');
+    await host.fill('.title-input', '분기 워크숍');
     await host.fill('#q-input', '편집 화면에서 쓴 질문');
-    const opt = host.locator('.opt-row input');
-    await opt.nth(0).fill('첫째');
-    await opt.nth(1).fill('둘째');
-    await host.click('text=+ 보기 추가');
-    await host.locator('.opt-row input').nth(2).fill('셋째');
-    await host.waitForFunction(() => document.querySelector('.save-state').textContent === '저장됨');
-    let saved = await host.evaluate((id) => fetch('/api/presentations/' + id).then((r) => r.json()), presId);
-    assert.equal(saved.title, '분기 워크숍');
-    assert.deepEqual(saved.slides[0].config.options, ['첫째', '둘째', '셋째']);
-    // 퀴즈 슬라이드 추가 후 정답 지정
-    await host.click('.type-menu button:has-text("퀴즈")');
-    await host.fill('#q-input', '정답은 둘째');
-    await host.locator('.opt-row .mark').nth(1).click();
-    await host.waitForFunction(() => document.querySelector('.save-state').textContent === '저장됨');
-    saved = await host.evaluate((id) => fetch('/api/presentations/' + id).then((r) => r.json()), presId);
-    assert.equal(saved.slides[1].type, 'quiz');
-    assert.equal(saved.slides[1].config.correct, 1);
-    await shot(host, '01-edit');
-    // 시험용 전체 자료로 바꿔 넣는다
-    await host.evaluate(([id, slides]) => fetch('/api/presentations/' + id, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: '분기 워크숍', settings: {}, slides }) }), [presId, DECK]);
-    await host.reload();
-    await host.waitForSelector('.thumb');
-    assert.equal(await host.locator('.thumb').count(), DECK.length);
-    for (let i = 0; i < DECK.length; i++) {
-      await host.locator('.thumb').nth(i).click();
-      await host.waitForTimeout(120);
-    }
-    await host.locator('.thumb').nth(1).click();
-    await host.waitForTimeout(1000);
-    await shot(host, '02-edit-wordcloud');
+    await host.locator('.opt-row input[type=text]').nth(0).fill('첫째');
+    await host.locator('.opt-row input[type=text]').nth(1).fill('둘째');
+    await host.click('text=보기 추가');
+    await host.locator('.opt-row input[type=text]').nth(2).fill('셋째');
+    await host.locator('.opt-row .mark').nth(2).click(); // 정답 표시
+    await host.click('.seg button:has-text("도넛")');
+    const saved = () => host.waitForFunction(() => document.querySelector('.save-state').textContent === '저장됨');
+    await saved();
+    let got = await hostApi('GET', '/api/presentations/' + presId);
+    assert.equal(got.title, '분기 워크숍');
+    assert.deepEqual(got.slides[0].config.options, ['첫째', '둘째', '셋째']);
+    assert.deepEqual(got.slides[0].config.correct, [2]);
+    assert.equal(got.slides[0].config.layout, 'donut');
+    // 슬라이드 추가: 퀴즈(직접 입력)
+    await host.click('#add-slide');
+    await host.click('.type-card:has-text("퀴즈 · 직접 입력")');
+    await host.fill('#q-input', '수도는?');
+    await host.locator('.opt-row input[type=text]').nth(0).fill('서울');
+    await saved();
+    got = await hostApi('GET', '/api/presentations/' + presId);
+    assert.equal(got.slides[1].type, 'quiz');
+    assert.equal(got.slides[1].config.mode, 'type');
+    assert.deepEqual(got.slides[1].config.answers, ['서울']);
+    // 유형 바꾸기: 퀴즈 → 순위 매기기
+    await host.click('.type-pick');
+    await host.click('.type-card:has-text("순위 매기기")');
+    await saved();
+    got = await hostApi('GET', '/api/presentations/' + presId);
+    assert.equal(got.slides[1].type, 'ranking');
+    // 설정: 테마, 모든 슬라이드에서 질문 받기
+    await host.click('#settings-btn');
+    await host.click('.swatch:has-text("라벤더")');
+    await host.click('.switch:has-text("모든 슬라이드에서 질문 받기") .track');
+    await shot(host, '02-settings');
+    await host.click('.modal-foot .btn.primary');
+    await saved();
+    got = await hostApi('GET', '/api/presentations/' + presId);
+    assert.equal(got.settings.theme, 'lavender');
+    assert.equal(got.settings.qna, 'all');
+    await shot(host, '03-edit');
 
-    step = '발표 시작';
-    await host.click('text=발표 시작');
+    // 시험용 전체 자료로 바꿔 넣는다 (이미지에 핀 꽂기용 그림도 올린다)
+    const art = await hostCtx.newPage();
+    await art.setViewportSize({ width: 800, height: 500 });
+    await art.setContent('<body style="margin:0;background:#eef1f7;font:700 22px sans-serif;color:#5a5e7c"><div style="position:absolute;inset:24px;display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;gap:16px">' +
+      ['회의실', '창가 자리', '라운지', '집중 부스'].map((t, i) => `<div style="background:${['#dfe6ff', '#d8f3e6', '#ffe9d6', '#f3e1ff'][i]};border-radius:18px;display:flex;align-items:center;justify-content:center">${t}</div>`).join('') + '</div></body>');
+    const png = await art.screenshot();
+    await art.close();
+    const imageId = await host.evaluate(async (b64) => {
+      const bin = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+      const r = await fetch('/api/images', { method: 'POST', headers: { 'Content-Type': 'image/png' }, body: bin });
+      return (await r.json()).id;
+    }, png.toString('base64'));
+    assert.match(imageId, /^[\w-]{8,}$/);
+    const DECK = deck(imageId);
+    await hostApi('PUT', '/api/presentations/' + presId, { title: '분기 워크숍', settings: { theme: 'light', qna: 'all', quizBoard: 'each' }, slides: DECK });
+    await host.reload();
+    await host.waitForSelector('.ed-thumb');
+    assert.equal(await host.locator('.ed-thumb').count(), DECK.length);
+    for (let i = 0; i < DECK.length; i++) {
+      await host.locator('.ed-thumb').nth(i).click(); // 유형마다 미리보기와 속성 패널을 그려 본다
+      await host.waitForTimeout(90);
+    }
+    await host.locator('.ed-thumb').nth(1).click();
+    await shot(host, '04-edit-wordcloud', 1300);
+    await host.locator('.ed-thumb').nth(7).click();
+    await shot(host, '05-edit-pin', 700);
+    await host.locator('.ed-thumb').nth(9).click();
+    await shot(host, '06-edit-quiz', 700);
+
+    // ================= 발표 시작: 대기실 =================
+    step = '대기실';
+    await host.click('#start-btn');
     await host.waitForURL(/\/present\?s=/);
     const sid = new URL(host.url()).searchParams.get('s');
-    await host.waitForSelector('.overlay:not(.hidden) .code');
-    const code = (await host.textContent('.overlay .code')).replace(/\D/g, '');
+    await host.waitForSelector('.lobby-code');
+    const code = (await host.textContent('.lobby-code')).replace(/\D/g, '');
     assert.match(code, /^\d{6}$/);
-    await shot(host, '03-join-overlay');
+    await shot(host, '07-lobby-empty');
 
-    // ----- 참가자 3명 -----
-    step = '참가';
     const players = [];
-    for (const [i, name] of ['김하나', '이두리', '박세찌'].entries()) {
-      const ctx = await browser.newContext({ viewport: { width: 390, height: 780 }, deviceScaleFactor: SCALE });
+    const names = ['', '이두리', '박세찌'];
+    for (let i = 0; i < 3; i++) {
+      const ctx = await browser.newContext({ viewport: { width: 390, height: 800 }, deviceScaleFactor: SCALE });
       const p = await ctx.newPage();
       watch(p, 'player' + i);
       if (i === 0) {
         // 첫 화면에서 코드를 직접 입력
         await p.goto(base + '/');
+        await shot(p, '08-index');
         await p.fill('.code-input', code);
         await p.click('button[type=submit]');
         await p.waitForURL(/\/j\/\d{6}/);
       } else await p.goto(`${base}/j/${code}${i === 2 ? '?net=poll' : ''}`);
-      await p.waitForSelector('text=이름을 알려 주세요');
-      await p.fill('input[type=text]', name);
-      await p.click('text=참가하기');
-      await p.waitForSelector('.choice');
+      await p.waitForSelector('.join-ava');
+      if (i === 0) {
+        const before = await p.getAttribute('.join-ava .ava', 'data-code');
+        await p.click('.join-ava'); // 다른 캐릭터로
+        await p.waitForFunction((b) => document.querySelector('.join-ava .ava').dataset.code !== b, before).catch(() => {});
+        await p.click('.name-row .icon-btn'); // 별명 추천
+        names[0] = await p.inputValue('.name-row input');
+        assert.ok(names[0].length >= 3, '추천 별명이 채워진다');
+        await shot(p, '09-join');
+      } else await p.fill('.name-row input', names[i]);
+      await p.click('.join-form button[type=submit]');
+      await p.waitForSelector('text=환영해요');
       players.push(p);
     }
-    await host.waitForFunction(() => /3명/.test(document.querySelector('#ov-count').textContent), null, { timeout: 5000 });
-    await host.keyboard.press('Space'); // 안내 닫기
-    await host.waitForSelector('.overlay.hidden', { state: 'attached' });
     const [a, b, c] = players;
+    await shot(a, '10-player-lobby');
+    await host.waitForFunction(() => document.querySelectorAll('.lobby .vz-person').length === 3, null, { timeout: 5000 });
+    assert.deepEqual((await host.locator('.lobby .vz-person > span:not(.ava)').allTextContents()).sort(), [...names].sort());
+    await shot(host, '11-lobby', 800);
+    // 같은 이름은 쓸 수 없다
+    const dupCtx = await browser.newContext({ viewport: { width: 390, height: 800 } });
+    const dup = await dupCtx.newPage();
+    await dup.goto(`${base}/j/${code}`);
+    await dup.waitForSelector('.join-ava');
+    await dup.fill('.name-row input', '이두리');
+    await dup.click('.join-form button[type=submit]');
+    await dup.waitForSelector('.toast.bad');
+    await dupCtx.close();
+
+    // 발표자 조작 도우미: 키를 누르고 화면이 갱신될 때까지 기다린다
     const key = async (k) => {
       const before = await host.evaluate(() => window.__lpVersion);
       await host.keyboard.press(k);
-      await host.waitForFunction((b) => window.__lpVersion !== b, before, { timeout: 4000 });
+      await host.waitForFunction((v) => window.__lpVersion !== v, before, { timeout: 4000 });
     };
-    const space = () => key('Space');
-    const submit = (p) => p.click('text=제출하기');
-    const hostText = () => host.textContent('.p-viz');
-    const waitHost = (fn, arg) => host.waitForFunction(fn, arg, { timeout: 4000 });
+    const waitHost = (fn, arg) => host.waitForFunction(fn, arg, { timeout: 5000 });
+    const submit = (p) => p.click('.pl-foot .btn.primary');
+    const setRange = (p, nth, value) => p.locator('input[type=range]').nth(nth).evaluate((el, v) => {
+      el.value = String(v);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    }, value);
+    const slideIs = async (type) => {
+      for (const p of players) await p.waitForFunction((t) => document.querySelector('.pl-kicker') && document.querySelector('.pl-kicker').textContent.includes(t), type, { timeout: 6000 });
+    };
 
+    // ================= 객관식 =================
     step = '객관식';
-    await a.locator('.choice').nth(0).click(); await submit(a);
-    await b.locator('.choice').nth(0).click(); await submit(b);
-    await c.locator('.choice').nth(2).click(); await submit(c);
-    await c.waitForSelector('text=제출했습니다');
-    await waitHost(() => [...document.querySelectorAll('.v-val')].map((x) => x.firstChild.textContent).join(',') === '2,0,1,0');
-    await host.waitForTimeout(800);
-    await shot(host, '04-choice-live');
-    await shot(c, '05-player-submitted');
+    await host.click('#start-btn');
+    await host.waitForSelector('.lobby', { state: 'detached' });
+    await slideIs('객관식');
+    await shot(a, '12-player-choice');
+    await a.locator('.opt').nth(0).click(); await submit(a);
+    await b.locator('.opt').nth(0).click(); await submit(b);
+    await c.locator('.opt').nth(2).click(); await submit(c);
+    await c.waitForSelector('text=제출했어요');
+    await waitHost(() => [...document.querySelectorAll('.vz-col-val')].map((x) => x.textContent).join(',') === '2,0,1,0');
+    // 반응
+    await a.locator('.rx-btn').nth(0).click();
+    await b.locator('.rx-btn').nth(1).click();
+    await host.waitForSelector('.st-rx span', { state: 'attached', timeout: 4000 });
+    await host.mouse.move(400, 760);
+    await shot(host, '13-choice', 500);
+    await shot(c, '14-player-submitted');
     // 고치기
     await c.click('text=응답 고치기');
-    await c.locator('.choice').nth(1).click(); await submit(c);
-    await waitHost(() => [...document.querySelectorAll('.v-val')].map((x) => x.firstChild.textContent).join(',') === '2,1,0,0');
+    await c.locator('.opt').nth(1).click(); await submit(c);
+    await waitHost(() => [...document.querySelectorAll('.vz-col-val')].map((x) => x.textContent).join(',') === '2,1,0,0');
+    // H: 결과 숨김, C: 응답 닫기, 타이머
     await key('h');
-    await host.waitForSelector('.hidden-results');
+    await host.waitForSelector('.st-hero');
     await key('h');
-    await host.waitForSelector('.v-bars');
-    await space(); // 결과(마감)
-    await a.waitForSelector('text=응답이 마감되었습니다');
+    await host.waitForSelector('.vz-cols');
+    await key('c');
+    await a.waitForSelector('text=응답이 마감됐어요');
+    await key('c');
+    await a.waitForSelector('text=제출했어요');
+    await key('9'); // 10초 카운트다운
+    await host.waitForSelector('.st-clock');
+    await a.waitForFunction(() => !document.querySelector('.pl-timer').classList.contains('hidden'));
+    await key('0');
+    await host.waitForSelector('.st-clockwrap.hidden', { state: 'attached' });
+    // 모든 슬라이드에서 질문 받기: 참가자가 질문을 올리고 발표자가 Q로 본다
+    await b.click('.qna-fab');
+    await b.fill('.sheet textarea', '오늘 자료는 공유되나요?');
+    await b.click('.sheet .q-form .btn');
+    await b.waitForSelector('.sheet .q-item');
+    await shot(b, '15-player-qna-sheet');
+    await b.click('.sheet .icon-btn');
+    await host.keyboard.press('q');
+    await host.waitForSelector('.qpanel .vz-qrow');
+    await shot(host, '16-qpanel');
+    await host.keyboard.press('Escape');
+    await host.waitForSelector('.qpanel', { state: 'detached' });
+    // 단축키 목록, 시험 응답, 빈 화면
+    await host.keyboard.press('k');
+    await host.waitForSelector('.keys');
+    await shot(host, '17-keys');
+    await host.keyboard.press('Escape');
+    await host.keyboard.press('t');
+    await host.waitForSelector('.chip.test');
+    await host.keyboard.press('t');
+    await host.waitForSelector('.chip.test', { state: 'detached' });
+    await host.keyboard.press('b');
+    await host.waitForSelector('.blank');
+    await host.keyboard.press('b');
+    await host.waitForSelector('.blank', { state: 'detached' });
 
+    // ================= 워드클라우드 (여러 번 제출) =================
     step = '워드클라우드';
-    await space();
+    await key('Space');
+    await slideIs('워드클라우드');
     for (const [p, words] of [[a, ['신뢰', '도전', '유쾌']], [b, ['신뢰', '도전']], [c, ['신뢰', '끈기', '속도']]]) {
-      await p.waitForSelector('input[placeholder="단어 1"]');
-      for (const [i, w] of words.entries()) await p.fill(`input[placeholder="단어 ${i + 1}"]`, w);
+      for (const [i, w] of words.entries()) await p.locator('.word-in').nth(i).fill(w);
       await submit(p);
     }
-    await waitHost(() => document.querySelectorAll('.v-word').length === 5);
-    await host.waitForTimeout(1000);
-    await shot(host, '06-wordcloud');
-    const sizes = await host.evaluate(() => Object.fromEntries([...document.querySelectorAll('.v-word')].map((w) => [w.textContent, parseFloat(w.style.fontSize)])));
+    await a.click('text=하나 더 보내기');
+    await a.locator('.word-in').nth(0).fill('성장');
+    await submit(a);
+    await waitHost(() => document.querySelectorAll('.vz-word').length === 6);
+    await shot(host, '18-wordcloud', 1300);
+    const sizes = await host.evaluate(() => Object.fromEntries([...document.querySelectorAll('.vz-word')].map((w) => [w.textContent, parseFloat(w.style.fontSize)])));
     assert.ok(sizes['신뢰'] > sizes['도전'] && sizes['도전'] > sizes['끈기'], '많이 나온 단어가 더 크다: ' + JSON.stringify(sizes));
-    const boxes = await host.evaluate(() => [...document.querySelectorAll('.v-word')].map((w) => { const r = w.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; }));
+    const boxes = await host.evaluate(() => [...document.querySelectorAll('.vz-word')].map((w) => { const r = w.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; }));
     for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) {
       const [x1, y1, x2, y2] = boxes[i]; const [u1, v1, u2, v2] = boxes[j];
       assert.ok(x2 <= u1 || u2 <= x1 || y2 <= v1 || v2 <= y1, '단어가 서로 겹치지 않는다');
     }
-    await space();
 
+    // ================= 주관식 =================
     step = '주관식';
-    await space();
+    await key('Space');
+    await slideIs('주관식');
     for (const [p, t] of [[a, '회의 시간을 절반으로 줄이면 좋겠습니다'], [b, '<img src=x onerror=alert(1)> 문서화를 더 잘하고 싶어요'], [c, '재택 근무일을 유연하게']]) {
-      await p.waitForSelector('textarea');
       await p.fill('textarea', t);
       await submit(p);
     }
-    await waitHost(() => document.querySelectorAll('.v-card').length === 3);
-    assert.equal(await host.locator('.v-card img').count(), 0, '응답은 글자로만 표시된다');
-    await host.waitForTimeout(600);
-    await shot(host, '07-open');
-    await space();
+    await waitHost(() => document.querySelectorAll('.vz-card').length === 3);
+    assert.equal(await host.locator('.vz-card img').count(), 0, '응답은 글자로만 표시된다');
+    await shot(host, '19-open', 700);
 
+    // ================= 척도 =================
     step = '척도';
-    await space();
+    await key('Space');
+    await slideIs('척도');
     for (const [p, vals] of [[a, [5, 4, 3]], [b, [4, 4, 2]], [c, [5, 3, 2]]]) {
-      await p.waitForSelector('.scale-btns');
-      for (const [i, v] of vals.entries()) await p.locator('.scale-btns').nth(i).locator('button').nth(v - 1).click();
+      for (const [i, v] of vals.entries()) await p.locator('.rate').nth(i).locator('.rate-btns button').nth(v - 1).click();
       await submit(p);
     }
-    await waitHost(() => [...document.querySelectorAll('.v-avg')].map((x) => x.textContent).join(',') === '4.7,3.7,2.3');
-    await host.waitForTimeout(800);
-    await shot(host, '08-scale');
-    await shot(a, '09-player-after-scale');
-    await space();
+    await waitHost(() => [...document.querySelectorAll('.vz-avg')].map((x) => x.textContent).join(',') === '4.7,3.7,2.3');
+    await shot(host, '20-scale', 900);
+    await shot(a, '21-player-scale-done');
 
+    // ================= 순위 =================
     step = '순위';
-    await space();
-    for (const p of players) await p.waitForSelector('.rank-item');
-    await shot(b, '10-player-ranking');
-    await a.locator('.rank-item').nth(2).locator('.mv').nth(0).click(); // 자동화를 위로
-    await a.locator('.rank-item').nth(1).locator('.mv').nth(0).click(); // 1위로
-    await submit(a);
-    await b.locator('.rank-item').nth(2).locator('.mv').nth(0).click();
-    await submit(b);
-    await submit(c);
-    await waitHost(() => /응답 3명/.test(document.querySelector('.p-status').textContent));
-    await host.waitForTimeout(800);
-    await shot(host, '11-ranking');
-    await space();
+    await key('Space');
+    await slideIs('순위 매기기');
+    for (const [p, order] of [[a, [2, 0, 1, 3]], [b, [2, 1, 0, 3]], [c, [0, 2, 1, 3]]]) {
+      for (const i of order) await p.locator('.rank-opt').nth(i).click();
+      if (p === b) await shot(b, '22-player-ranking');
+      await submit(p);
+    }
+    await waitHost(() => { const r = [...document.querySelectorAll('.vz-row')].sort((x, y) => x.style.order - y.style.order); return r.length === 4 && /자동화/.test(r[0].textContent) && /문서 정리/.test(r[3].textContent); });
+    await shot(host, '23-ranking', 900);
 
+    // ================= 100점 나누기 =================
+    step = '100점';
+    await key('Space');
+    await slideIs('100점 나누기');
+    for (const [p, pts] of [[a, [50, 30, 20]], [b, [20, 80, 0]], [c, [100, 0, 0]]]) {
+      for (const [i, v] of pts.entries()) await setRange(p, i, v);
+      if (p === a) {
+        await setRange(a, 2, 90); // 합계가 100을 넘지 않게 잘린다
+        assert.equal(await a.locator('input[type=range]').nth(2).inputValue(), '20');
+        await shot(a, '24-player-points');
+      }
+      await submit(p);
+    }
+    await waitHost(() => [...document.querySelectorAll('.vz-row')].sort((x, y) => x.style.order - y.style.order).map((r) => r.querySelector('.vz-row-val').textContent).join(',') === '57%,37%,7%');
+    await shot(host, '25-points', 900);
+
+    // ================= 2x2 =================
+    step = '2x2';
+    await key('Space');
+    await slideIs('2x2');
+    for (const [p, v] of [[a, [2, 9, 8, 3]], [b, [4, 9, 6, 3]], [c, [3, 6, 7, 3]]]) {
+      for (const [i, x] of v.entries()) await setRange(p, i, x);
+      await submit(p);
+    }
+    await waitHost(() => [...document.querySelectorAll('.vz-grid-xy')].map((x) => x.textContent).join(' | ') === '3.0, 8.0 | 7.0, 3.0');
+    await shot(host, '26-grid', 900);
+
+    // ================= 이미지에 핀 =================
+    step = '핀';
+    await key('Space');
+    await slideIs('이미지에 핀');
+    for (const [p, pos] of [[a, [0.75, 0.3]], [b, [0.7, 0.25]], [c, [0.2, 0.75]]]) {
+      const box = await p.locator('.pin-box').boundingBox();
+      await p.mouse.click(box.x + box.width * pos[0], box.y + box.height * pos[1]);
+      if (p === a) await shot(a, '27-player-pin');
+      await submit(p);
+    }
+    await waitHost(() => document.querySelectorAll('.vz-pin-layer i').length === 3);
+    await key('Enter'); // 정답 영역 공개
+    await host.waitForSelector('.vz-pin-area:not(.hidden)');
+    assert.match(await host.textContent('.vz-pin-area span'), /2명 적중/);
+    await shot(host, '28-pin', 600);
+
+    // ================= 숫자 맞히기 =================
+    step = '숫자';
+    await key('Space');
+    await slideIs('숫자 맞히기');
+    for (const [p, v] of [[a, 7], [b, 8], [c, 12]]) {
+      await setRange(p, 0, v);
+      if (p === a) await shot(a, '29-player-number');
+      await submit(p);
+    }
+    await waitHost(() => /9년/.test(document.querySelector('.vz-num-stats').textContent));
+    await key('Enter');
+    await host.waitForSelector('.vz-stat.ok');
+    assert.match(await host.textContent('.vz-stat.ok'), /2명 적중/);
+    await shot(host, '30-number', 900);
+
+    // ================= 퀴즈: 보기에서 고르기 =================
     step = '퀴즈';
-    await space(); // 퀴즈 대기
-    await a.waitForSelector('text=곧 시작합니다');
-    assert.equal(await a.locator('.quiz-btn').count(), 0);
-    await shot(host, '12-quiz-wait');
-    await space(); // 시작
-    for (const p of players) await p.waitForSelector('.quiz-btn');
-    await shot(a, '13-player-quiz');
-    await host.waitForSelector('.timer');
-    await a.locator('.quiz-btn').nth(1).click();
-    await b.waitForTimeout(700);
-    await b.locator('.quiz-btn').nth(1).click();
-    await c.locator('.quiz-btn').nth(3).click();
-    await waitHost(() => /응답 3명/.test(document.querySelector('.p-status').textContent));
-    assert.equal(await host.locator('.v-fill').count(), 0, '응답 중에는 분포를 보여 주지 않는다');
-    await space(); // 마감
-    await space(); // 정답 공개
-    await host.waitForSelector('.v-row.correct');
-    await host.waitForTimeout(800);
-    await shot(host, '14-quiz-result');
-    await a.waitForSelector('text=/정답! \\+\\d+점/');
-    await c.waitForSelector('text=아쉽네요');
-    await shot(a, '15-player-quiz-result');
-    await space(); // 순위
-    await host.waitForSelector('.v-brow');
-    assert.deepEqual(await host.locator('.v-brow div:nth-child(2)').allTextContents(), ['김하나', '이두리', '박세찌']);
-    await host.waitForTimeout(900);
-    await shot(host, '16-leaderboard');
+    await key('Space');
+    await a.waitForSelector('text=곧 문제가 시작돼요');
+    assert.equal(await a.locator('.opt').count(), 0, '시작 전에는 보기가 안 보인다');
+    await shot(host, '31-quiz-wait');
+    await key('Enter'); // 카운트다운 시작
+    await host.waitForSelector('.st-clock');
+    for (const p of players) await p.waitForSelector('.opt');
+    await shot(a, '32-player-quiz');
+    assert.equal(await host.locator('.vz-col-bar').count(), 0, '응답 중에는 분포를 보여 주지 않는다');
+    await a.locator('.opt').nth(1).click();
+    await b.waitForTimeout(600);
+    await b.locator('.opt').nth(1).click();
+    await shot(host, '33-quiz-open');
+    await c.locator('.opt').nth(3).click(); // 모두 답하면 자동으로 정답 공개
+    await host.waitForSelector('.vz-col.is-ok', { timeout: 6000 });
+    await a.waitForSelector('text=/정답! \\+[\\d,]+점/');
+    await c.waitForSelector('text=아쉬워요');
+    await shot(host, '34-quiz-result', 900);
+    await shot(a, '35-player-quiz-right', 700);
+    await key('Space'); // 순위표
+    await host.waitForSelector('.vz-brow');
+    const order1 = await host.locator('.vz-bname').allTextContents();
+    assert.deepEqual(order1, [names[0], '이두리', '박세찌']);
+    assert.equal(await host.locator('.vz-brow .vz-bava').count(), 3, '순위표에 캐릭터가 보인다');
+    await shot(host, '36-leaderboard', 900);
+    await a.waitForSelector('text=현재 1위');
 
+    // ================= 퀴즈: 직접 입력 =================
+    step = '입력 퀴즈';
+    await key('Space');
+    await a.waitForSelector('text=곧 문제가 시작돼요');
+    await key('Space'); // 다음 키로도 시작된다
+    for (const p of players) await p.waitForSelector('.word-in');
+    await c.fill('.word-in', ' 서울! '); await submit(c);
+    await b.fill('.word-in', '부산'); await submit(b);
+    await a.fill('.word-in', '서울'); await submit(a);
+    await host.waitForSelector('.vz-row.is-ok', { timeout: 6000 });
+    await shot(host, '37-quiz-typed', 900);
+    await key('Space'); // 최종 순위
+    await host.waitForSelector('.vz-podium');
+    assert.equal(await host.textContent('.vz-podium-seat.p1 .vz-podium-name'), names[0]);
+    await shot(host, '38-podium', 1800);
+    await a.waitForSelector('text=최종 1위');
+    await shot(a, '39-player-final', 600);
+
+    // ================= Q&A 슬라이드 =================
     step = 'Q&A';
-    await space();
-    await a.waitForSelector('textarea');
+    await key('Space');
+    await slideIs('Q&A');
     await a.fill('textarea', '다음 워크숍은 언제 하나요?');
-    await a.click('text=질문 올리기');
-    await b.waitForSelector('.q-item');
-    await b.fill('textarea', '오늘 자료는 공유되나요?');
-    await b.click('text=질문 올리기');
-    await c.waitForFunction(() => document.querySelectorAll('.q-item').length === 2, null, { timeout: 5000 });
-    await c.locator('.q-item:has-text("자료는 공유") .up').click();
-    await a.waitForFunction(() => document.querySelectorAll('.q-item').length === 2, null, { timeout: 5000 });
-    await a.locator('.q-item:has-text("자료는 공유") .up').click();
-    await waitHost(() => { const r = [...document.querySelectorAll('.v-qrow')].sort((x, y) => x.style.order - y.style.order); return r.length === 2 && /자료는 공유/.test(r[0].textContent) && /^2/.test(r[0].textContent); });
-    await shot(host, '17-qna');
-    await shot(c, '18-player-qna');
+    await a.click('.q-form .btn');
+    await c.waitForFunction(() => document.querySelectorAll('.q-item').length === 2, null, { timeout: 6000 });
+    await c.locator('.q-item:has-text("자료는 공유") .upv').click();
+    await a.waitForFunction(() => document.querySelectorAll('.q-item').length === 2, null, { timeout: 6000 });
+    await a.locator('.q-item:has-text("자료는 공유") .upv').click();
+    await waitHost(() => { const r = [...document.querySelectorAll('.st-viz .vz-qrow')].sort((x, y) => x.style.order - y.style.order); return r.length === 2 && /자료는 공유/.test(r[0].textContent) && r[0].querySelector('.vz-votes b').textContent === '2'; });
+    await shot(host, '40-qna', 600);
+    await shot(c, '41-player-qna');
 
+    // ================= 리모컨으로 넘기기 =================
     step = '리모컨';
     const remote = await hostCtx.newPage();
     watch(remote, 'remote');
-    await remote.setViewportSize({ width: 390, height: 780 });
+    await remote.setViewportSize({ width: 390, height: 800 });
     await remote.goto(`${base}/remote?s=${sid}`);
     await remote.waitForSelector('.mod-row');
-    await shot(remote, '19-remote');
-    await remote.click('.remote .nav .btn.primary'); // 질문 받기 종료
-    await waitHost(() => /질문 받기 종료/.test(document.querySelector('.p-status').textContent));
-    await remote.click('.remote .nav .btn.primary'); // 내용 슬라이드
-    await waitHost(() => /감사합니다/.test(document.querySelector('.p-q').textContent));
+    await shot(remote, '42-remote');
+    await remote.click('#rm-next');
+    await waitHost(() => /오늘의 정리/.test(document.querySelector('.st-q').textContent));
+    await remote.waitForSelector('text=마무리 인사 후 종료'); // 발표자 메모
     await a.waitForSelector('text=큰 화면을 봐 주세요');
-    await shot(host, '20-content');
-    assert.ok(await host.locator('.p-bar .btn.primary').isDisabled(), '마지막 슬라이드에서는 다음 버튼이 꺼진다');
+    await shot(host, '43-content', 600);
+    assert.ok(await host.locator('#next-btn').isDisabled(), '마지막 슬라이드에서는 다음 버튼이 꺼진다');
+    // 참가 안내 다시 띄우기
+    await host.keyboard.press('i');
+    await host.waitForSelector('.lobby .lobby-code');
+    await host.keyboard.press('i');
+    await host.waitForSelector('.lobby', { state: 'detached' });
+    await remote.close();
 
+    // ================= 종료, 별점, 결과 =================
     step = '종료와 결과';
-    host.on('dialog', (d) => d.accept());
-    await host.click('text=발표 종료');
+    await host.mouse.move(300, 780);
+    await host.click('.tool:has-text("더 보기")');
+    await host.click('.menu-item.danger');
+    await host.click('.modal .btn.danger');
     await host.waitForURL(/\/results\?s=/);
-    await host.waitForSelector('text=퀴즈 순위');
-    await a.waitForSelector('text=발표가 끝났습니다');
-    await c.waitForSelector('text=발표가 끝났습니다', { timeout: 6000 });
-    await shot(host, '21-results');
-    await host.screenshot({ path: path.join(SHOTS, '22-results-full.png'), fullPage: true });
+    await host.waitForSelector('.res-card');
+    for (const p of players) await p.waitForSelector('text=발표가 끝났어요', { timeout: 8000 });
+    await a.locator('.stars button').nth(4).click();
+    await a.waitForSelector('text=소중한 의견 고마워요');
+    await c.locator('.stars button').nth(3).click(); // 폴링으로 참가한 기기도 별점을 남길 수 있다
+    await c.waitForSelector('text=소중한 의견 고마워요');
+    await shot(a, '44-player-ended');
+    await host.reload();
+    await host.waitForSelector('.res-card');
+    assert.match(await host.textContent('.stats'), /4\.5/);
+    assert.equal(await host.locator('.res-card').count(), 13, '내용 슬라이드를 뺀 12장 + 퀴즈 순위');
+    await host.locator('.res-card').first().locator('text=표로 보기').click();
+    await host.waitForSelector('.res-card table');
+    await shot(host, '45-results');
+    await host.screenshot({ path: path.join(SHOTS, '46-results-full.png'), fullPage: true });
     const csv = await host.evaluate((id) => fetch(`/api/sessions/${id}/export?kind=summary`).then((r) => r.text()), sid);
     assert.match(csv, /새로운 아이디어,2/);
     assert.match(csv, /신뢰,3/);
+    assert.match(csv, /참가자 평점,4\.5 \/ 5 \(2명\)/);
+    const raw = await host.evaluate((id) => fetch(`/api/sessions/${id}/export?kind=raw&protect=0`).then((r) => r.text()), sid);
+    assert.doesNotMatch(raw, /이두리/, '익명 발표의 응답 목록에는 이름이 없다');
 
-    step = '관리·접속 시험 화면';
+    // ================= 목록, 템플릿, 관리, 접속 시험 =================
+    step = '목록·템플릿';
+    await host.goto(base + '/app');
+    await host.waitForSelector('.deck-title');
+    await shot(host, '47-app');
+    await host.click('text=템플릿으로 시작');
+    await host.waitForSelector('.tpl');
+    await shot(host, '48-templates');
+    await host.click('.tpl:has-text("교육 이해도 퀴즈")');
+    await host.waitForURL(/\/edit\?id=/);
+    await host.waitForSelector('.ed-thumb');
+    assert.equal(await host.locator('.ed-thumb').count(), 5);
+    await shot(host, '49-edit-template', 700);
+
+    step = '관리';
     await host.goto(base + '/admin');
     await host.waitForSelector('text=사용 기록');
-    await shot(host, '23-admin');
+    await host.click('#invite-btn');
+    await host.waitForSelector('#invite-url');
+    const invite = await host.inputValue('#invite-url');
+    assert.match(invite, /\/signup\?invite=/);
+    await host.click('.modal-foot .btn');
+    await shot(host, '50-admin');
+    const guestCtx = await browser.newContext({ viewport: { width: 1280, height: 760 } });
+    const guest = await guestCtx.newPage();
+    watch(guest, 'guest');
+    await guest.goto(invite);
+    await guest.fill('input[autocomplete=username]', 'guest1');
+    await guest.fill('input[autocomplete=name]', '새 발표자');
+    await guest.fill('input[type=password]', 'guest-pass-99');
+    await guest.click('button[type=submit]');
+    await guest.waitForURL(/\/app/);
+    await guest.waitForSelector('text=새 발표 자료 만들기');
+    assert.equal(await guest.locator('.deck-title').count(), 0, '다른 사람의 자료는 보이지 않는다');
+    await guestCtx.close();
+
+    step = '접속 시험';
     await host.goto(base + '/check');
     await host.waitForFunction(() => /성공 [2-9]회/.test(document.body.textContent), null, { timeout: 6000 });
     await host.waitForSelector('text=가능');
-    await shot(host, '24-check');
-    await host.goto(base + '/app');
-    await host.waitForSelector('text=지난 진행 결과');
-    await shot(host, '25-app');
+    await shot(host, '51-check');
 
     assert.deepEqual(problems, [], '브라우저 콘솔 오류가 없어야 한다');
     console.log('브라우저 시험 통과. 화면 그림: ' + SHOTS);
   } catch (e) {
     console.error(`실패한 단계: ${step}\n${e.stack || e}`);
+    if (problems.length) console.error('브라우저 오류:\n' + problems.join('\n'));
     let n = 0;
     for (const ctx of browser.contexts()) for (const pg of ctx.pages()) await pg.screenshot({ path: path.join(SHOTS, `fail-${n++}.png`) }).catch(() => {});
-    if (problems.length) console.error('브라우저 오류:\n' + problems.join('\n'));
     process.exitCode = 1;
   } finally {
     await browser.close();

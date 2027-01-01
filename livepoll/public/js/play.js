@@ -1,7 +1,7 @@
 'use strict';
 // 참가자 화면. 먼저 WebSocket으로 붙고, 안 되면 HTTPS 폴링으로 바꾼다.
 (function () {
-  const { $, el, put, clear, toast, api, qs, PHASE_NAMES } = LP;
+  const { $, el, put, clear, toast, api, qs, icon, reactionIcon, REACTIONS, TYPES, typeTile, brand } = LP;
   const m = /^\/j\/(\d{6})$/.exec(location.pathname);
   const code = m ? m[1] : qs('code') || '';
   if (!/^\d{6}$/.test(code)) {
@@ -9,11 +9,13 @@
     return;
   }
   const POLL_MS = 2000;
-  const QUIZ_COLORS = ['#2f5bea', '#e8743b', '#19a974', '#b14cc9', '#d9a514', '#1aa6b7'];
   const root = $('#root');
-  root.className = 'play-wrap';
-  const head = root.appendChild(el('div', { class: 'play-head' }));
-  const main = root.appendChild(el('div', { class: 'stack grow' }));
+  root.className = 'pl';
+  const head = root.appendChild(el('div', { class: 'pl-head' }));
+  const progress = root.appendChild(el('div', { class: 'pl-progress hidden' }, el('i')));
+  const timerBar = root.appendChild(el('div', { class: 'pl-timer hidden' }, icon('timer', 17), el('b'), el('span', { class: 'bar' }, el('i'))));
+  const main = root.appendChild(el('div', { class: 'pl-main' }));
+  const foot = root.appendChild(el('div', { class: 'pl-foot hidden' }));
 
   // ----- 기기 토큰: 다시 들어와도 같은 참가자로 인식된다 -----
   let memToken = null;
@@ -49,6 +51,7 @@
   let pollTimer = null;
 
   function setOnline(v) {
+    if (online === v) return;
     online = v;
     renderHead();
   }
@@ -73,9 +76,13 @@
       sock.send(JSON.stringify({ t: 'join', code, token }));
     };
     sock.onmessage = (e) => {
+      let msg;
       try {
-        onMsg(JSON.parse(e.data));
-      } catch (err) { /* 무시 */ }
+        msg = JSON.parse(e.data);
+      } catch (err) {
+        return;
+      }
+      onMsg(msg);
     };
     sock.onclose = () => {
       clearTimeout(guard);
@@ -107,49 +114,70 @@
       if (e.status === 404) return onMsg({ type: 'gone', message: e.message });
       setOnline(false);
     }
-    pollTimer = setTimeout(poll, POLL_MS);
+    if (!stopped) pollTimer = setTimeout(poll, POLL_MS);
   }
 
   async function send(msg) {
     if (mode === 'ws') {
       if (ws && ws.readyState === 1) ws.send(JSON.stringify(msg));
-      else onMsg({ type: 'error', message: '연결 중입니다. 잠시 후 다시 눌러 주세요.' });
+      else if (msg.t !== 'react') onMsg({ type: 'error', message: '연결 중입니다. 잠시 후 다시 눌러 주세요.' });
       return;
     }
     try {
       if (msg.t === 'answer') {
         const r = await api('POST', `/api/play/${code}/answer`, { slideId: msg.slideId, value: msg.value }, tokenHeader);
         onMsg({ type: 'ack', slideId: msg.slideId, mine: r.mine });
-      } else if (msg.t === 'name') onMsg(await api('POST', `/api/play/${code}/name`, { nickname: msg.nickname }, tokenHeader));
+      } else if (msg.t === 'profile') onMsg(await api('POST', `/api/play/${code}/profile`, { nickname: msg.nickname, avatar: msg.avatar }, tokenHeader));
       else if (msg.t === 'qna') onMsg(await api('POST', `/api/play/${code}/qna`, { action: msg.action, text: msg.text, id: msg.id }, tokenHeader));
+      else if (msg.t === 'react') await api('POST', `/api/play/${code}/react`, { k: msg.k }, tokenHeader);
     } catch (e) {
-      onMsg({ type: 'error', message: e.message });
+      if (msg.t === 'react') return;
+      onMsg({ type: 'error', for: msg.t, message: e.message });
       if (e.status === 409) poll();
     }
   }
 
   // ----- 화면 상태 -----
   let draft = null; // 작성 중인 응답
-  let draftFor = null;
   let editing = false;
   let busy = false;
   let lastKey = null;
+  let at = 0; // 청중 속도일 때 내가 보고 있는 슬라이드
+  let follow = true; // 발표자 화면을 따라가는 중인지
+  let profileDraft = null; // {avatar, name}
+  let profileOpen = false;
+  let qnaSheet = null;
+  let submitBtn = null;
+  let celebrated = '';
+
+  const slides = () => (state.deck ? state.deck : null);
+  const cur = () => (state.deck ? state.deck[Math.min(at, state.deck.length - 1)] : state.slide);
 
   function onMsg(msg) {
     if (msg.type === 'state') {
-      if (!state || state.slide.id !== msg.slide.id) {
+      const prevSlide = state && state.started && state.status === 'live' ? cur() : null;
+      const wasIndex = state ? state.index : null;
+      state = msg;
+      if (msg.now) skew = msg.now - Date.now();
+      if (state.deck && (follow || wasIndex === null)) at = state.index || 0;
+      const nowSlide = state.started && state.status === 'live' ? cur() : null;
+      if (!prevSlide || !nowSlide || prevSlide.id !== nowSlide.id) {
         draft = null;
         editing = false;
       }
-      state = msg;
-      if (msg.now) skew = msg.now - Date.now();
       busy = false;
       if (msg.status === 'ended') stopped = true;
+      if (msg.me && profileOpen && profileOpen.close) {
+        profileOpen.close();
+        profileOpen = false;
+      }
       render();
     } else if (msg.type === 'ack') {
-      if (state && state.slide.id === msg.slideId) {
-        state.mine = msg.mine;
+      const sl = state && state.started ? (state.deck ? state.deck.find((x) => x.id === msg.slideId) : state.slide) : null;
+      if (sl && sl.id === msg.slideId) {
+        sl.mine = msg.mine;
         editing = false;
+        draft = null;
         busy = false;
         render();
       }
@@ -160,218 +188,560 @@
     } else if (msg.type === 'gone') {
       stopped = true;
       state = null;
-      clear(head);
-      put(clear(main), notice('?', '발표를 찾을 수 없습니다', msg.message), el('a', { class: 'btn primary big block', href: '/', text: '코드 다시 입력하기' }));
+      clear(head).append(brand('/'));
+      progress.classList.add('hidden');
+      foot.classList.add('hidden');
+      put(clear(main), el('div', { class: 'note' }, el('div', { class: 'mark wait' }, icon('help', 30)), el('h2', { text: '발표를 찾을 수 없어요' }), el('p', { text: msg.message })),
+        el('a', { class: 'btn primary big block', href: '/', text: '코드 다시 입력하기' }));
     }
   }
 
+  // ----- 머리글·타이머 -----
   function renderHead() {
     clear(head);
-    if (!state) {
-      put(head, el('span', { text: online ? '' : '연결 중…' }));
+    if (!state || !state.me) {
+      put(head, brand(), el('div', { class: 'grow' }), state && !online && !stopped ? el('span', { class: 'pl-bad', text: '연결 확인 중' }) : null);
       return;
     }
-    put(head, 
-      el('span', { class: 'grow', text: state.title }),
-      !online && !stopped ? el('span', { class: 'conn-bad', text: '연결 확인 중' }) : null,
-      el('span', { class: 'nowrap', text: `${state.index + 1} / ${state.total}` }));
+    put(head,
+      el('button', { class: 'pl-me', 'aria-label': '이름과 캐릭터 바꾸기', onclick: openProfile, disabled: state.status !== 'live' }, Avatars.el(state.me.avatar), el('span', { text: state.me.name })),
+      !online && !stopped ? el('span', { class: 'pl-bad', text: '연결 확인 중' }) : null,
+      el('div', { class: 'pl-title', text: state.title }));
   }
-  const notice = (big, title, text) => el('div', { class: 'notice card' }, el('div', { class: 'big', text: big }), el('h2', { text: title }), text ? el('p', { class: 'muted', text }) : null);
-
-  function mineText(slide, mine) {
-    const c = slide.config;
-    switch (slide.type) {
-      case 'choice': return mine.map((i) => c.options[i]).join(', ');
-      case 'quiz': return c.options[mine];
-      case 'wordcloud': return mine.join(', ');
-      case 'open': return mine;
-      case 'scale': return c.items.map((it, i) => `${it}: ${mine[i]}점`).join('\n');
-      case 'ranking': return mine.map((i, pos) => `${pos + 1}. ${c.options[i]}`).join('\n');
-      default: return '';
+  let timerRaf = 0;
+  function renderTimer() {
+    cancelAnimationFrame(timerRaf);
+    const on = state && state.status === 'live' && state.started && state.deadline && state.timerMs;
+    timerBar.classList.toggle('hidden', !on);
+    if (!on) return;
+    const bar = timerBar.lastChild.firstChild;
+    const label = timerBar.children[1];
+    const tick = () => {
+      const left = Math.max(0, state.deadline - (Date.now() + skew));
+      const sec = Math.ceil(left / 1000);
+      const text = sec >= 60 ? `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}` : sec + '초';
+      if (label.textContent !== text) label.textContent = text;
+      bar.style.width = Math.min(100, (left / state.timerMs) * 100) + '%';
+      timerBar.classList.toggle('low', left < 5000);
+      if (left > 0) timerRaf = requestAnimationFrame(tick);
+    };
+    tick();
+  }
+  function confetti() {
+    const box = document.body.appendChild(el('div', { class: 'confetti' }));
+    const colors = ['#5b5bf0', '#ff5c7a', '#ffc83d', '#00b894', '#4d8df7', '#f47230'];
+    for (let i = 0; i < 70; i++) {
+      const p = box.appendChild(el('i'));
+      p.style.left = Math.random() * 100 + '%';
+      p.style.background = colors[i % colors.length];
+      p.style.animationDelay = Math.random() * 0.6 + 's';
+      p.style.setProperty('--dx', (Math.random() * 160 - 80) + 'px');
+      p.style.setProperty('--r', (Math.random() * 900 - 450) + 'deg');
     }
+    setTimeout(() => box.remove(), 3600);
   }
+  const note = (markEl, title, text, extra) => el('div', { class: 'note' }, markEl, el('h2', { text: title }), text ? el('p', { text }) : null, extra || null);
+  const mark = (kind, ic) => el('div', { class: 'mark ' + (kind || '') }, icon(ic || 'check', 32));
+
+  // ----- 입장: 캐릭터와 이름 -----
+  function joinForm(isEdit) {
+    if (!profileDraft) profileDraft = state.me ? { avatar: state.me.avatar, name: state.me.name } : { avatar: Avatars.random(), name: '' };
+    const kind = el('div', { class: 'join-kind' });
+    const avaBtn = el('button', { class: 'join-ava', type: 'button', 'aria-label': '다른 캐릭터로 바꾸기' });
+    const input = el('input', { type: 'text', maxlength: '16', placeholder: '이름 또는 별명', value: profileDraft.name, enterkeyhint: 'go', autocomplete: 'off', 'aria-label': '이름' });
+    const go = el('button', { class: 'btn primary big block', type: 'submit', text: isEdit ? '바꾸기' : '입장하기' });
+    const paint = (pop) => {
+      clear(avaBtn).append(Avatars.el(profileDraft.avatar), el('span', { class: 'join-dice' }, icon('dice', 24)));
+      kind.textContent = Avatars.kindName(profileDraft.avatar);
+      if (pop) {
+        avaBtn.classList.remove('pop');
+        void avaBtn.offsetWidth;
+        avaBtn.classList.add('pop');
+      }
+    };
+    avaBtn.onclick = () => {
+      profileDraft.avatar = Avatars.random();
+      paint(true);
+    };
+    input.oninput = () => {
+      profileDraft.name = input.value;
+    };
+    const form = el('form', { class: 'join-form', onsubmit: (e) => {
+      e.preventDefault();
+      const name = input.value.trim();
+      if (!name) {
+        input.focus();
+        return toast('이름을 입력해 주세요.', true);
+      }
+      send({ t: 'profile', nickname: name, avatar: profileDraft.avatar });
+    } },
+      el('div', { class: 'name-row' }, input, el('button', { class: 'icon-btn', type: 'button', title: '별명 추천받기', 'aria-label': '별명 추천받기', onclick: () => {
+        input.value = profileDraft.name = Avatars.nickname(profileDraft.avatar);
+      } }, icon('sparkle', 20))),
+      go);
+    paint(false);
+    return [avaBtn, kind, form,
+      el('p', { class: 'join-note', text: state.names ? '이 발표는 응답과 함께 이름이 기록됩니다.' : '이름은 입장 화면과 순위표에만 보여요. 투표 응답에는 이름이 붙지 않아요.' })];
+  }
+  function openProfile() {
+    if (!state || state.status !== 'live' || profileOpen) return;
+    profileDraft = null;
+    const body = el('div', { class: 'sheet-body' }, el('div', { class: 'join', style: { padding: '4px 0 10px' } }, joinForm(true)));
+    const back = el('div', { class: 'sheet-back', onmousedown: (e) => e.target === back && close() }, el('div', { class: 'sheet' },
+      el('div', { class: 'sheet-head' }, el('h2', { text: '이름과 캐릭터 바꾸기' }), el('button', { class: 'icon-btn', 'aria-label': '닫기', onclick: () => close() }, icon('x'))), body));
+    const close = () => {
+      back.remove();
+      profileOpen = false;
+      profileDraft = null;
+    };
+    profileOpen = { close };
+    document.body.appendChild(back);
+  }
+
+  // ----- 유형별 입력 -----
   function submit(value) {
     if (busy) return;
     busy = true;
-    send({ t: 'answer', slideId: state.slide.id, value });
-    render(true);
+    send({ t: 'answer', slideId: cur().id, value });
+    refreshSubmit();
   }
-  const submitBtn = (label, getValue, valid) => el('button', { class: 'btn primary big block', text: busy ? '보내는 중…' : label, disabled: busy || !valid, onclick: () => submit(getValue()) });
+  let submitSpec = null;
+  function refreshSubmit() {
+    if (!submitBtn || !submitSpec) return;
+    submitBtn.disabled = busy || !submitSpec.valid();
+    submitBtn.textContent = busy ? '보내는 중…' : submitSpec.label || '제출하기';
+  }
+  const setSubmit = (spec) => {
+    submitSpec = spec;
+  };
+  const range = (min, max, step, value, oninput) => {
+    const r = el('input', { type: 'range', min: String(min), max: String(max), step: String(step), value: String(value) });
+    const paint = () => r.style.setProperty('--fill', ((Number(r.value) - min) / (max - min || 1)) * 100 + '%');
+    r.addEventListener('input', () => {
+      oninput(Number(r.value), r);
+      paint();
+    });
+    r._paint = paint;
+    paint();
+    return r;
+  };
 
-  // ----- 유형별 입력 -----
-  function formChoice(s) {
-    const c = s.slide.config;
-    if (!Array.isArray(draft)) draft = Array.isArray(s.mine) ? [...s.mine] : [];
-    return [
-      c.multi ? el('p', { class: 'muted small', text: '여러 개를 고를 수 있습니다.' }) : null,
-      c.options.map((o, i) => el('button', {
-        class: 'choice' + (c.multi ? ' multi' : '') + (draft.includes(i) ? ' on' : ''),
-        onclick: () => {
-          if (c.multi) draft = draft.includes(i) ? draft.filter((x) => x !== i) : [...draft, i];
-          else draft = [i];
-          render(true);
-        },
-      }, el('span', { class: 'box' }), el('span', { text: o }))),
-      submitBtn('제출하기', () => draft, draft.length > 0),
-    ];
+  const FORMS = {
+    choice(sl) {
+      const c = sl.config;
+      if (!Array.isArray(draft)) draft = editing && Array.isArray(sl.mine) ? [...sl.mine] : [];
+      const btns = c.options.map((o, i) => el('button', { class: 'opt' + (c.multi ? ' multi' : '') + (draft.includes(i) ? ' on' : ''), 'aria-pressed': draft.includes(i) ? 'true' : 'false', onclick: () => {
+        if (c.multi) draft = draft.includes(i) ? draft.filter((x) => x !== i) : [...draft, i];
+        else draft = [i];
+        btns.forEach((b, k) => {
+          b.classList.toggle('on', draft.includes(k));
+          b.setAttribute('aria-pressed', draft.includes(k) ? 'true' : 'false');
+        });
+        refreshSubmit();
+      } }, el('span', { class: 'box' }, icon('check', 16)), el('span', { text: o })));
+      setSubmit({ valid: () => draft.length > 0, value: () => draft });
+      return [c.multi ? el('p', { class: 'pl-help', text: '여러 개를 고를 수 있어요.' }) : null, el('div', { class: 'opts' }, btns)];
+    },
+    quiz(sl) {
+      const c = sl.config;
+      if (c.mode === 'type') {
+        if (typeof draft !== 'string') draft = '';
+        const input = el('input', { type: 'text', class: 'word-in', maxlength: '40', placeholder: '답을 입력하세요', value: draft, enterkeyhint: 'send', autocomplete: 'off', oninput: (e) => {
+          draft = e.target.value;
+          refreshSubmit();
+        }, onkeydown: (e) => e.key === 'Enter' && draft.trim() && submit(draft) });
+        setSubmit({ valid: () => !!draft.trim(), value: () => draft, label: '답 보내기' });
+        setTimeout(() => input.focus(), 50);
+        return [el('p', { class: 'pl-help', text: '한 번만 보낼 수 있어요.' }), input];
+      }
+      setSubmit(null);
+      const btns = c.options.map((o, i) => el('button', { class: 'opt', disabled: busy, onclick: (e) => {
+        btns.forEach((b) => (b.disabled = true));
+        e.currentTarget.classList.add('picked');
+        submit(i);
+      } }, el('span', { class: 'num', text: String(i + 1) }), el('span', { text: o })));
+      return [el('p', { class: 'pl-help', text: '누르면 바로 제출돼요. 한 번만 고를 수 있어요.' }), el('div', { class: 'opts' }, btns)];
+    },
+    wordcloud(sl) {
+      const n = sl.config.maxWords;
+      if (!Array.isArray(draft)) draft = editing && Array.isArray(sl.mine) && !sl.config.multi ? [...sl.mine] : [];
+      const inputs = Array.from({ length: n }, (_, i) => el('input', { type: 'text', class: 'word-in', maxlength: '20', value: draft[i] || '', placeholder: n > 1 ? `단어 ${i + 1}` : '단어', enterkeyhint: i === n - 1 ? 'send' : 'next', autocomplete: 'off', oninput: (e) => {
+        draft[i] = e.target.value;
+        refreshSubmit();
+      } }));
+      const values = () => inputs.map((x) => x.value.trim()).filter(Boolean);
+      setSubmit({ valid: () => values().length > 0, value: values });
+      return [el('p', { class: 'pl-help', text: `짧은 단어로 ${n > 1 ? n + '개까지 ' : ''}적어 주세요.` }), el('div', { class: 'opts' }, inputs)];
+    },
+    open(sl) {
+      const max = sl.config.maxLen;
+      if (typeof draft !== 'string') draft = editing && !sl.config.multi && Array.isArray(sl.mine) ? sl.mine[sl.mine.length - 1] || '' : '';
+      const count = el('div', { class: 'counter', text: `${draft.length} / ${max}` });
+      const ta = el('textarea', { maxlength: String(max), placeholder: '자유롭게 적어 주세요', oninput: (e) => {
+        draft = e.target.value;
+        count.textContent = `${draft.length} / ${max}`;
+        refreshSubmit();
+      } });
+      ta.value = draft;
+      setSubmit({ valid: () => !!draft.trim(), value: () => draft });
+      return [ta, count];
+    },
+    scale(sl) {
+      const c = sl.config;
+      if (!Array.isArray(draft)) draft = editing && Array.isArray(sl.mine) ? [...sl.mine] : c.items.map(() => 0);
+      const ends = c.minLabel || c.maxLabel ? el('div', { class: 'rate-ends' }, el('span', { text: c.minLabel || '' }), el('span', { text: c.maxLabel || '' })) : null;
+      setSubmit({ valid: () => draft.every((v) => v > 0), value: () => draft });
+      return c.items.map((it, i) => {
+        const val = el('b', { text: draft[i] ? String(draft[i]) : '' });
+        let control;
+        if (c.max <= 7) {
+          const btns = Array.from({ length: c.max }, (_, k) => el('button', { class: draft[i] === k + 1 ? 'on' : '', text: String(k + 1), 'aria-label': `${it} ${k + 1}점`, onclick: () => {
+            draft[i] = k + 1;
+            btns.forEach((b, j) => b.classList.toggle('on', j === k));
+            val.textContent = String(k + 1);
+            refreshSubmit();
+          } }));
+          control = el('div', { class: 'rate-btns' }, btns);
+        } else {
+          control = range(1, c.max, 1, draft[i] || Math.ceil(c.max / 2), (v) => {
+            draft[i] = v;
+            val.textContent = String(v);
+            refreshSubmit();
+          });
+        }
+        return el('div', { class: 'rate' }, el('div', { class: 'rate-head' }, el('span', { text: it }), val), control, ends ? ends.cloneNode(true) : null);
+      });
+    },
+    ranking(sl) {
+      const c = sl.config;
+      if (!Array.isArray(draft)) draft = editing && Array.isArray(sl.mine) ? [...sl.mine] : [];
+      const help = el('p', { class: 'pl-help' });
+      const btns = c.options.map((o, i) => el('button', { class: 'rank-opt', onclick: () => {
+        const pos = draft.indexOf(i);
+        if (pos >= 0) draft.splice(pos, 1);
+        else draft.push(i);
+        paint();
+      } }, el('span', { class: 'n' }), el('span', { text: o })));
+      const paint = () => {
+        btns.forEach((b, i) => {
+          const pos = draft.indexOf(i);
+          b.classList.toggle('on', pos >= 0);
+          b.firstChild.textContent = pos >= 0 ? String(pos + 1) : '';
+        });
+        help.textContent = draft.length === c.options.length ? '순서를 바꾸려면 다시 눌러 빼세요.' : `${draft.length + 1}번째로 중요한 것을 눌러 주세요.`;
+        refreshSubmit();
+      };
+      setSubmit({ valid: () => draft.length === c.options.length, value: () => draft });
+      setTimeout(paint, 0);
+      return [help, el('div', { class: 'rank-list' }, btns)];
+    },
+    points(sl) {
+      const c = sl.config;
+      if (!Array.isArray(draft)) draft = editing && Array.isArray(sl.mine) ? [...sl.mine] : c.options.map(() => 0);
+      const left = el('b');
+      const budget = el('div', { class: 'budget' }, el('span', { text: '남은 점수' }), left);
+      const paintLeft = () => {
+        const rest = 100 - draft.reduce((a, b) => a + b, 0);
+        left.textContent = rest + '점';
+        budget.classList.toggle('zero', rest === 0);
+        refreshSubmit();
+      };
+      const cards = c.options.map((o, i) => {
+        const val = el('b', { text: draft[i] + '점' });
+        const r = range(0, 100, 5, draft[i], (v, node) => {
+          const others = draft.reduce((a, b, k) => a + (k === i ? 0 : b), 0);
+          const ok = Math.min(v, 100 - others); // 합계가 100을 넘지 않게
+          if (ok !== v) node.value = String(ok);
+          draft[i] = ok;
+          val.textContent = ok + '점';
+          paintLeft();
+        });
+        return el('div', { class: 'rate' }, el('div', { class: 'rate-head' }, el('span', { text: o }), val), r);
+      });
+      setSubmit({ valid: () => draft.reduce((a, b) => a + b, 0) > 0, value: () => draft });
+      setTimeout(paintLeft, 0);
+      return [el('p', { class: 'pl-help', text: '100점을 중요한 만큼 나눠 주세요.' }), budget, cards];
+    },
+    grid(sl) {
+      const c = sl.config;
+      if (!Array.isArray(draft)) draft = editing && Array.isArray(sl.mine) ? sl.mine.map((p) => [...p]) : c.items.map(() => [5, 5]);
+      setSubmit({ valid: () => true, value: () => draft });
+      const axis = (i, k, label, lo, hi) => {
+        const val = el('b', { text: String(draft[i][k]) });
+        return [el('div', { class: 'rate-head' }, el('span', { class: 'small muted', text: label }), val),
+          range(1, 10, 1, draft[i][k], (v) => {
+            draft[i][k] = v;
+            val.textContent = String(v);
+          }),
+          el('div', { class: 'rate-ends' }, el('span', { text: lo || '낮음' }), el('span', { text: hi || '높음' }))];
+      };
+      return c.items.map((it, i) => el('div', { class: 'rate' }, el('div', { class: 'rate-head' }, el('span', { text: it })),
+        axis(i, 0, c.xLabel || '가로축', c.xLow, c.xHigh), axis(i, 1, c.yLabel || '세로축', c.yLow, c.yHigh)));
+    },
+    pin(sl) {
+      if (!draft || typeof draft.x !== 'number') draft = editing && sl.mine ? { x: sl.mine.x, y: sl.mine.y } : null;
+      const pinEl = el('span', { class: 'pin-me hidden' });
+      pinEl.innerHTML = '<svg viewBox="0 0 24 24"><path d="M12 22s7-6 7-11.500a7 7 0 10-14 0C5 16 12 22 12 22z" fill="currentColor" stroke="#fff" stroke-width="1.500"/><circle cx="12" cy="10.500" r="2.600" fill="#fff"/></svg>';
+      const box = el('div', { class: 'pin-box' }, el('img', { src: '/img/' + sl.config.imageId, alt: '핀을 꽂을 이미지' }), pinEl);
+      const place = () => {
+        pinEl.classList.toggle('hidden', !draft);
+        if (draft) {
+          pinEl.style.left = draft.x * 100 + '%';
+          pinEl.style.top = draft.y * 100 + '%';
+        }
+      };
+      const setAt = (e) => {
+        const r = box.getBoundingClientRect();
+        draft = { x: Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), y: Math.min(1, Math.max(0, (e.clientY - r.top) / r.height)) };
+        place();
+        refreshSubmit();
+      };
+      box.addEventListener('pointerdown', (e) => {
+        box.setPointerCapture(e.pointerId);
+        setAt(e);
+      });
+      box.addEventListener('pointermove', (e) => e.buttons && setAt(e));
+      place();
+      setSubmit({ valid: () => !!draft, value: () => draft });
+      return [el('p', { class: 'pl-help', text: '이미지에서 원하는 곳을 눌러 핀을 꽂으세요.' }), box];
+    },
+    number(sl) {
+      const c = sl.config;
+      const fix = (v) => Math.round(v * 1e6) / 1e6;
+      if (typeof draft !== 'number') draft = editing && typeof sl.mine === 'number' ? sl.mine : fix(c.min + Math.round((c.max - c.min) / c.step / 2) * c.step);
+      const big = el('div', { class: 'bignum', text: LP.fmtNum(draft) + (c.unit || '') });
+      const set = (v) => {
+        draft = fix(Math.min(c.max, Math.max(c.min, v)));
+        big.textContent = LP.fmtNum(draft) + (c.unit || '');
+        r.value = String(draft);
+        r._paint();
+      };
+      const r = range(c.min, c.max, c.step, draft, (v) => set(v));
+      setSubmit({ valid: () => true, value: () => draft });
+      return [big, el('div', { class: 'stepper' }, el('button', { class: 'btn big', text: '−', 'aria-label': '줄이기', onclick: () => set(draft - c.step) }), el('div', { class: 'grow' }, r), el('button', { class: 'btn big', text: '+', 'aria-label': '늘리기', onclick: () => set(draft + c.step) })),
+        el('div', { class: 'rate-ends' }, el('span', { text: LP.fmtNum(c.min) + (c.unit || '') }), el('span', { text: LP.fmtNum(c.max) + (c.unit || '') }))];
+    },
+  };
+
+  function mineText(sl) {
+    const c = sl.config;
+    const v = sl.mine;
+    switch (sl.type) {
+      case 'choice': return v.map((i) => c.options[i]).join(', ');
+      case 'quiz': return c.mode === 'type' ? String(v) : c.options[v];
+      case 'wordcloud': return v.join(', ');
+      case 'open': return v.join('\n');
+      case 'scale': return c.items.map((it, i) => `${it}: ${v[i]}점`).join('\n');
+      case 'ranking': return v.map((i, pos) => `${pos + 1}. ${c.options[i]}`).join('\n');
+      case 'points': return c.options.map((o, i) => `${o}: ${v[i]}점`).filter((_, i) => v[i] > 0).join('\n');
+      case 'grid': return c.items.map((it, i) => `${it}: ${c.xLabel || '가로'} ${v[i][0]}, ${c.yLabel || '세로'} ${v[i][1]}`).join('\n');
+      case 'pin': return '핀을 꽂았어요';
+      case 'number': return LP.fmtNum(v) + (c.unit || '');
+      default: return '';
+    }
   }
-  function formQuiz(s) {
-    const c = s.slide.config;
-    const bar = el('i');
-    const tick = () => {
-      if (!bar.isConnected) return;
-      const left = Math.max(0, s.deadline - (Date.now() + skew));
-      bar.style.width = (left / (c.seconds * 1000)) * 100 + '%';
-      if (left > 0) requestAnimationFrame(tick);
-    };
-    requestAnimationFrame(tick);
-    return [
-      el('div', { class: 'time-bar' }, bar),
-      el('div', { class: 'quiz-grid' }, c.options.map((o, i) => el('button', {
-        class: 'quiz-btn', style: { background: QUIZ_COLORS[i % QUIZ_COLORS.length] }, text: o, disabled: busy, onclick: () => submit(i),
-      }))),
-    ];
-  }
-  function formWords(s) {
-    const n = s.slide.config.maxWords;
-    if (!Array.isArray(draft)) draft = Array.isArray(s.mine) ? [...s.mine] : [];
-    const inputs = Array.from({ length: n }, (_, i) => el('input', { type: 'text', maxlength: '20', value: draft[i] || '', placeholder: n > 1 ? `단어 ${i + 1}` : '단어', enterkeyhint: 'done', oninput: (e) => { draft[i] = e.target.value; btn.disabled = busy || !values().length; } }));
-    const values = () => inputs.map((x) => x.value.trim()).filter(Boolean);
-    const btn = submitBtn('제출하기', values, values().length > 0);
-    return [el('p', { class: 'muted small', text: `짧은 단어로 ${n}개까지 적어 주세요.` }), inputs, btn];
-  }
-  function formOpen(s) {
-    const max = s.slide.config.maxLen;
-    if (typeof draft !== 'string') draft = typeof s.mine === 'string' ? s.mine : '';
-    const count = el('span', { class: 'muted small', text: `${draft.length} / ${max}` });
-    const ta = el('textarea', { maxlength: String(max), placeholder: '자유롭게 적어 주세요', oninput: (e) => { draft = e.target.value; count.textContent = `${draft.length} / ${max}`; btn.disabled = busy || !draft.trim(); } });
-    ta.value = draft;
-    const btn = submitBtn('제출하기', () => ta.value, !!draft.trim());
-    return [ta, el('div', { class: 'row' }, el('div', { class: 'grow' }), count), btn];
-  }
-  function formScale(s) {
-    const c = s.slide.config;
-    if (!Array.isArray(draft)) draft = Array.isArray(s.mine) ? [...s.mine] : c.items.map(() => 0);
-    return [
-      c.minLabel || c.maxLabel ? el('p', { class: 'muted small', text: `1 = ${c.minLabel || '낮음'},  ${c.max} = ${c.maxLabel || '높음'}` }) : null,
-      c.items.map((it, i) => el('div', { class: 'stack', style: { gap: '6px' } }, el('b', { text: it }),
-        el('div', { class: 'scale-btns' }, Array.from({ length: c.max }, (_, k) => el('button', { class: draft[i] === k + 1 ? 'on' : '', text: String(k + 1), onclick: () => { draft[i] = k + 1; render(true); } }))))),
-      submitBtn('제출하기', () => draft, draft.every((v) => v > 0)),
-    ];
-  }
-  function formRanking(s) {
-    const c = s.slide.config;
-    if (!Array.isArray(draft)) draft = Array.isArray(s.mine) ? [...s.mine] : c.options.map((_, i) => i);
-    const move = (pos, d) => {
-      const to = pos + d;
-      if (to < 0 || to >= draft.length) return;
-      [draft[pos], draft[to]] = [draft[to], draft[pos]];
-      render(true);
-    };
-    return [
-      el('p', { class: 'muted small', text: '화살표로 순서를 바꿔 주세요. 위쪽이 높은 순위입니다.' }),
-      draft.map((opt, pos) => el('div', { class: 'rank-item' }, el('span', { class: 'n', text: String(pos + 1) }), el('span', { class: 'grow', text: c.options[opt] }),
-        el('button', { class: 'mv', text: '▲', 'aria-label': '위로', disabled: pos === 0, onclick: () => move(pos, -1) }),
-        el('button', { class: 'mv', text: '▼', 'aria-label': '아래로', disabled: pos === draft.length - 1, onclick: () => move(pos, 1) }))),
-      submitBtn('제출하기', () => draft, true),
-    ];
-  }
-  const FORMS = { choice: formChoice, quiz: formQuiz, wordcloud: formWords, open: formOpen, scale: formScale, ranking: formRanking };
 
   // ----- Q&A -----
-  let qnaList = null;
-  function viewQna(s) {
-    const open = s.phase === 'open';
-    const ta = el('textarea', { maxlength: '150', placeholder: '질문을 적어 주세요', style: { minHeight: '70px' } });
-    const btn = el('button', { class: 'btn primary block', text: '질문 올리기', onclick: () => {
-      const text = ta.value.trim();
-      if (!text) return;
-      send({ t: 'qna', action: 'ask', text });
-      ta.value = '';
-    } });
-    qnaList = el('div', { class: 'stack', style: { gap: '8px' } });
-    fillQna(s);
-    return [open ? [ta, btn] : el('p', { class: 'muted', text: '질문 받기가 끝났습니다.' }), qnaList];
-  }
-  function fillQna(s) {
-    if (!qnaList) return;
-    clear(qnaList);
-    const open = s.phase === 'open';
-    if (!s.qna.length) qnaList.append(el('p', { class: 'muted center', text: '아직 질문이 없습니다.' }));
-    for (const q of s.qna) {
+  let qnaListEl = null;
+  function fillQna() {
+    if (!qnaListEl || !state || !state.qna) return;
+    clear(qnaListEl);
+    const open = state.qnaOpen;
+    if (!state.qna.length) qnaListEl.append(el('p', { class: 'muted center small', text: '아직 질문이 없어요. 첫 질문을 남겨 보세요.' }));
+    for (const q of state.qna) {
       const waiting = q.status === 'pending' || q.status === 'hidden';
-      qnaList.append(el('div', { class: 'q-item' + (q.status === 'answered' ? ' answered' : '') },
-        el('button', { class: 'up' + (q.voted ? ' on' : ''), disabled: !open || waiting, 'aria-label': '공감', onclick: () => send({ t: 'qna', action: 'vote', id: q.id }) }, '▲', el('br'), String(q.votes)),
-        el('div', { class: 'txt' }, q.text, ' ',
+      qnaListEl.append(el('div', { class: 'q-item' + (q.status === 'answered' ? ' answered' : '') },
+        el('button', { class: 'upv' + (q.voted ? ' on' : ''), disabled: waiting, 'aria-label': `공감 ${q.votes}`, 'aria-pressed': q.voted ? 'true' : 'false', onclick: () => send({ t: 'qna', action: 'vote', id: q.id }) }, icon('up', 16), String(q.votes)),
+        el('div', { class: 'txt' }, q.text,
           q.mine ? el('span', { class: 'badge', text: '내 질문' }) : null,
           q.status === 'pending' ? el('span', { class: 'badge warn', text: '승인 대기' }) : null,
           q.status === 'hidden' ? el('span', { class: 'badge gray', text: '숨겨짐' }) : null,
           q.status === 'answered' ? el('span', { class: 'badge gray', text: '답변 완료' }) : null)));
     }
+    const formEl = qnaListEl.parentNode && qnaListEl.parentNode.querySelector('.q-form');
+    if (formEl) formEl.classList.toggle('hidden', !open);
+    const closedEl = qnaListEl.parentNode && qnaListEl.parentNode.querySelector('.q-closed');
+    if (closedEl) closedEl.classList.toggle('hidden', open);
+  }
+  function qnaBody() {
+    const ta = el('textarea', { maxlength: '150', placeholder: '궁금한 것을 적어 주세요', style: { minHeight: '84px' } });
+    const form = el('div', { class: 'q-form' }, ta, el('button', { class: 'btn primary block', onclick: () => {
+      const text = ta.value.trim();
+      if (!text) return ta.focus();
+      send({ t: 'qna', action: 'ask', text });
+      ta.value = '';
+    } }, icon('chat', 18), '질문 올리기'));
+    qnaListEl = el('div', { class: 'q-list' });
+    const wrap = el('div', { class: 'stack' }, form, el('p', { class: 'q-closed muted small center hidden', text: '지금은 새 질문을 받지 않아요.' }), qnaListEl);
+    setTimeout(fillQna, 0);
+    return wrap;
+  }
+  function openQna() {
+    if (qnaSheet) return;
+    const back = el('div', { class: 'sheet-back', onmousedown: (e) => e.target === back && close() }, el('div', { class: 'sheet' },
+      el('div', { class: 'sheet-head' }, el('h2', { text: '질문하기' }), el('button', { class: 'icon-btn', 'aria-label': '닫기', onclick: () => close() }, icon('x'))),
+      el('div', { class: 'sheet-body' }, qnaBody())));
+    const close = () => {
+      back.remove();
+      qnaSheet = null;
+      qnaListEl = null;
+    };
+    qnaSheet = { close };
+    document.body.appendChild(back);
   }
 
+  // ----- 하단 -----
+  function renderFoot(showSubmit) {
+    clear(foot);
+    submitBtn = null;
+    const s = state;
+    const live = s && s.status === 'live' && s.me;
+    if (!live) return foot.classList.add('hidden');
+    if (showSubmit && submitSpec) {
+      submitBtn = el('button', { class: 'btn primary big block', onclick: () => submitSpec && submitSpec.valid() && submit(submitSpec.value()) });
+      foot.append(submitBtn);
+      refreshSubmit();
+    }
+    if (s.started && s.deck) {
+      foot.append(el('div', { class: 'pace-nav' },
+        el('button', { class: 'btn', disabled: at <= 0, onclick: () => move(-1) }, icon('left', 18), '이전'),
+        at !== s.index ? el('button', { class: 'btn soft', onclick: () => { follow = true; at = s.index; draft = null; editing = false; render(true); } }, '발표 화면으로') : null,
+        el('button', { class: 'btn', disabled: at >= s.deck.length - 1, onclick: () => move(1) }, '다음', icon('right', 18))));
+    }
+    const rx = s.started && s.reactions && s.reactions.length ? el('div', { class: 'rx-bar' }, s.reactions.map((k) => el('button', { class: 'rx-btn', 'aria-label': REACTIONS[k].label, title: REACTIONS[k].label, onclick: (e) => {
+      send({ t: 'react', k });
+      const fly = e.currentTarget.appendChild(el('span', { class: 'rx-fly' }, reactionIcon(k, 28)));
+      fly.style.setProperty('--rot', (Math.random() * 40 - 20) + 'deg');
+      setTimeout(() => fly.remove(), 900);
+    } }, reactionIcon(k, 28)))) : null;
+    if (rx) foot.append(rx);
+    if (s.started && s.qna && cur().type !== 'qna') foot.append(el('button', { class: 'btn qna-fab', onclick: openQna }, icon('chat', 18), `질문하기${s.qna.length ? ' · ' + s.qna.length : ''}`));
+    foot.classList.toggle('hidden', !foot.children.length);
+  }
+  function move(d) {
+    follow = false;
+    at = Math.max(0, Math.min(state.deck.length - 1, at + d));
+    draft = null;
+    editing = false;
+    render(true);
+    window.scrollTo(0, 0);
+  }
+
+  // ----- 그리기 -----
   function render(force) {
     const s = state;
     if (!s) return;
     renderHead();
-    const key = [s.status, s.needName, s.slide.id, s.phase, JSON.stringify(s.mine), editing, s.quiz ? s.quiz.got : ''].join('|');
+    renderTimer();
+    const live = s.status === 'live';
+    const sl = live && s.started && s.me ? cur() : null;
+    progress.classList.toggle('hidden', !sl);
+    if (sl) progress.firstChild.style.width = (((s.deck ? at : s.index) + 1) / s.total) * 100 + '%';
+    const key = [s.status, s.started, s.me ? 1 : 0, sl ? sl.id : '', sl ? sl.phase : '', sl ? sl.open : '', sl ? JSON.stringify(sl.mine) : '', editing, s.quiz ? `${s.quiz.got}/${s.quiz.rank}/${s.quiz.final}` : '', at, s.rated || 0].join('|');
     if (!force && key === lastKey) {
-      if (s.slide.type === 'qna') fillQna(s);
+      // 같은 화면이면 바뀌는 부분만 고친다.
+      if (qnaListEl) fillQna();
+      const rc = main.querySelector('.result-card');
+      if (rc && sl && sl.tally) Viz.draw(rc, sl, sl.tally, { compact: true });
+      const lc = main.querySelector('.lobby-count');
+      if (lc) lc.textContent = s.joined > 1 ? `지금 ${s.joined}명이 함께하고 있어요` : '곧 다른 분들도 들어올 거예요';
+      const fab = foot.querySelector('.qna-fab');
+      if (fab && s.qna) fab.lastChild.textContent = `질문하기${s.qna.length ? ' · ' + s.qna.length : ''}`;
       return;
     }
     lastKey = key;
-    qnaList = null;
+    if (!qnaSheet) qnaListEl = null;
+    submitSpec = null;
     clear(main);
-    if (s.status === 'ended') {
-      put(main, notice('✓', '발표가 끝났습니다', '참여해 주셔서 감사합니다.'));
+    main.style.animation = 'none';
+    void main.offsetWidth;
+    main.style.animation = '';
+
+    if (!live) {
+      renderFoot(false);
+      const stars = el('div', { class: 'stars' }, [1, 2, 3, 4, 5].map((n) => el('button', { class: n <= (s.rated || 0) ? 'on' : '', 'aria-label': `별 ${n}개`, onclick: async () => {
+        try {
+          onMsg(await api('POST', `/api/play/${code}/rate`, { stars: n }, tokenHeader));
+        } catch (e) {
+          toast(e.message, true);
+        }
+      } }, icon('star', 38))));
+      put(main, el('div', { class: 'note' }, s.me ? Avatars.el(s.me.avatar, 'bob') : mark(), el('h2', { text: '발표가 끝났어요' }), el('p', { text: '함께해 주셔서 고마워요.' })),
+        s.me ? el('div', { class: 'note' }, el('h2', { text: s.rated ? '소중한 의견 고마워요!' : '오늘 발표는 어땠나요?', style: { fontSize: '1.1rem' } }), stars) : null);
       return;
     }
-    if (s.needName) {
-      const input = el('input', { type: 'text', maxlength: '12', placeholder: '이름 또는 별명', enterkeyhint: 'done' });
-      const go = () => input.value.trim() && send({ t: 'name', nickname: input.value });
-      input.addEventListener('keydown', (e) => e.key === 'Enter' && go());
-      put(main, el('div', { class: 'card stack' }, el('h2', { text: '이름을 알려 주세요' }),
-        el('p', { class: 'muted small', text: '이름은 화면의 순위표에 표시되고, 응답 결과와 함께 기록됩니다.' }), input,
-        el('button', { class: 'btn primary big block', text: '참가하기', onclick: go })));
+    if (!s.me) {
+      renderFoot(false);
+      put(main, el('div', { class: 'join' }, el('h1', { text: '어떤 모습으로 들어갈까요?' }), joinForm(false)));
       return;
     }
-    const slide = s.slide;
-    const q = el('div', { class: 'play-q', text: slide.question });
-    if (slide.type === 'content') {
-      put(main, q, slide.config.body ? el('div', { class: 'mine', style: { whiteSpace: 'pre-wrap' }, text: slide.config.body }) : null, notice('👀', '큰 화면을 봐 주세요', ''));
+    if (!s.started) {
+      renderFoot(false);
+      put(main, el('div', { class: 'join' }, el('div', { class: 'note', style: { width: '100%' } }, Avatars.el(s.me.avatar, 'bob'),
+        el('h2', { text: `${s.me.name} 님, 환영해요!` }), el('p', { text: '발표자가 곧 시작합니다. 큰 화면에서 내 캐릭터를 찾아보세요.' }),
+        el('p', { class: 'lobby-count small', text: s.joined > 1 ? `지금 ${s.joined}명이 함께하고 있어요` : '곧 다른 분들도 들어올 거예요' }),
+        el('button', { class: 'btn soft', onclick: openProfile }, icon('pencil', 16), '이름·캐릭터 바꾸기'))));
       return;
     }
-    if (slide.type === 'qna') {
-      put(main, q, viewQna(s));
-      return;
+    const info = TYPES[sl.type];
+    const kicker = el('div', { class: 'pl-kicker' }, typeTile(sl.type, 16), el('span', { text: `${(s.deck ? at : s.index) + 1} / ${s.total} · ${info.name}` }));
+    const q = sl.question ? el('div', { class: 'pl-q', text: sl.question }) : null;
+    const answered = sl.mine !== null && sl.mine !== undefined;
+    let showSubmit = false;
+
+    if (sl.type === 'content') {
+      const c = sl.config;
+      put(main, kicker, q, c.body && c.layout !== 'number' ? el('div', { class: 'mine', text: c.body }) : null,
+        el('div', { class: 'note' }, Avatars.el(s.me.avatar, 'bob'), el('h2', { text: '큰 화면을 봐 주세요' }), el('p', { text: '다음 질문이 나오면 여기에 바로 나타나요.' })));
+    } else if (sl.type === 'qna') {
+      put(main, kicker, q, qnaBody());
+    } else if (sl.type === 'quiz' && sl.phase === 'wait') {
+      put(main, kicker, q, note(Avatars.el(s.me.avatar, 'bob'), '곧 문제가 시작돼요', sl.config.scoring === 'flat' ? '맞히면 1000점이에요.' : '빨리 맞힐수록 점수가 높아요.'));
+    } else if (sl.type === 'quiz' && (sl.phase === 'result' || sl.phase === 'board') && s.quiz && sl === s.slide) {
+      const z = s.quiz;
+      const c = sl.config;
+      const correctText = c.mode === 'type' ? (c.answers || []).join(', ') : (c.correct || []).map((i) => c.options[i]).join(', ');
+      if (sl.phase === 'board') {
+        put(main, kicker, note(Avatars.el(s.me.avatar, 'bob'), z.rank ? `${z.final ? '최종' : '현재'} ${z.rank}위` : '순위표', `${z.total.toLocaleString()}점 · ${z.players}명 참가`));
+        if (z.final && z.rank && z.rank <= 3 && celebrated !== sl.id + 'f') {
+          celebrated = sl.id + 'f';
+          confetti();
+        }
+      } else {
+        put(main, kicker, q,
+          z.right ? note(mark(), `정답! +${z.got.toLocaleString()}점`, `정답: ${correctText}`) : note(mark(z.answered ? 'no' : 'wait', z.answered ? 'x' : 'timer'), z.answered ? '아쉬워요' : '시간이 지났어요', `정답: ${correctText}`),
+          answered && !z.right ? el('div', { class: 'mine' }, el('small', { text: '내가 고른 답' }), mineText(sl)) : null,
+          el('div', { class: 'mine center' }, `내 점수 ${z.total.toLocaleString()}점${z.rank ? ` · ${z.players}명 중 ${z.rank}위` : ''}`));
+        if (z.right && celebrated !== sl.id) {
+          celebrated = sl.id;
+          confetti();
+        }
+      }
+    } else if (sl.open && (!answered || editing)) {
+      put(main, kicker, q, FORMS[sl.type](sl));
+      showSubmit = true;
+    } else if (answered) {
+      const multi = sl.open && (sl.type === 'open' || sl.type === 'wordcloud') && sl.config.multi;
+      const canEdit = sl.open && sl.type !== 'quiz' && !multi;
+      put(main, kicker, q,
+        note(mark(), sl.open || sl.type === 'quiz' ? '제출했어요!' : '응답이 마감됐어요', sl.type === 'quiz' ? '결과를 기다려 주세요.' : sl.tally ? '지금까지의 결과예요.' : '큰 화면에서 결과를 확인하세요.'),
+        sl.tally ? el('div', { class: 'result-card' }) : null,
+        el('div', { class: 'mine' }, el('small', { text: '내 응답' }), mineText(sl)),
+        multi ? el('button', { class: 'btn block', onclick: () => { editing = true; draft = null; render(true); } }, icon('plus', 18), '하나 더 보내기') : null,
+        canEdit ? el('button', { class: 'btn block', onclick: () => { editing = true; draft = null; render(true); } }, icon('pencil', 16), '응답 고치기') : null);
+      const rc = main.querySelector('.result-card');
+      if (rc) Viz.draw(rc, sl, sl.tally, { compact: true });
+    } else {
+      put(main, kicker, q, note(mark('wait', 'lock'), sl.type === 'quiz' ? '응답 시간이 끝났어요' : '응답이 마감됐어요', s.deck ? '다른 질문에 응답해 보세요.' : '다음 질문을 기다려 주세요.'),
+        sl.tally ? el('div', { class: 'result-card' }) : null);
+      const rc = main.querySelector('.result-card');
+      if (rc) Viz.draw(rc, sl, sl.tally, { compact: true });
     }
-    const answered = s.mine !== null && s.mine !== undefined;
-    if (s.phase === 'wait') {
-      put(main, q, notice('…', PHASE_NAMES.wait, slide.type === 'quiz' ? '시작하면 보기가 나타납니다. 빨리 맞힐수록 점수가 높습니다.' : '발표자가 시작하면 응답할 수 있습니다.'));
-      return;
-    }
-    if (s.phase === 'open' && (!answered || (editing && slide.type !== 'quiz'))) {
-      put(main, q, FORMS[slide.type](s));
-      return;
-    }
-    // 제출 이후 또는 마감 이후
-    put(main, q);
-    if (slide.type === 'quiz' && s.quiz) {
-      const right = answered && s.mine === slide.config.correct;
-      put(main, notice(right ? '✓' : '✗', right ? `정답! +${s.quiz.got}점` : answered ? '아쉽네요' : '응답하지 못했습니다', `정답: ${slide.config.options[slide.config.correct]}`),
-        el('div', { class: 'mine center' }, `내 점수 ${s.quiz.total.toLocaleString()}점`, s.quiz.rank ? ` · ${s.quiz.players}명 중 ${s.quiz.rank}위` : ''));
-      main.querySelector('.notice .big').classList.add(right ? 'result-ok' : 'result-no');
-      return;
-    }
-    if (answered) {
-      put(main, notice('✓', s.phase === 'open' ? '제출했습니다' : '응답이 마감되었습니다', slide.type === 'quiz' ? '결과를 기다려 주세요.' : '큰 화면에서 결과를 확인하세요.'),
-        el('div', { class: 'mine', style: { whiteSpace: 'pre-line' }, text: mineText(slide, s.mine) }));
-      if (s.phase === 'open' && slide.type !== 'quiz') put(main, el('button', { class: 'btn block', text: '응답 고치기', onclick: () => { editing = true; draft = null; render(true); } }));
-    } else put(main, notice('–', '응답이 마감되었습니다', '다음 질문을 기다려 주세요.'));
+    renderFoot(showSubmit);
   }
 
   renderHead();
-  put(clear(main), notice('…', '연결하는 중입니다', ''));
+  put(clear(main), el('div', { class: 'join' }, el('div', { class: 'note', style: { width: '100%' } }, el('div', { class: 'mark wait' }, icon('timer', 30)), el('h2', { text: '연결하는 중이에요' }))));
   if (mode === 'ws' && 'WebSocket' in window) connectWs();
   else startPolling();
   document.addEventListener('visibilitychange', () => {

@@ -66,16 +66,16 @@ const HTML = `<!doctype html><html lang="ko"><head><meta charset="utf-8"><link r
         const box = el('div', { class: 'box' });
         const o = opt || {};
         g.append(el('div', { class: 'cell theme-' + theme }, el('div', { class: 'tag', text: label }), slide && slide.question ? el('h3', { text: slide.question }) : null, box));
-        if (o.board) Viz.board(box, ppl.slice(0, o.final ? 7 : 6).map((p, i) => ({ name: p[0], avatar: p[1], score: 2840 - i * 310, rank: i + 1, gain: i % 3 === 2 ? 0 : 900 - i * 90 })), 'b', { final: o.final });
-        else if (o.qna) Viz.qna(box, [{ id: 'a', text: '오늘 발표 자료는 나중에 공유되나요?', votes: 12, status: 'visible', at: 1 }, { id: 'b', text: '다음 워크숍은 언제 하나요?', votes: 7, status: 'visible', at: 2 }, { id: 'c', text: '재택 근무 정책이 바뀌나요?', votes: 3, status: 'answered', at: 3 }], 'q', { highlight: 'a' });
+        if (o.board) Viz.board(box, ppl.slice(0, o.final ? 7 : 6).map((p, i) => ({ name: p[0], avatar: p[1], score: 2840 - i * 310, rank: i + 1, gain: i % 3 === 2 ? 0 : 900 - i * 90 })), 'b', { fit: true, final: o.final });
+        else if (o.qna) Viz.qna(box, [{ id: 'a', text: '오늘 발표 자료는 나중에 공유되나요?', votes: 12, status: 'visible', at: 1 }, { id: 'b', text: '다음 워크숍은 언제 하나요?', votes: 7, status: 'visible', at: 2 }, { id: 'c', text: '재택 근무 정책이 바뀌나요?', votes: 3, status: 'answered', at: 3 }], 'q', { fit: true, highlight: 'a' });
         else if (o.crowd) Viz.crowd(box, ppl, 'c');
-        else if (o.options) Viz.options(box, slide);
+        else if (o.options) Viz.options(box, slide, { fit: true });
         else {
           let t = Viz.sample(slide, 5);
           if (o.reveal) t.correct = slide.config.correct;
           if (o.numReveal) { t.correct = 7; t.margin = 1; t.hit = 9; t.exact = true; t.bins = Array.from({ length: 21 }, (_, i) => ({ from: i, to: i, count: Math.max(0, Math.round(8 - Math.abs(i - 8) * 1.7)) })); t.mean = 7.6; t.median = 8; }
           if (slide.type === 'quiz') t = Object.assign(t, { correct: slide.config.correct });
-          Viz.draw(box, slide, slide.type === 'content' ? null : t, { reveal: !!o.reveal });
+          Viz.draw(box, slide, slide.type === 'content' ? null : t, { fit: true, reveal: !!o.reveal });
         }
       }
       await new Promise((r) => setTimeout(r, 1400));
