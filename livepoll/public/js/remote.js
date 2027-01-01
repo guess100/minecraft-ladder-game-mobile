@@ -67,7 +67,7 @@
       el('div', { class: 'row' }, typeTile(s.type, 16), el('span', { class: 'small muted grow', text: v.started ? `${v.index + 1} / ${v.total} · ${TYPES[s.type].name}` : '대기실' }), el('span', { class: 'small muted', text: `코드 ${fmtCode(v.code)}` })),
       el('h2', { text: v.started ? s.question || '(제목 없음)' : '참가자를 기다리는 중' }),
       el('div', { class: 'rm-chips' }, chip('gray', `접속 ${v.participants}명`), v.started && (isPoll || s.type === 'quiz') ? chip('gray', `응답 ${v.answered}명`) : null,
-        v.closed ? chip('warn', '응답 마감') : null, v.hidden ? chip('warn', '결과 숨김') : null, v.deadline ? chip('', '타이머 진행 중') : null, v.pending ? chip('warn', `승인 대기 ${v.pending}`) : null));
+        v.closed ? chip('warn', '응답 마감') : null, v.voting === 1 ? chip('', `공감 투표 중 · ${v.voters || 0}명`) : v.voting === 2 ? chip('warn', '투표 마감') : null, v.hidden ? chip('warn', '결과 숨김') : null, v.deadline ? chip('', '타이머 진행 중') : null, v.pending ? chip('warn', `승인 대기 ${v.pending}`) : null));
     const label = !v.started ? '시작하기' : s.type === 'quiz' && v.phase === 'wait' ? '카운트다운 시작' : s.type === 'quiz' && v.phase === 'open' ? '정답 공개' : v.boardNext ? '순위 보기' : v.atEnd ? '마지막 슬라이드' : '다음';
     put(clear(btnNext), label, icon('arrowRight', 24));
     btnNext.disabled = v.atEnd;
@@ -75,7 +75,8 @@
     put(clear(actions),
       tool(v.hidden ? 'eye' : 'eyeOff', v.hidden ? '결과 보이기' : '결과 숨김', () => command('hide'), v.hidden, !v.started || !isPoll),
       tool(v.closed ? 'unlock' : 'lock', v.closed ? '응답 열기' : '응답 닫기', () => command('close'), v.closed, !v.started || !(isPoll || s.type === 'qna')),
-      tool('check', v.shown ? '정답 숨김' : '정답 공개', () => command('reveal'), v.shown, !v.started || !s.config.hasCorrect || s.type === 'quiz'),
+      v.votable ? tool('heart', v.voting === 1 ? '투표 마감' : v.voting === 2 ? '투표 다시' : '공감 투표', () => command('reveal'), v.voting === 1, !v.started)
+        : tool('check', v.shown ? '정답 숨김' : '정답 공개', () => command('reveal'), v.shown, !v.started || !s.config.hasCorrect || s.type === 'quiz'),
       tool('tContent', '슬라이드', (e) => menu(e.currentTarget, (v.slideTitles || []).map((t, i) => ({ label: `${i + 1}. ${t.question || TYPES[t.type].name}`, icon: TYPES[t.type].icon, on: i === v.index, onclick: () => command('goto', { index: i }) }))), false, !v.started),
       tool('timer', '타이머', (e) => menu(e.currentTarget, [[10, '10초'], [30, '30초'], [60, '1분'], [120, '2분'], [300, '5분']].map(([sec, l]) => ({ label: l + ' 더하기', icon: 'timer', onclick: () => command('timer', { seconds: sec }) })).concat([{ label: '타이머 취소', icon: 'x', onclick: () => command('timer', { seconds: 0 }) }])), !!v.deadline, !v.started || !isPoll));
 

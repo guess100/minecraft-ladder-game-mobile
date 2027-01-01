@@ -13,7 +13,7 @@ const SCALE = Number(process.env.SHOT_SCALE) || 1;
 const deck = (imageId) => [
   { type: 'choice', question: '오늘 워크숍에서 가장 기대하는 것은?', config: { options: ['새로운 아이디어', '팀과의 대화', '맛있는 점심', '일찍 끝나기'] } },
   { type: 'wordcloud', question: '우리 팀을 한 단어로 표현한다면?', config: { maxWords: 3, multi: true } },
-  { type: 'open', question: '내년에 꼭 바꾸고 싶은 한 가지는?', config: { layout: 'bubbles' } },
+  { type: 'open', question: '내년에 꼭 바꾸고 싶은 한 가지는?', config: { layout: 'bubbles', vote: true, votes: 2 } },
   { type: 'scale', question: '이번 분기를 돌아보면', config: { items: ['목표가 분명했다', '협업이 원활했다', '일정이 적절했다'], max: 5, minLabel: '전혀 아니다', maxLabel: '매우 그렇다' } },
   { type: 'ranking', question: '다음 분기 우선순위를 정해 주세요', config: { options: ['품질 개선', '신규 기능', '자동화', '문서 정리'] } },
   { type: 'points', question: '교육 예산 100점을 나눠 주세요', config: { options: ['외부 강의', '도서 구입', '컨퍼런스'] } },
@@ -317,6 +317,32 @@ const deck = (imageId) => [
     await waitHost(() => document.querySelectorAll('.vz-card').length === 3);
     assert.equal(await host.locator('.vz-card img').count(), 0, '응답은 글자로만 표시된다');
     await shot(host, '19-open', 700);
+    // 공감 투표: Enter로 시작 → 서로의 응답에 공감 → Enter로 마감
+    await a.waitForSelector('text=공감 투표가 시작돼요');
+    await key('Enter');
+    for (const p of players) await p.waitForSelector('.vote-item');
+    assert.equal(await a.locator('.vote-item').count(), 3);
+    await a.locator('.vote-item:has-text("재택 근무일")').click();
+    await a.waitForSelector('.vote-item.on');
+    await a.locator('.vote-item:has-text("문서화")').click();
+    await a.waitForFunction(() => document.querySelectorAll('.vote-item.on').length === 2);
+    assert.match(await a.textContent('.vote-left'), /모두 썼어요/);
+    assert.ok(await a.locator('.vote-item:not(.on)').first().isDisabled(), '공감을 다 쓰면 더 고를 수 없다');
+    await b.locator('.vote-item:has-text("재택 근무일")').click();
+    await c.locator('.vote-item:has-text("재택 근무일")').click(); // 폴링으로 참가한 기기
+    await c.waitForSelector('.vote-item.on');
+    await shot(a, '19b-player-voting');
+    await waitHost(() => {
+      const cards = [...document.querySelectorAll('.vz-card')].sort((x, y) => x.style.order - y.style.order);
+      return cards.length === 3 && /재택/.test(cards[0].textContent) && cards[0].querySelector('.vz-cvotes').lastChild.textContent === '3';
+    });
+    await host.waitForSelector('.chip:has-text("3명 투표")');
+    await shot(host, '19c-open-voting', 700);
+    await key('Enter'); // 투표 마감
+    await a.waitForSelector('text=투표가 끝났어요');
+    await a.waitForSelector('.vote-item.top');
+    assert.match(await a.textContent('.vote-item.top'), /재택 근무일/);
+    await shot(a, '19d-player-vote-result');
 
     // ================= 척도 =================
     step = '척도';

@@ -152,3 +152,20 @@ input[type=range]::-moz-range-thumb { width: 22px; height: 22px; border-radius: 
 .confetti { position: fixed; inset: 0; pointer-events: none; z-index: 70; overflow: hidden; }
 .confetti i { position: absolute; top: -12px; width: 9px; height: 14px; border-radius: 2px; animation: confetti 2.6s linear forwards; }
 @keyframes confetti { to { transform: translate(var(--dx, 0), 105vh) rotate(var(--r, 540deg)); } }
+
+/* ---------- 주관식 응답에 공감 투표 ---------- */
+.vote-left { display: inline-flex; align-items: center; gap: 7px; align-self: flex-start; background: var(--brand-soft); color: var(--brand-strong); font-weight: 800; font-size: .9rem; border-radius: 999px; padding: 6px 14px 6px 10px; }
+.vote-left .ic { color: #ef4f74; }
+.vote-left.done { background: var(--surface-2); color: var(--ink-3); }
+.vote-list { display: flex; flex-direction: column; gap: 10px; }
+.vote-item { display: flex; align-items: center; gap: 12px; width: 100%; text-align: left; padding: 14px 14px 14px 16px; min-height: 58px; border: 2px solid transparent; border-radius: 18px; background: var(--surface); box-shadow: var(--shadow-1); font-weight: 600; font-size: 1rem; line-height: 1.45; color: var(--ink); transition: border-color .15s, background .15s, transform .1s; }
+.vote-item:active:not(:disabled) { transform: scale(.985); }
+.vote-item .txt { flex: 1; min-width: 0; word-break: break-word; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.vote-item .heart { flex: none; display: inline-flex; align-items: center; gap: 5px; color: var(--line-2); font-weight: 800; }
+.vote-item .heart b { color: var(--ink-2); font-variant-numeric: tabular-nums; min-width: 1.2em; text-align: right; }
+.vote-item.on { border-color: #ef4f74; background: #fff4f6; }
+.vote-item.on .heart { color: #ef4f74; }
+.vote-item.on .heart svg { fill: currentColor; }
+.vote-item.top { border-color: var(--brand); background: var(--brand-softer); }
+.vote-item:disabled { opacity: 1; }
+.vote-item:disabled:not(.on):not(.top) { color: var(--ink-3); }

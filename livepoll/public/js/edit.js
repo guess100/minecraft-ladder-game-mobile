@@ -23,7 +23,7 @@
   const DEFAULTS = {
     choice: () => ({ options: ['', ''], multi: false, correct: [], layout: 'bars', percent: false }),
     wordcloud: () => ({ maxWords: 3, multi: false }),
-    open: () => ({ maxLen: 150, multi: false, layout: 'grid' }),
+    open: () => ({ maxLen: 150, multi: false, layout: 'grid', vote: false, votes: 3 }),
     scale: () => ({ items: ['', ''], max: 5, minLabel: '전혀 아니다', maxLabel: '매우 그렇다', layout: 'bars' }),
     ranking: () => ({ options: ['', '', ''] }),
     points: () => ({ options: ['', '', ''] }),
@@ -194,6 +194,11 @@
     if (s.type === 'qna') return Viz.qna(canvasV, [{ id: 'a', text: '청중이 올린 질문이 공감 순으로 나타납니다.', votes: 8, status: 'visible', at: 1 }, { id: 'b', text: '두 번째 질문 예시', votes: 3, status: 'visible', at: 2 }], 'preview-qna', { fit: true });
     if (s.type === 'content') return Viz.draw(canvasV, view, null, { fit: true, join: () => el('div', { class: 'center', style: { fontSize: '.9em' } }, el('div', { style: { width: '9em', height: '9em', margin: '0 auto .6em', background: '#fff', borderRadius: '.8em', padding: '.5em' } }, qrSvg(location.origin)), el('b', { text: '참가 코드와 QR이 크게 나옵니다', style: { fontSize: '1.1em' } })) });
     const t = Viz.sample(view, sel + 4);
+    if (s.type === 'open' && c.vote && t.items) {
+      // 공감 투표를 켠 슬라이드는 투표가 끝난 모습으로 보여 준다.
+      t.voted = true;
+      t.items.forEach((it, i) => { it.votes = Math.max(0, 7 - i * 2); });
+    }
     if (s.type === 'pin' && c.correct) {
       t.correct = c.correct;
       t.hit = 5;
@@ -330,7 +335,10 @@
         return [sec('옵션', num('한 번에 적을 수 있는 단어 수', c.maxWords, 1, 5, (n) => { c.maxWords = n || 3; }), sw('여러 번 제출 허용', '같은 사람이 단어를 계속 보탤 수 있습니다.', c.multi, (v) => { c.multi = v; }))];
       case 'open':
         return [sec('결과 모양', seg([['grid', '격자'], ['bubbles', '말풍선'], ['spotlight', '하나씩']], c.layout, (v) => { c.layout = v; })),
-          sec('옵션', num('최대 글자 수', c.maxLen, 20, 300, (n) => { c.maxLen = n || 150; }), sw('여러 번 제출 허용', '한 사람이 응답을 10개까지 보낼 수 있습니다.', c.multi, (v) => { c.multi = v; }))];
+          sec('옵션', num('최대 글자 수', c.maxLen, 20, 300, (n) => { c.maxLen = n || 150; }), sw('여러 번 제출 허용', '한 사람이 응답을 10개까지 보낼 수 있습니다.', c.multi, (v) => { c.multi = v; })),
+          sec('공감 투표', sw('응답에 공감 투표 받기', '응답을 모은 뒤 Enter를 누르면, 참가자들이 서로의 응답에 공감을 줍니다. 아이디어를 모아 고를 때 좋습니다.', !!c.vote, (v) => { c.vote = v; }),
+            c.vote ? num('한 사람이 줄 수 있는 공감 수', c.votes || 3, 1, 10, (n) => { c.votes = n || 3; }) : null,
+            c.vote && pres.settings.pace === 'audience' ? el('p', { class: 'hint', text: '지금은 진행 방식이 "청중 속도"라서 공감 투표를 쓸 수 없습니다. 설정에서 "발표자 속도"로 바꿔 주세요.' }) : null)];
       case 'scale':
         return [sec('평가 항목', listEditor(c.items, { noun: '항목', min: 1, max: 8 })),
           sec('점수', num('최고 점수', c.max, 3, 10, (n) => { c.max = n || 5; }), el('div', { class: 'pair' }, field('1점의 뜻', text(c.minLabel, { maxlength: '20' }, (v) => { c.minLabel = v; })), field(`${c.max}점의 뜻`, text(c.maxLabel, { maxlength: '20' }, (v) => { c.maxLabel = v; })))),

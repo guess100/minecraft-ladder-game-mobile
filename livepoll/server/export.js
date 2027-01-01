@@ -58,7 +58,7 @@ function rawCsv(s, protect) {
     for (const r of list) {
       const base = [i + 1, T.TYPE_NAMES[slide.type], slide.question, who(r.pid)];
       if (slide.type === 'open') {
-        for (const e of r.value) rows.push([...base, small ? '(인원이 적어 제외)' : e.t, '', '', e.h ? '숨김' : '', stamp(e.a || r.at)]);
+        for (const e of r.value) rows.push([...base, small ? '(인원이 적어 제외)' : e.t, '', slide.config.vote ? `공감 ${(e.v || []).length}` : '', e.h ? '숨김' : '', stamp(e.a || r.at)]);
         continue;
       }
       const free = slide.type === 'wordcloud' || (isQuiz && slide.config.mode === 'type');
@@ -142,7 +142,12 @@ function summaryCsv(s) {
         for (const b of t.bins) rows.push([t.exact ? b.from : `${b.from}~${b.to}`, b.count]);
         break;
       case 'open':
-        rows.push(['응답 수', t.total], ['응답 내용은 "응답 목록" 파일에 있습니다.']);
+        rows.push(['응답 수', t.total]);
+        if (slide.config.vote) {
+          rows.push(['공감을 많이 받은 응답', '공감']);
+          for (const it of t.items.filter((x) => x.votes > 0).slice(0, 10)) rows.push([it.text, it.votes]);
+        }
+        rows.push(['응답 내용은 "응답 목록" 파일에 있습니다.']);
         break;
     }
     rows.push([]);

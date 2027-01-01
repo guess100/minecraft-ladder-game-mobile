@@ -660,6 +660,77 @@ test('같은 자료로 진행 중인 발표가 있으면 이어서 할지 새로
   await cmd(fresh.json.id, { type: 'end' });
 });
 
+test('주관식 응답에 공감 투표: 모으기 → 투표 → 마감', async () => {
+  const s = await makeSession([
+    { type: 'open', question: '아이디어를 적어 주세요', config: { vote: true, votes: 2, multi: true } },
+    { type: 'open', question: '투표 없는 주관식', config: {} },
+  ]);
+  const a = await player(s.code, 831, '투표하나');
+  const b = await player(s.code, 832, '투표두리');
+  const c = await player(s.code, 833, '투표세찌');
+  assert.equal(a.state.slide.voting, 0);
+  await a.answer('회의 줄이기');
+  await a.answer('문서 정리');
+  await b.answer('자동화');
+  await c.answer('금칙어 없는 응답');
+  let v = (await view(s.id)).json;
+  assert.equal(v.votable, true);
+  assert.equal(v.voting, 0);
+  assert.equal(v.tally.items[0].votes, undefined, '투표 전에는 공감 수가 없다');
+  const ids = Object.fromEntries(v.tally.items.map((x) => [x.text, x.id]));
+  // 투표 전에는 공감을 줄 수 없다
+  a.send({ t: 'vote', slideId: a.state.slide.id, id: ids['자동화'] });
+  assert.match((await a.next((m) => m.type === 'error')).message, /공감 투표를 받지 않습니다/);
+  // 발표자가 Enter → 투표 시작. 새 응답은 받지 않는다.
+  v = (await cmd(s.id, { type: 'reveal' })).json;
+  assert.equal(v.voting, 1);
+  const st = await b.next((m) => m.type === 'state' && m.slide.voting === 1);
+  assert.equal(st.slide.open, false);
+  assert.equal(st.slide.votesLeft, 2);
+  assert.deepEqual(st.slide.entries.map((e) => [e.text, e.own, e.voted, e.votes]), [['회의 줄이기', false, false, undefined], ['문서 정리', false, false, undefined], ['자동화', true, false, undefined], ['금칙어 없는 응답', false, false, undefined]]);
+  assert.equal((await b.answer('늦은 응답')).type, 'error');
+  const vote = async (p, text) => { await sleep(40); p.msgs = []; p.send({ t: 'vote', slideId: p.state.slide.id, id: ids[text] }); return p.next((m) => m.type === 'state' || m.type === 'error'); }; // 쌓여 있던 예전 상태는 버리고 이번 응답만 본다
+  let r = await vote(b, '회의 줄이기');
+  assert.equal(r.slide.votesLeft, 1);
+  assert.equal(r.slide.entries.find((e) => e.text === '회의 줄이기').voted, true);
+  r = await vote(b, '문서 정리');
+  assert.equal(r.slide.votesLeft, 0);
+  r = await vote(b, '자동화');
+  assert.match(r.message, /2개까지/, '정해진 수를 넘으면 거절한다');
+  r = await vote(b, '문서 정리'); // 다시 누르면 거둔다
+  assert.equal(r.slide.votesLeft, 1);
+  await vote(c, '회의 줄이기');
+  // 폴링으로 참가한 기기도 투표할 수 있다
+  const h = { headers: { 'x-device-token': tok(831) }, cookie: false };
+  const pr = await api('POST', `/api/play/${s.code}/vote`, { slideId: a.state.slide.id, id: ids['자동화'] }, h);
+  assert.equal(pr.status, 200);
+  assert.equal(pr.json.slide.votesLeft, 1);
+  v = (await view(s.id)).json;
+  assert.equal(v.voters, 3);
+  assert.deepEqual(v.tally.items.map((x) => [x.text, x.votes]), [['회의 줄이기', 2], ['자동화', 1], ['문서 정리', 0], ['금칙어 없는 응답', 0]], '공감이 많은 순, 같으면 먼저 온 순');
+  // 발표자가 C → 투표 마감. 참가자는 공감 수를 본다.
+  v = (await cmd(s.id, { type: 'close' })).json;
+  assert.equal(v.voting, 2);
+  assert.equal(v.closed, false);
+  const done = await c.next((m) => m.type === 'state' && m.slide.voting === 2);
+  assert.deepEqual(done.slide.entries.slice(0, 2).map((e) => [e.text, e.votes]), [['회의 줄이기', 2], ['자동화', 1]]);
+  assert.match((await vote(c, '자동화')).message, /공감 투표를 받지 않습니다/);
+  // 투표 설정이 없는 주관식은 Enter를 눌러도 달라지지 않는다
+  v = (await cmd(s.id, { type: 'next' })).json;
+  assert.equal(v.votable, undefined);
+  v = (await cmd(s.id, { type: 'reveal' })).json;
+  assert.equal(v.voting, undefined);
+  // 내보내기
+  await cmd(s.id, { type: 'end' });
+  const sum = await api('GET', `/api/sessions/${s.id}/export?kind=summary`);
+  assert.match(sum.text, /공감을 많이 받은 응답,공감\r?\n회의 줄이기,2\r?\n자동화,1/);
+  const raw = await api('GET', `/api/sessions/${s.id}/export?kind=raw&protect=0`);
+  assert.match(raw.text, /회의 줄이기,,공감 2,/);
+  const res = (await api('GET', `/api/sessions/${s.id}/results`)).json;
+  assert.equal(res.slides[0].tally.items[0].votes, 2);
+  closeAll(a, b, c);
+});
+
 test('다른 사람의 자료와 결과는 볼 수 없다', async () => {
   const s = await makeSession([{ type: 'choice', question: '하나', config: { options: ['a', 'b'] } }]);
   const inv = await api('POST', '/api/admin/invites', {});

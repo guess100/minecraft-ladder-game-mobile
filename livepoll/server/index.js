@@ -304,6 +304,11 @@ function createApp(opts = {}) {
     done.s.rate(done.pid, body.stars);
     return done.s.stateFor(done.pid);
   });
+  route('POST', '/api/play/:code/vote', {}, ({ req, params, body, ip }) => {
+    const { s, pid } = playJoin(req, params, ip);
+    s.vote(pid, String(body.slideId || ''), String(body.id || ''));
+    return s.stateFor(pid);
+  });
   route('POST', '/api/play/:code/qna', {}, ({ req, params, body, ip }) => {
     const { s, pid } = playJoin(req, params, ip);
     s.qnaAction(pid, body.action, body.action === 'ask' ? body.text : body.id);
@@ -504,6 +509,10 @@ function createApp(opts = {}) {
         if (m.t === 'react') return session.react(pid, String(m.k));
         if (m.t === 'qna') {
           session.qnaAction(pid, m.action, m.action === 'ask' ? m.text : m.id);
+          return send(session.stateFor(pid));
+        }
+        if (m.t === 'vote') {
+          session.vote(pid, String(m.slideId || ''), String(m.id || ''));
           return send(session.stateFor(pid));
         }
       } catch (e) {

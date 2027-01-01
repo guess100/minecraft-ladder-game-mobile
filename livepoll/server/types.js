@@ -59,7 +59,8 @@ function cleanSlide(raw) {
       s.config = { maxWords: int(c.maxWords, 1, 5, 3), multi: !!c.multi };
       break;
     case 'open':
-      s.config = { maxLen: int(c.maxLen, 20, 300, 150), multi: !!c.multi, layout: pick(c.layout, ['grid', 'bubbles', 'spotlight']) };
+      // vote: 응답을 모은 뒤 참가자들이 서로의 응답에 공감 투표를 한다. votes: 한 사람이 줄 수 있는 공감 수
+      s.config = { maxLen: int(c.maxLen, 20, 300, 150), multi: !!c.multi, layout: pick(c.layout, ['grid', 'bubbles', 'spotlight']), vote: !!c.vote, votes: int(c.votes, 1, 10, 3) };
       break;
     case 'scale':
       s.config = { items: optionList(c.items, MAX_ITEMS, 80), max: int(c.max, 3, 10, 5), minLabel: cleanText(c.minLabel, 20), maxLabel: cleanText(c.maxLabel, 20), layout: pick(c.layout, ['bars', 'spider']) };
@@ -366,9 +367,10 @@ function tally(slide, list, opts = {}) {
     }
     case 'open': {
       const items = [];
-      for (const r of list) for (const e of r.value) if (opts.includeHidden || !e.h) items.push({ id: e.i, text: e.t, at: e.a || r.at, hidden: e.h ? true : undefined });
-      items.sort((a, b) => b.at - a.at);
-      return { n, total: items.length, items: items.slice(0, opts.maxItems || 150) };
+      const voted = !!opts.voted; // 공감 투표를 시작했으면 공감이 많은 순으로 보여 준다
+      for (const r of list) for (const e of r.value) if (opts.includeHidden || !e.h) items.push({ id: e.i, text: e.t, at: e.a || r.at, hidden: e.h ? true : undefined, votes: voted ? (e.v || []).length : undefined });
+      items.sort(voted ? (a, b) => b.votes - a.votes || a.at - b.at : (a, b) => b.at - a.at);
+      return { n, total: items.length, items: items.slice(0, opts.maxItems || 150), voted: voted || undefined };
     }
     case 'scale': {
       const items = c.items.map((_, i) => {

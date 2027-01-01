@@ -353,18 +353,31 @@
     if (layout === 'spotlight' && !o.compact) return spotlight(root, items, key + ':spot', o);
     const v = ensure(root, key + ':' + layout, () => ({ grid: root.appendChild(el('div', { class: 'vz-open ' + (layout === 'bubbles' ? 'bubbles' : 'grid') })), map: new Map() }));
     const seen = new Set();
+    const voted = !!(t && t.voted);
+    const topVotes = voted ? Math.max(0, ...items.map((x) => x.votes || 0)) : 0;
+    v.grid.classList.toggle('voted', voted);
     // 응답이 적을 때는 크게, 많아지면 촘촘하게
     v.grid.classList.toggle('few', !o.compact && items.length <= 4);
     items.forEach((it, i) => {
       seen.add(it.id);
       let card = v.map.get(it.id);
       if (!card) {
-        card = el('div', { class: 'vz-card' }, el('span'));
+        card = el('div', { class: 'vz-card' }, el('span'), el('b', { class: 'vz-cvotes hidden' }));
         v.map.set(it.id, card);
         v.grid.insertBefore(card, v.grid.children[i] || null);
       }
       if (card.firstChild.textContent !== it.text) card.firstChild.textContent = it.text;
       card.classList.toggle('is-hidden', !!it.hidden);
+      // 공감 투표를 시작했으면 공감 수를 붙이고, 많이 받은 순서로 놓는다.
+      card.style.order = i;
+      const badge = card.lastChild;
+      badge.classList.toggle('hidden', !voted);
+      if (voted) {
+        if (!badge.firstChild) badge.append(icon('heart', 15), el('span'));
+        const n = String(it.votes || 0);
+        if (badge.lastChild.textContent !== n) badge.lastChild.textContent = n;
+      }
+      card.classList.toggle('is-top', voted && topVotes > 0 && it.votes === topVotes);
       if (o.onItem) o.onItem(card, it);
     });
     for (const [id, card] of v.map) {
@@ -406,7 +419,7 @@
       const it = v.items[v.at];
       v.text.textContent = it ? it.text : '응답이 들어오면 여기에 나타납니다.';
       v.text.classList.toggle('vz-empty-text', !it);
-      v.count.textContent = it ? `${v.items.length - v.at} / ${v.items.length}` : '';
+      v.count.textContent = it ? `${v.items.length - v.at} / ${v.items.length}${it.votes !== undefined ? ` · 공감 ${it.votes}` : ''}` : '';
       v.prev.disabled = v.at >= v.items.length - 1;
       v.next.disabled = v.at <= 0;
       if (it && o.onItem) o.onItem(v.text, it);

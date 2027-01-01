@@ -118,6 +118,12 @@
 .vz-open.bubbles .vz-card { border-radius: 1.3em 1.3em 1.3em .35em; max-width: min(24em, 100%); padding: .7em 1.1em; }
 .vz-open.bubbles .vz-card:nth-child(3n+2) { border-radius: 1.3em 1.3em .35em 1.3em; }
 .vz-card.is-hidden { opacity: .45; }
+.vz-open.voted .vz-card { display: flex; align-items: flex-start; gap: .6em; transition: box-shadow .3s; }
+.vz-open.voted .vz-card > span { flex: 1; min-width: 0; }
+.vz-cvotes { flex: none; display: inline-flex; align-items: center; gap: .3em; background: var(--stage-bg); border-radius: 999px; padding: .18em .6em .18em .45em; font-size: .9em; font-weight: 800; font-variant-numeric: tabular-nums; box-shadow: inset 0 0 0 1px var(--stage-line); }
+.vz-cvotes .ic { color: #ef4f74; display: inline-flex; }
+.vz-cvotes .ic svg { width: 1em; height: 1em; fill: currentColor; }
+.vz-card.is-top { box-shadow: inset 0 0 0 2px var(--series); }
 .vz-card.is-hidden > span { text-decoration: line-through; }
 @keyframes vz-rise { from { transform: translateY(.5em) scale(.96); opacity: 0; } }
 .vz-spot { display: flex; align-items: center; gap: 1em; height: 100%; min-height: 10em; }

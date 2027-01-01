@@ -122,7 +122,8 @@
       tool('tContent', '슬라이드', slideList, { disabled: !live, title: '슬라이드 목록에서 골라 이동' }),
       el('span', { class: 'sep' }),
       tool(v.hidden ? 'eye' : 'eyeOff', v.hidden ? '결과 보이기' : '결과 숨김', () => command('hide'), { disabled: !live || !isPoll, on: v.hidden, title: 'H' }),
-      tool(v.closed ? 'unlock' : 'lock', v.closed ? '응답 열기' : '응답 닫기', () => command('close'), { disabled: !live || !(isPoll || v.slide.type === 'qna'), on: v.closed, title: 'C' }),
+      tool(v.closed ? 'unlock' : 'lock', v.closed ? '응답 열기' : '응답 닫기', () => command('close'), { disabled: !live || !(isPoll || v.slide.type === 'qna') || !!v.voting, on: v.closed, title: 'C' }),
+      v.votable ? tool('heart', v.voting === 1 ? '투표 마감' : v.voting === 2 ? '투표 다시 열기' : '공감 투표', () => command('reveal'), { disabled: !live, on: v.voting === 1, title: 'Enter' }) : null,
       v.slide.config.hasCorrect && v.slide.type !== 'quiz' ? tool('check', v.shown ? '정답 숨김' : '정답 공개', () => command('reveal'), { disabled: !live, on: v.shown, title: 'Enter' }) : null,
       tool('timer', '타이머', (e) => menu(e.currentTarget, [
         ...[[10, '10초'], [30, '30초'], [60, '1분'], [120, '2분'], [180, '3분'], [300, '5분']].map(([sec, label]) => ({ label: `${label} 더하기`, icon: 'timer', onclick: () => command('timer', { seconds: sec }) })),
@@ -253,7 +254,10 @@
       else meta.append(chip('', 'trophy', v.final ? '모든 문제가 끝났어요' : `${v.index + 1}번 문제까지의 점수`), chip('', 'users', `${v.joined}명 참가`));
       return;
     }
-    meta.append(v.closed ? chip('', 'lock', '응답 마감') : chip('live', null, '응답을 받고 있어요'), chip('', 'users', `${testMode ? '–' : v.answered}명 응답`));
+    if (v.voting === 1) meta.append(chip('live', null, '공감 투표 중'), chip('', 'heart', `${v.voters || 0}명 투표`), put(el('span', { class: 'st-hint' }), kbd('Enter'), ' 투표 마감'));
+    else if (v.voting === 2) meta.append(chip('', 'lock', '투표 마감'), chip('', 'heart', `${v.voters || 0}명 투표`), chip('', 'users', `${v.answered}명 응답`));
+    else meta.append(v.closed ? chip('', 'lock', '응답 마감') : chip('live', null, '응답을 받고 있어요'), chip('', 'users', `${testMode ? '–' : v.answered}명 응답`));
+    if (v.votable && !v.voting) meta.append(put(el('span', { class: 'st-hint' }), kbd('Enter'), ' 공감 투표 시작'));
     if (v.hidden) meta.append(chip('warn', 'eyeOff', '결과 숨김'));
     if (v.slide.config.hasCorrect && !v.shown) meta.append(put(el('span', { class: 'st-hint' }), kbd('Enter'), ' 정답 공개'));
   }
@@ -403,7 +407,7 @@
 
   // ----- 단축키·빈 화면·시험 응답 -----
   let keysEl = null;
-  const KEYS = [['Space · → · PageDown', '다음'], ['← · PageUp', '이전 슬라이드'], ['Enter', '퀴즈 시작 · 정답 공개'], ['H', '결과 숨기기/보이기'], ['C', '응답 닫기/열기'], ['I', '참가 안내와 QR'], ['Q', '청중 질문 목록'],
+  const KEYS = [['Space · → · PageDown', '다음'], ['← · PageUp', '이전 슬라이드'], ['Enter', '퀴즈 시작 · 정답 공개 · 공감 투표'], ['H', '결과 숨기기/보이기'], ['C', '응답 닫기/열기'], ['I', '참가 안내와 QR'], ['Q', '청중 질문 목록'],
     ['1 ~ 5', '카운트다운 1~5분'], ['8 · 9', '카운트다운 30초 · 10초'], ['0', '카운트다운 취소'], ['T', '시험 응답 보기'], ['B', '빈 화면'], ['F', '전체 화면'], ['↑ · ↓', '주관식 응답 넘겨 보기'], ['K', '이 목록'], ['Esc', '창 닫기']];
   function toggleKeys(on) {
     keysOpen = on === undefined ? !keysOpen : on;

@@ -129,6 +129,7 @@
         onMsg({ type: 'ack', slideId: msg.slideId, mine: r.mine });
       } else if (msg.t === 'profile') onMsg(await api('POST', `/api/play/${code}/profile`, { nickname: msg.nickname, avatar: msg.avatar }, tokenHeader));
       else if (msg.t === 'qna') onMsg(await api('POST', `/api/play/${code}/qna`, { action: msg.action, text: msg.text, id: msg.id }, tokenHeader));
+      else if (msg.t === 'vote') onMsg(await api('POST', `/api/play/${code}/vote`, { slideId: msg.slideId, id: msg.id }, tokenHeader));
       else if (msg.t === 'react') await api('POST', `/api/play/${code}/react`, { k: msg.k }, tokenHeader);
     } catch (e) {
       if (msg.t === 'react') return;
@@ -546,6 +547,31 @@
     }
   }
 
+  // ----- 주관식 응답에 공감 투표 -----
+  let voteListEl = null;
+  function fillVotes() {
+    const sl = state && state.started && state.status === 'live' ? cur() : null;
+    if (!voteListEl || !sl || !sl.entries) return;
+    const voting = sl.voting === 1;
+    const left = sl.votesLeft || 0;
+    const head = voteListEl.previousElementSibling;
+    if (head && head.classList.contains('vote-left')) {
+      head.classList.toggle('hidden', !voting);
+      head.lastChild.textContent = left > 0 ? `남은 공감 ${left}개` : '공감을 모두 썼어요';
+      head.classList.toggle('done', left === 0);
+    }
+    clear(voteListEl);
+    if (!sl.entries.length) voteListEl.append(el('p', { class: 'muted center small', text: '아직 응답이 없어요.' }));
+    const top = voting ? 0 : Math.max(0, ...sl.entries.map((e) => e.votes || 0));
+    sl.entries.forEach((e) => {
+      const canPick = voting && (e.voted || left > 0);
+      voteListEl.append(el('button', { class: 'vote-item' + (e.voted ? ' on' : '') + (!voting && top > 0 && e.votes === top ? ' top' : ''), disabled: !canPick, 'aria-pressed': e.voted ? 'true' : 'false',
+        onclick: () => send({ t: 'vote', slideId: sl.id, id: e.id }) },
+        el('span', { class: 'txt' }, e.text, e.own ? el('span', { class: 'badge', text: '내 응답' }) : null),
+        el('span', { class: 'heart' }, icon('heart', 20), voting ? null : el('b', { text: String(e.votes || 0) }))));
+    });
+  }
+
   // ----- Q&A -----
   let qnaListEl = null;
   function fillQna() {
@@ -640,10 +666,11 @@
     const sl = live && s.started && s.me ? cur() : null;
     progress.classList.toggle('hidden', !sl);
     if (sl) progress.firstChild.style.width = (((s.deck ? at : s.index) + 1) / s.total) * 100 + '%';
-    const key = [s.status, s.started, s.me ? 1 : 0, sl ? sl.id : '', sl ? sl.phase : '', sl ? sl.open : '', sl ? JSON.stringify(sl.mine) : '', sl && sl.tally ? 1 : 0, editing, s.quiz ? `${s.quiz.got}/${s.quiz.rank}/${s.quiz.final}` : '', at, s.rated || 0].join('|');
+    const key = [s.status, s.started, s.me ? 1 : 0, sl ? sl.id : '', sl ? sl.phase : '', sl ? sl.open : '', sl ? JSON.stringify(sl.mine) : '', sl && sl.tally ? 1 : 0, sl ? sl.voting || 0 : 0, editing, s.quiz ? `${s.quiz.got}/${s.quiz.rank}/${s.quiz.final}` : '', at, s.rated || 0].join('|');
     if (!force && key === lastKey) {
       // 같은 화면이면 바뀌는 부분만 고친다.
       if (qnaListEl) fillQna();
+      if (voteListEl) fillVotes();
       const rc = main.querySelector('.result-card');
       if (rc && sl && sl.tally) Viz.draw(rc, sl, sl.tally, { compact: true });
       const lc = main.querySelector('.lobby-count');
@@ -654,6 +681,7 @@
     }
     lastKey = key;
     if (!qnaSheet) qnaListEl = null;
+    voteListEl = null;
     submitSpec = null;
     clear(main);
     main.style.animation = 'none';
@@ -724,6 +752,13 @@
           confetti();
         }
       }
+    } else if (sl.type === 'open' && sl.voting) {
+      // 공감 투표: 서로의 응답을 보고 마음에 드는 것에 공감을 준다.
+      voteListEl = el('div', { class: 'vote-list' });
+      put(main, kicker, q,
+        el('p', { class: 'pl-help', text: sl.voting === 1 ? '마음에 드는 응답을 눌러 공감을 주세요. 다시 누르면 취소돼요.' : '투표가 끝났어요. 공감을 많이 받은 순서예요.' }),
+        el('div', { class: 'vote-left' }, icon('heart', 18), el('span')), voteListEl);
+      fillVotes();
     } else if (sl.open && (!answered || editing)) {
       put(main, kicker, q, FORMS[sl.type](sl));
       showSubmit = true;
@@ -731,7 +766,7 @@
       const multi = sl.open && (sl.type === 'open' || sl.type === 'wordcloud') && sl.config.multi;
       const canEdit = sl.open && sl.type !== 'quiz' && !multi;
       put(main, kicker, q,
-        note(mark(), sl.open || sl.type === 'quiz' ? '제출했어요!' : '응답이 마감됐어요', sl.type === 'quiz' ? '결과를 기다려 주세요.' : sl.tally ? '지금까지의 결과예요.' : s.deck ? '응답이 저장됐어요.' : '큰 화면에서 결과를 확인하세요.'),
+        note(mark(), sl.open || sl.type === 'quiz' ? '제출했어요!' : '응답이 마감됐어요', sl.type === 'quiz' ? '결과를 기다려 주세요.' : sl.config.vote && sl.voting === 0 ? '응답이 다 모이면 공감 투표가 시작돼요.' : sl.tally ? '지금까지의 결과예요.' : s.deck ? '응답이 저장됐어요.' : '큰 화면에서 결과를 확인하세요.'),
         s.deck ? paceNext() : null,
         sl.tally ? el('div', { class: 'result-card' }) : null,
         el('div', { class: 'mine' }, el('small', { text: '내 응답' }), mineText(sl)),

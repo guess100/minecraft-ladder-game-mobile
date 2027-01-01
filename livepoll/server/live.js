@@ -39,7 +39,7 @@ function cleanAvatar(v) {
   if (!m || Number(m[1]) >= AVATAR.kinds || Number(m[2]) >= AVATAR.bgs || Number(m[3]) >= AVATAR.moods) throw bad('캐릭터를 다시 골라 주세요.');
   return `${Number(m[1])}-${m[2]}-${m[3]}`;
 }
-const newState = () => ({ started: false, index: 0, phase: 'open', closed: {}, hidden: {}, shown: {}, seen: {}, revealed: [], hiddenWords: {}, deadline: 0, openedAt: 0, timerMs: 0, highlight: null, qnaClosed: false });
+const newState = () => ({ started: false, index: 0, phase: 'open', closed: {}, hidden: {}, shown: {}, seen: {}, voting: {}, revealed: [], hiddenWords: {}, deadline: 0, openedAt: 0, timerMs: 0, highlight: null, qnaClosed: false });
 
 class LiveSession {
   constructor(mgr, row) {
@@ -121,7 +121,15 @@ class LiveSession {
     if (this.status !== 'live' || !st.started) return false;
     if (slide.type === 'quiz') return slide === this.slide && st.phase === 'open';
     if (!this.isPoll(slide) || st.closed[slide.id]) return false;
+    if (this.votingOf(slide)) return false; // 공감 투표를 시작한 뒤에는 새 응답을 받지 않는다
     return this.audience || slide === this.slide;
+  }
+  // 주관식 응답의 공감 투표: 0 = 응답 받는 중, 1 = 투표 중, 2 = 투표 끝
+  votable(slide) {
+    return slide.type === 'open' && !!slide.config.vote && !this.audience;
+  }
+  votingOf(slide) {
+    return this.votable(slide) ? (this.state.voting || {})[slide.id] || 0 : 0;
   }
   isRevealed(slide) {
     return slide.type === 'quiz' ? this.state.revealed.includes(slide.id) : !!this.state.shown[slide.id];
@@ -179,7 +187,8 @@ class LiveSession {
     st.deadline = 0;
     if (slide.type === 'quiz') {
       if (st.phase === 'open') this.revealQuiz();
-    } else st.closed[slide.id] = true; // 카운트다운이 끝나면 응답을 닫는다
+    } else if (this.votingOf(slide) === 1) st.voting[slide.id] = 2; // 투표 중이었다면 투표를 마감한다
+    else st.closed[slide.id] = true; // 카운트다운이 끝나면 응답을 닫는다
     this.save();
     this.bump(true);
   }
@@ -261,11 +270,23 @@ class LiveSession {
         else if (slide.type === 'quiz') {
           if (st.phase === 'wait') this.startQuiz();
           else if (st.phase === 'open') this.revealQuiz();
+        } else if (this.votable(slide)) {
+          // 주관식: Enter로 공감 투표를 시작하고, 다시 누르면 마감한다.
+          st.voting = st.voting || {};
+          st.voting[slide.id] = st.voting[slide.id] === 1 ? 2 : 1;
+          st.deadline = 0;
+          st.timerMs = 0;
+          this.armTimer();
         } else if (T.hasCorrect(slide)) toggle(st.shown, cmd.on);
         break;
       case 'close': // 응답 닫기/다시 열기
         if (!st.started) break;
-        if (this.isPoll(slide) || slide.type === 'qna') {
+        if (this.votingOf(slide) === 1) {
+          st.voting[slide.id] = 2; // 투표 중에 닫으면 투표가 마감된다
+          st.deadline = 0;
+          st.timerMs = 0;
+          this.armTimer();
+        } else if (this.isPoll(slide) || slide.type === 'qna') {
           if (toggle(st.closed, cmd.on)) {
             st.deadline = 0;
             st.timerMs = 0;
@@ -299,6 +320,7 @@ class LiveSession {
         delete st.hiddenWords[slide.id];
         delete st.closed[slide.id];
         delete st.shown[slide.id];
+        if (st.voting) delete st.voting[slide.id];
         if (slide.config.hideStart) st.hidden[slide.id] = true;
         st.deadline = 0;
         st.timerMs = 0;
@@ -545,6 +567,37 @@ class LiveSession {
     this.pushSoon();
   }
 
+  // 주관식 응답에 공감을 주거나 거둔다. 한 사람이 줄 수 있는 수는 슬라이드 설정(votes)까지다.
+  vote(pid, slideId, entryId) {
+    if (this.status !== 'live') throw new HttpError(409, '진행이 종료되었습니다.');
+    const p = this.participants.get(pid);
+    if (!p || !p.nickname) throw bad('먼저 이름을 정하고 입장해 주세요.');
+    const slide = this.slide;
+    if (!slide || slide.id !== slideId) throw new HttpError(409, '다른 질문으로 넘어갔습니다.');
+    if (this.votingOf(slide) !== 1) throw new HttpError(409, '지금은 공감 투표를 받지 않습니다.');
+    let target = null;
+    let owner = null;
+    let used = 0;
+    for (const r of this.bucket(slide.id).values()) {
+      for (const e of r.value) {
+        if ((e.v || []).includes(pid)) used++;
+        if (e.i === entryId && !e.h) {
+          target = e;
+          owner = r;
+        }
+      }
+    }
+    if (!target) throw bad('응답을 찾을 수 없습니다.');
+    const list = target.v || [];
+    if (list.includes(pid)) target.v = list.filter((x) => x !== pid);
+    else {
+      if (used >= slide.config.votes) throw new HttpError(409, `공감은 ${slide.config.votes}개까지 줄 수 있습니다.`);
+      target.v = [...list, pid];
+    }
+    this.db.run('UPDATE responses SET value=? WHERE id=?', JSON.stringify(owner.value), owner.id);
+    this.v++; // 발표 화면은 다음 갱신 때 새 숫자를 받는다. 다른 참가자에게는 따로 알리지 않는다.
+  }
+
   rate(pid, stars) {
     const n = Math.round(Number(stars));
     if (!this.participants.has(pid) || !(n >= 1 && n <= 5)) throw bad('별점을 골라 주세요.');
@@ -603,6 +656,7 @@ class LiveSession {
     return T.tally(slide, [...this.bucket(slide.id).values()], {
       reveal: o.forExport || this.isRevealed(slide),
       hiddenWords: new Set(this.state.hiddenWords[slide.id] || []),
+      voted: o.forExport ? this.votable(slide) : this.votingOf(slide) > 0,
       isBanned: this.mgr.isBanned,
       forHost: !!o.forHost, includeHidden: !!o.includeHidden,
       maxItems: o.forExport ? 5000 : 150, maxWords: o.forExport ? 5000 : 70,
@@ -618,6 +672,26 @@ class LiveSession {
       mine: this.mineOf(slide, this.bucket(slide.id).get(pid)),
     };
     if (this.settings.deviceResults && this.isPoll(slide) && !st.hidden[slide.id] && (o.mine !== null || !o.open)) o.tally = this.tallyFor(slide);
+    if (this.votable(slide)) {
+      const phase = this.votingOf(slide);
+      o.voting = phase;
+      if (phase) {
+        // 투표 중에는 남의 공감 수를 보여 주지 않는다(쏠림 방지). 끝나면 공감 순으로 보여 준다.
+        const list = [];
+        let used = 0;
+        for (const r of this.bucket(slide.id).values()) {
+          for (const e of r.value) {
+            const mine = (e.v || []).includes(pid);
+            if (mine) used++;
+            if (e.h) continue;
+            list.push({ id: e.i, text: e.t, at: e.a, voted: mine, own: r.pid === pid, votes: phase === 2 ? (e.v || []).length : undefined });
+          }
+        }
+        list.sort(phase === 2 ? (a, b) => b.votes - a.votes || a.at - b.at : (a, b) => a.at - b.at);
+        o.entries = list.slice(0, 150).map(({ at, ...x }) => x);
+        o.votesLeft = Math.max(0, slide.config.votes - used);
+      }
+    }
     return o;
   }
   stateFor(pid) {
@@ -715,6 +789,15 @@ class LiveSession {
     out.pending = all.filter((q) => q.status === 'pending').length;
     out.qna = peek ? all : all.filter((q) => q.status === 'visible' || q.status === 'answered');
     out.highlight = st.highlight;
+    if (this.votable(slide)) {
+      out.votable = true;
+      out.voting = this.votingOf(slide);
+      if (out.voting) {
+        const voters = new Set();
+        for (const r of b.values()) for (const e of r.value) for (const x of e.v || []) voters.add(x);
+        out.voters = voters.size;
+      }
+    }
     out.qnaOpen = this.qnaAccepting();
     out.boardNext = isQuiz && st.phase === 'result' && this.boardAfter(slide);
     if (peek) {

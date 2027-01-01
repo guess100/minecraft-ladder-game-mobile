@@ -36,10 +36,10 @@
       ],
     },
     {
-      name: '아이디어 모으기', desc: '아이디어를 자유롭게 모은 뒤 점수를 나눠 투표하고 효과와 노력으로 평가합니다',
+      name: '아이디어 모으기', desc: '아이디어를 자유롭게 모아 공감 투표로 추린 뒤, 점수를 나눠 주고 효과와 노력으로 평가합니다',
       settings: { theme: 'cream' },
       slides: [
-        S('open', '우리 팀이 시도해 볼 만한 아이디어는?', { multi: true, layout: 'bubbles' }),
+        S('open', '우리 팀이 시도해 볼 만한 아이디어는?', { multi: true, layout: 'grid', vote: true, votes: 3 }, '응답이 모이면 Enter로 공감 투표를 시작하세요'),
         S('points', '어디에 힘을 실을까요? 100점을 나눠 주세요', { options: ['아이디어 A', '아이디어 B', '아이디어 C', '아이디어 D'] }),
         S('grid', '각 아이디어를 평가해 주세요', { items: ['아이디어 A', '아이디어 B', '아이디어 C', '아이디어 D'], xLabel: '노력', yLabel: '효과', xLow: '적음', xHigh: '많음', yLow: '작음', yHigh: '큼' }),
       ],
