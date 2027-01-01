@@ -8,7 +8,7 @@ const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
 const { createApp } = require('../server/index.js');
 
-const SHOTS = path.join(__dirname, 'shots');
+const SHOTS = process.env.SHOTS_DIR || path.join(__dirname, 'shots'); // SHOTS_DIR=다른 폴더 로 바꿔 저장할 수 있다
 const SCALE = Number(process.env.SHOT_SCALE) || 1;
 const deck = (imageId) => [
   { type: 'choice', question: '오늘 워크숍에서 가장 기대하는 것은?', config: { options: ['새로운 아이디어', '팀과의 대화', '맛있는 점심', '일찍 끝나기'] } },
@@ -329,12 +329,13 @@ const deck = (imageId) => [
     assert.match(await a.textContent('.vote-left'), /모두 썼어요/);
     assert.ok(await a.locator('.vote-item:not(.on)').first().isDisabled(), '공감을 다 쓰면 더 고를 수 없다');
     await b.locator('.vote-item:has-text("재택 근무일")').click();
-    await c.locator('.vote-item:has-text("재택 근무일")').click(); // 폴링으로 참가한 기기
+    assert.ok(await c.locator('.vote-item:has-text("재택 근무일")').isDisabled(), '내 응답에는 공감할 수 없다');
+    await c.locator('.vote-item:has-text("회의 시간")').click(); // 폴링으로 참가한 기기
     await c.waitForSelector('.vote-item.on');
     await shot(a, '19b-player-voting');
     await waitHost(() => {
       const cards = [...document.querySelectorAll('.vz-card')].sort((x, y) => x.style.order - y.style.order);
-      return cards.length === 3 && /재택/.test(cards[0].textContent) && cards[0].querySelector('.vz-cvotes').lastChild.textContent === '3';
+      return cards.length === 3 && /재택/.test(cards[0].textContent) && cards[0].querySelector('.vz-cvotes').lastChild.textContent === '2';
     });
     await host.waitForSelector('.chip:has-text("3명 투표")');
     await shot(host, '19c-open-voting', 700);
@@ -636,15 +637,33 @@ const deck = (imageId) => [
     assert.equal(await host.locator('.qpanel .vz-qrow').count(), 0, '승인 전 질문은 큰 화면에 나오지 않는다');
     assert.equal(await k1.evaluate(() => (document.querySelector('.qna-fab') || {}).textContent), '질문하기', '승인 전에는 다른 참가자에게 보이지 않는다');
     await shot(host, '56b-dark-qpanel-pending');
-    const rm2 = await hostCtx.newPage();
+    // 로그인하지 않은 휴대폰을 QR로 리모컨에 연결한다(연결 코드는 한 번만 쓸 수 있다)
+    await host.mouse.move(300, 780);
+    await host.click('.tool:has-text("더 보기")');
+    await host.click('.menu-item:has-text("휴대폰 리모컨 연결")');
+    await host.waitForSelector('.remote-qr');
+    const pairUrl = await host.getAttribute('.remote-qr', 'data-url');
+    const phoneCtx = await browser.newContext({ viewport: { width: 390, height: 800 }, deviceScaleFactor: SCALE });
+    const rm2 = await phoneCtx.newPage();
     watch(rm2, 'remote2');
-    await rm2.setViewportSize({ width: 390, height: 800 });
-    await rm2.goto(`${base}/remote?s=${sid2}`);
+    await rm2.goto(pairUrl);
+    await rm2.waitForSelector('text=리모컨 연결됨');
+    assert.doesNotMatch(rm2.url(), /k=/, '쓴 연결 코드는 주소에서 지운다');
+    await host.waitForSelector('.remote-note.ok');
+    await shot(host, '56d-remote-pair');
+    await host.click('.modal-foot .btn');
+    const thiefCtx = await browser.newContext({ viewport: { width: 390, height: 800 } });
+    const thief = await thiefCtx.newPage();
+    await thief.goto(pairUrl);
+    await thief.waitForSelector('text=리모컨을 연결하지 못했어요');
+    await thiefCtx.close();
     await rm2.click('.mod-row .btn.primary'); // 리모컨에서 승인
     await host.waitForSelector('.qpanel .vz-qrow');
     await k1.waitForFunction(() => /질문하기 · 1/.test(document.querySelector('.qna-fab').textContent));
     await shot(rm2, '56c-remote-moderation');
-    await rm2.close();
+    await rm2.reload(); // 새로 고쳐도 연결이 유지된다
+    await rm2.waitForSelector('text=리모컨 연결됨');
+    await phoneCtx.close();
     await host.keyboard.press('Escape');
     // 발표자 화면에서 넘겨 보기: 거미줄, 하나씩 보기(응답 숨기기)
     await key('Space');

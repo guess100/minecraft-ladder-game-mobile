@@ -564,7 +564,7 @@
     if (!sl.entries.length) voteListEl.append(el('p', { class: 'muted center small', text: '아직 응답이 없어요.' }));
     const top = voting ? 0 : Math.max(0, ...sl.entries.map((e) => e.votes || 0));
     sl.entries.forEach((e) => {
-      const canPick = voting && (e.voted || left > 0);
+      const canPick = voting && !e.own && (e.voted || left > 0); // 내 응답에는 공감할 수 없다
       voteListEl.append(el('button', { class: 'vote-item' + (e.voted ? ' on' : '') + (!voting && top > 0 && e.votes === top ? ' top' : ''), disabled: !canPick, 'aria-pressed': e.voted ? 'true' : 'false',
         onclick: () => send({ t: 'vote', slideId: sl.id, id: e.id }) },
         el('span', { class: 'txt' }, e.text, e.own ? el('span', { class: 'badge', text: '내 응답' }) : null),

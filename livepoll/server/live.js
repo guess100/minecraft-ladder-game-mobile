@@ -567,6 +567,30 @@ class LiveSession {
     this.pushSoon();
   }
 
+  // ---------- 휴대폰 리모컨 연결 ----------
+  // 발표자가 연결 코드를 만들면(QR로 보여 준다) 그 코드를 처음 연 기기 하나만 리모컨이 된다.
+  // 코드는 한 번 쓰면 사라지고, 새 코드를 만들면 앞서 연결한 리모컨은 끊긴다.
+  newRemoteKey() {
+    const key = rid(20);
+    this.state.remote = { pair: sha(key), token: null, at: Date.now() };
+    this.save();
+    return key;
+  }
+  pairRemote(key) {
+    const r = this.state.remote;
+    if (this.status !== 'live' || !r || !r.pair || !key || sha(String(key)) !== r.pair) throw new HttpError(403, '연결 코드가 맞지 않거나 이미 사용됐어요. 발표 화면에서 QR을 다시 만들어 주세요.');
+    if (Date.now() - r.at > 10 * 60 * 1000) throw new HttpError(403, '연결 코드의 시간이 지났어요. 발표 화면에서 QR을 다시 만들어 주세요.');
+    const token = rid(32);
+    this.state.remote = { pair: null, token: sha(token), at: Date.now() };
+    this.save();
+    this.v++;
+    return token;
+  }
+  remoteOk(token) {
+    const r = this.state.remote;
+    return this.status === 'live' && !!r && !!r.token && !!token && sha(String(token)) === r.token;
+  }
+
   // 주관식 응답에 공감을 주거나 거둔다. 한 사람이 줄 수 있는 수는 슬라이드 설정(votes)까지다.
   vote(pid, slideId, entryId) {
     if (this.status !== 'live') throw new HttpError(409, '진행이 종료되었습니다.');
@@ -588,6 +612,7 @@ class LiveSession {
       }
     }
     if (!target) throw bad('응답을 찾을 수 없습니다.');
+    if (owner.pid === pid) throw bad('내 응답에는 공감할 수 없어요.');
     const list = target.v || [];
     if (list.includes(pid)) target.v = list.filter((x) => x !== pid);
     else {
@@ -799,6 +824,7 @@ class LiveSession {
       }
     }
     out.qnaOpen = this.qnaAccepting();
+    out.remote = st.remote && st.remote.token ? 'paired' : st.remote && st.remote.pair ? 'waiting' : 'none';
     out.boardNext = isQuiz && st.phase === 'result' && this.boardAfter(slide);
     if (peek) {
       out.notes = slide.notes || '';

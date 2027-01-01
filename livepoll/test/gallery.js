@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const { chromium } = require('playwright');
 const { createApp } = require('../server/index.js');
 
-const OUT = path.join(__dirname, 'shots');
+const OUT = process.env.SHOTS_DIR || path.join(__dirname, 'shots');
 const themes = process.argv.slice(2).length ? process.argv.slice(2) : ['light', 'dark'];
 const HTML = `<!doctype html><html lang="ko"><head><meta charset="utf-8"><link rel="stylesheet" href="/css/ui.css"><link rel="stylesheet" href="/css/viz.css">
 <style>body{margin:0;padding:24px;background:#d9dbe6}.g{display:grid;grid-template-columns:repeat(2,1fr);gap:20px}

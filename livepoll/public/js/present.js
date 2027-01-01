@@ -1,7 +1,7 @@
 'use strict';
 // 발표 화면. WebSocket 없이 HTTPS 요청만으로 1초마다 최신 상태를 받아 온다.
 (function () {
-  const { $, el, put, clear, api, toast, qs, fmtCode, icon, reactionIcon, qrSvg, confirmBox, menu, TYPE_NAMES } = LP;
+  const { $, el, put, clear, api, toast, qs, fmtCode, icon, reactionIcon, qrSvg, confirmBox, menu, modal, TYPE_NAMES } = LP;
   const sid = qs('s');
   if (!sid) {
     location.replace('/app');
@@ -143,7 +143,7 @@
           render();
         } },
         { label: '단축키 보기 (K)', icon: 'keyboard', onclick: () => toggleKeys() },
-        { label: '휴대폰 리모컨 열기', icon: 'phone', onclick: () => window.open('/remote?s=' + encodeURIComponent(sid), '_blank', 'noopener') },
+        { label: '휴대폰 리모컨 연결 (QR)', icon: 'phone', onclick: pairRemote },
         { label: '발표 종료', icon: 'x', danger: true, onclick: endSession },
       ])));
   }
@@ -157,6 +157,22 @@
       return toast(err.message, true);
     }
     return menu(anchor, titles.map((t, i) => ({ label: `${i + 1}. ${t.question || TYPE_NAMES[t.type]}`, icon: LP.TYPES[t.type].icon, on: i === view.index, onclick: () => command('goto', { index: i }) })));
+  }
+  // 휴대폰 리모컨 연결: 한 번만 쓸 수 있는 QR을 만들어 보여 준다. 찍은 휴대폰은 로그인 없이 리모컨이 된다.
+  let remoteNote = null;
+  async function pairRemote() {
+    let r;
+    try {
+      r = await api('POST', `/api/host/sessions/${sid}/remote-key`, {});
+    } catch (e) {
+      return toast(e.message, true);
+    }
+    const url = `${location.origin}/remote?s=${encodeURIComponent(sid)}&k=${r.key}`;
+    remoteNote = el('p', { class: 'remote-note', text: '휴대폰 카메라로 찍으면 바로 리모컨이 열려요.' });
+    await modal('휴대폰 리모컨 연결', [el('div', { class: 'remote-qr', data: { url } }, qrSvg(url)), remoteNote,
+      el('p', { class: 'hint', text: '발표자만 찍어 주세요. 한 번 연결하면 이 QR은 더 쓸 수 없어요. 다른 사람이 먼저 찍었다면 창을 닫고 다시 열어 새 QR을 만드세요.' })], [{ label: '닫기', kind: 'primary', value: true }]);
+    remoteNote = null;
+    return undefined;
   }
   async function resetSlide() {
     if (await confirmBox('응답을 초기화할까요?', '이 슬라이드에 들어온 응답을 모두 지우고 다시 받습니다.', '초기화', true)) command('reset');
@@ -445,6 +461,10 @@
     renderTools(v);
     renderReactions(v);
     renderLobby(v);
+    if (remoteNote && v.remote === 'paired' && !remoteNote.classList.contains('ok')) {
+      remoteNote.classList.add('ok');
+      remoteNote.textContent = '휴대폰이 연결됐어요. 이 창은 닫아도 돼요.';
+    }
     renderQpanel(v);
   }
 

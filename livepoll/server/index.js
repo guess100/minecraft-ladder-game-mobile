@@ -214,8 +214,27 @@ function createApp(opts = {}) {
     db.audit(user.id, 'session.start', s.id);
     return { id: s.id, code: s.code };
   });
-  route('GET', '/api/host/sessions/:id/view', { auth: 'user' }, ({ user, params, query, res }) => {
+  // 발표 화면 조작은 자료의 주인(로그인) 또는 그 회차에 연결된 휴대폰 리모컨(x-remote-token)이 할 수 있다.
+  const hostSession = (req, user, id) => {
+    const s = mgr.load(id);
+    if (s && user && s.ownerId === user.id) return s;
+    if (s && s.remoteOk(req.headers['x-remote-token'])) return s;
+    if (!user && !req.headers['x-remote-token']) throw new HttpError(401, '로그인이 필요합니다.');
+    throw new HttpError(404, '진행 회차를 찾을 수 없습니다.');
+  };
+  route('POST', '/api/host/sessions/:id/remote-key', { auth: 'user' }, ({ user, params }) => {
     const s = ownSession(user, params.id);
+    if (s.status !== 'live') throw new HttpError(409, '이미 종료된 진행입니다.');
+    return { key: s.newRemoteKey() };
+  });
+  route('POST', '/api/host/sessions/:id/pair', {}, ({ params, body, ip }) => {
+    if (!authLimiter.hit('pair:' + ip)) throw new HttpError(429, '요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.');
+    const s = mgr.load(params.id);
+    if (!s) throw new HttpError(404, '진행 회차를 찾을 수 없습니다.');
+    return { token: s.pairRemote(body.key), title: s.title };
+  });
+  route('GET', '/api/host/sessions/:id/view', {}, ({ req, user, params, query, res }) => {
+    const s = hostSession(req, user, params.id);
     if (s.status !== 'live') return { v: s.v, id: s.id, status: 'ended', title: s.title };
     if (query.get('v') === String(s.v)) {
       res.writeHead(204, { 'Cache-Control': 'no-store' });
@@ -224,10 +243,10 @@ function createApp(opts = {}) {
     }
     return s.hostView(query.get('peek') === '1', query.get('pk'));
   });
-  route('POST', '/api/host/sessions/:id/command', { auth: 'user' }, ({ user, params, body, query }) => {
-    const s = ownSession(user, params.id);
+  route('POST', '/api/host/sessions/:id/command', {}, ({ req, user, params, body, query }) => {
+    const s = hostSession(req, user, params.id);
     s.command(body || {});
-    if (body.type === 'end') db.audit(user.id, 'session.end', s.id);
+    if (body.type === 'end') db.audit(s.ownerId, 'session.end', s.id);
     if (s.status !== 'live') return { v: s.v, id: s.id, status: 'ended', title: s.title };
     return s.hostView(query.get('peek') === '1', query.get('pk'));
   });

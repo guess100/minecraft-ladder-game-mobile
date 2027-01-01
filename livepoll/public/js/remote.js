@@ -7,7 +7,33 @@
     location.replace('/app');
     return;
   }
-  await LP.requireUser();
+  // 발표 화면의 QR로 열었으면(k=연결 코드) 로그인 없이 이 기기를 리모컨으로 연결한다. 코드는 한 번만 쓸 수 있다.
+  const STORE = 'lp-remote-' + sid;
+  let remote = null; // {headers, auth:false} 연결된 리모컨일 때
+  const saved = (() => { try { return localStorage.getItem(STORE); } catch (e) { return null; } })();
+  if (qs('k')) {
+    try {
+      const r = await api('POST', `/api/host/sessions/${sid}/pair`, { key: qs('k') }, { auth: false });
+      try { localStorage.setItem(STORE, r.token); } catch (e) { /* 저장 못 해도 이 화면에서는 쓸 수 있다 */ }
+      remote = { headers: { 'x-remote-token': r.token }, auth: false };
+      history.replaceState(null, '', '/remote?s=' + encodeURIComponent(sid)); // 쓴 코드는 주소에서 지운다
+    } catch (e) {
+      if (saved) remote = { headers: { 'x-remote-token': saved }, auth: false };
+      else {
+        put($('#root'), el('div', { class: 'rm' }, el('div', { class: 'rm-card center' }, el('h2', { text: '리모컨을 연결하지 못했어요' }), el('p', { class: 'muted', text: e.message }))));
+        return;
+      }
+    }
+  } else if (saved) {
+    // 전에 연결한 기기: 토큰이 아직 유효한지 확인하고, 아니면 로그인으로 넘어간다.
+    try {
+      await api('GET', `/api/host/sessions/${sid}/view?peek=1&pk=x`, undefined, { headers: { 'x-remote-token': saved }, auth: false });
+      remote = { headers: { 'x-remote-token': saved }, auth: false };
+    } catch (e) {
+      try { localStorage.removeItem(STORE); } catch (e2) { /* 무시 */ }
+    }
+  }
+  if (!remote) await LP.requireUser();
   const POLL = ['choice', 'wordcloud', 'open', 'scale', 'ranking', 'points', 'grid', 'pin', 'number'];
   const root = $('#root');
   root.className = 'rm';
@@ -20,7 +46,7 @@
   const peekBox = el('div', { class: 'rm-peek theme-light' });
   peek.append(el('b', { class: 'small muted', text: '지금까지의 결과' }), peekBox);
   const mod = el('div', { class: 'rm-card hidden' });
-  put(root, el('div', { class: 'rm-head' }, brand('/app'), el('div', { class: 'grow' }), el('a', { class: 'btn sm ghost', href: '/present?s=' + encodeURIComponent(sid), text: '발표 화면' })),
+  put(root, el('div', { class: 'rm-head' }, brand(remote ? '' : '/app'), el('div', { class: 'grow' }), remote ? el('span', { class: 'badge', text: '리모컨 연결됨' }) : el('a', { class: 'btn sm ghost', href: '/present?s=' + encodeURIComponent(sid), text: '발표 화면' })),
     head, el('div', { class: 'rm-nav' }, btnPrev, btnNext), actions, notes, peek, mod,
     el('button', { class: 'btn danger block', onclick: async () => (await confirmBox('발표를 종료할까요?', '참가 코드는 더 이상 쓸 수 없게 됩니다.', '종료', true)) && command('end') }, '발표 종료'));
 
@@ -35,8 +61,14 @@
   async function loop() {
     let r = null;
     try {
-      r = await api('GET', `/api/host/sessions/${sid}/view?peek=1&v=${version}&pk=x`);
-    } catch (e) { /* 다음 주기에 다시 시도 */ }
+      r = await api('GET', `/api/host/sessions/${sid}/view?peek=1&v=${version}&pk=x`, undefined, remote || undefined);
+    } catch (e) {
+      if (remote && (e.status === 401 || e.status === 404)) {
+        try { localStorage.removeItem(STORE); } catch (e2) { /* 무시 */ }
+        put(clear(root), el('div', { class: 'rm-card center' }, el('h2', { text: '리모컨 연결이 끊겼어요' }), el('p', { class: 'muted', text: '발표 화면에서 리모컨 QR을 다시 만들어 찍어 주세요.' })));
+        return;
+      }
+    }
     if (!r || r.status !== 'ended') setTimeout(loop, 1000);
     if (r) apply(r);
   }
@@ -44,7 +76,7 @@
     if (busy) return;
     busy = true;
     try {
-      apply(await api('POST', `/api/host/sessions/${sid}/command?peek=1&pk=x`, Object.assign({ type }, extra)));
+      apply(await api('POST', `/api/host/sessions/${sid}/command?peek=1&pk=x`, Object.assign({ type }, extra), remote || undefined));
     } catch (e) {
       toast(e.message, true);
     }
@@ -58,7 +90,8 @@
   function render() {
     const v = view;
     if (v.status === 'ended') {
-      put(clear(root), el('div', { class: 'rm-card center' }, el('h2', { text: '발표가 종료되었습니다' }), el('a', { class: 'btn primary', href: '/results?s=' + sid, text: '결과 보기' })));
+      try { localStorage.removeItem(STORE); } catch (e) { /* 무시 */ }
+      put(clear(root), el('div', { class: 'rm-card center' }, el('h2', { text: '발표가 끝났어요' }), remote ? el('p', { class: 'muted', text: '결과는 발표자 PC에서 볼 수 있어요.' }) : el('a', { class: 'btn primary', href: '/results?s=' + sid, text: '결과 보기' })));
       return;
     }
     const s = v.slide;

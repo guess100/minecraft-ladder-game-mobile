@@ -148,3 +148,8 @@ body.present { margin: 0; height: 100vh; overflow: hidden; background: var(--sta
 
 .phone-tip { position: fixed; left: 12px; right: 12px; top: 56px; z-index: 60; display: flex; align-items: center; gap: 10px; background: var(--surface); color: var(--ink); border-radius: 16px; padding: 10px 10px 10px 16px; box-shadow: var(--shadow-2); font-size: 14px; font-weight: 700; }
 .phone-tip span { flex: 1; }
+
+/* 휴대폰 리모컨 연결 창 */
+.remote-qr { width: 230px; max-width: 70%; margin: 4px auto 14px; background: #fff; border-radius: 18px; padding: 14px; box-shadow: inset 0 0 0 1px var(--line); line-height: 0; }
+.remote-note { text-align: center; font-weight: 700; }
+.remote-note.ok { color: var(--good, #1e9e5a); }

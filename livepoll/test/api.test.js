@@ -696,6 +696,8 @@ test('주관식 응답에 공감 투표: 모으기 → 투표 → 마감', async
   r = await vote(b, '문서 정리');
   assert.equal(r.slide.votesLeft, 0);
   r = await vote(b, '자동화');
+  assert.match(r.message, /내 응답에는 공감할 수 없어요/, '자기 응답에는 공감할 수 없다');
+  r = await vote(b, '금칙어 없는 응답');
   assert.match(r.message, /2개까지/, '정해진 수를 넘으면 거절한다');
   r = await vote(b, '문서 정리'); // 다시 누르면 거둔다
   assert.equal(r.slide.votesLeft, 1);
@@ -729,6 +731,48 @@ test('주관식 응답에 공감 투표: 모으기 → 투표 → 마감', async
   const res = (await api('GET', `/api/sessions/${s.id}/results`)).json;
   assert.equal(res.slides[0].tally.items[0].votes, 2);
   closeAll(a, b, c);
+});
+
+test('휴대폰 리모컨: QR 연결 코드는 한 번만 쓸 수 있고, 연결된 기기만 조작한다', async () => {
+  const s = await makeSession([{ type: 'choice', question: '리모컨', config: { options: ['가', '나'] } }, { type: 'content', question: '끝', config: {} }]);
+  const anon = { cookie: false };
+  // 로그인도 연결도 안 한 기기는 볼 수 없다
+  assert.equal((await api('GET', `/api/host/sessions/${s.id}/view`, undefined, anon)).status, 401);
+  assert.equal((await api('POST', `/api/host/sessions/${s.id}/command`, { type: 'next' }, anon)).status, 401);
+  assert.equal((await api('POST', `/api/host/sessions/${s.id}/remote-key`, {}, anon)).status, 401);
+  assert.equal((await view(s.id)).json.remote, 'none');
+  const key = (await api('POST', `/api/host/sessions/${s.id}/remote-key`, {})).json.key;
+  assert.equal((await view(s.id)).json.remote, 'waiting');
+  // 틀린 코드는 거절
+  assert.equal((await api('POST', `/api/host/sessions/${s.id}/pair`, { key: 'wrong-key-000000000000' }, anon)).status, 403);
+  const paired = await api('POST', `/api/host/sessions/${s.id}/pair`, { key }, anon);
+  assert.equal(paired.status, 200);
+  const rt = { cookie: false, headers: { 'x-remote-token': paired.json.token } };
+  assert.equal((await view(s.id)).json.remote, 'paired');
+  // 같은 코드를 다른 기기가 다시 쓰려 하면 거절
+  assert.equal((await api('POST', `/api/host/sessions/${s.id}/pair`, { key }, anon)).status, 403);
+  // 연결된 리모컨은 보고 조작할 수 있다
+  let v = await api('GET', `/api/host/sessions/${s.id}/view?peek=1`, undefined, rt);
+  assert.equal(v.status, 200);
+  assert.equal(v.json.index, 0);
+  v = await api('POST', `/api/host/sessions/${s.id}/command?peek=1`, { type: 'next' }, rt);
+  assert.equal(v.json.index, 1);
+  assert.equal((await view(s.id)).json.index, 1, '발표 화면에도 반영된다');
+  // 다른 회차는 조작할 수 없다
+  const other = await makeSession([{ type: 'content', question: '다른 발표', config: {} }]);
+  assert.equal((await api('GET', `/api/host/sessions/${other.id}/view`, undefined, rt)).status, 404);
+  // 결과와 내보내기는 리모컨으로 볼 수 없다
+  assert.equal((await api('GET', `/api/sessions/${s.id}/results`, undefined, rt)).status, 401);
+  // 새 QR을 만들면 앞서 연결한 리모컨은 끊긴다
+  await api('POST', `/api/host/sessions/${s.id}/remote-key`, {});
+  assert.equal((await api('GET', `/api/host/sessions/${s.id}/view`, undefined, rt)).status, 404);
+  // 발표가 끝나면 연결도 끝난다
+  const key2 = (await api('POST', `/api/host/sessions/${s.id}/remote-key`, {})).json.key;
+  const p2 = await api('POST', `/api/host/sessions/${s.id}/pair`, { key: key2 }, anon);
+  const rt2 = { cookie: false, headers: { 'x-remote-token': p2.json.token } };
+  assert.equal((await api('POST', `/api/host/sessions/${s.id}/command`, { type: 'end' }, rt2)).json.status, 'ended');
+  assert.equal((await api('GET', `/api/host/sessions/${s.id}/view`, undefined, rt2)).status, 404);
+  await cmd(other.id, { type: 'end' });
 });
 
 test('다른 사람의 자료와 결과는 볼 수 없다', async () => {
