@@ -96,12 +96,14 @@
   let fitNow = false; // 높이가 정해진 칸(발표 화면, 편집 미리보기)에 맞춰 글자 크기를 조절할지
   // 내용의 자연스러운 높이를 재서, 칸을 넘지 않는 선에서 가장 크게(최대 max배) 보이도록 글자 크기를 정한다.
   // 항목이 적으면 커지고 많으면 작아진다. 크기는 모두 em 단위라 글자 크기만 바꾸면 전체가 함께 변한다.
-  function fitTo(root, wrap, max, min) {
+  function fitTo(root, wrap, max, min, wraps) {
     wrap.style.fontSize = '';
     if (!fitNow || !wrap.isConnected) return;
     const H = root.clientHeight - 8;
     if (H < 40) return;
     const lo = min || 0.6;
+    // 옆으로 흘러 줄이 바뀌는 배치(카드, 말풍선, 캐릭터)는 글자를 키우면 줄 수도 늘어나 높이가 제곱으로 변한다.
+    const pow = wraps ? 0.5 : 1;
     const keep = [wrap.style.minHeight, wrap.style.height];
     wrap.style.minHeight = '0';
     wrap.style.height = 'auto';
@@ -112,13 +114,16 @@
     let k = 1;
     let h = at(1);
     for (let i = 0; i < 3 && h > 0; i++) {
-      const next = Math.min(max, Math.max(lo, k * (H / h) * 0.97));
+      const next = Math.min(max, Math.max(lo, k * Math.pow(H / h, pow) * 0.97));
       if (Math.abs(next - k) < 0.02) break;
       k = next;
       h = at(k);
       if (h <= H && k >= max) break;
     }
-    if (h > H && k > lo) at(Math.max(lo, k * (H / h) * 0.97));
+    for (let i = 0; i < 3 && h > H && k > lo; i++) {
+      k = Math.max(lo, k * Math.pow(H / h, pow) * 0.96);
+      h = at(k);
+    }
     wrap.style.minHeight = keep[0];
     wrap.style.height = keep[1];
   }
@@ -369,7 +374,7 @@
       }
     }
     setEmpty(v.grid, !items.length, '응답이 들어오면 여기에 나타납니다.');
-    fitTo(root, v.grid, 1.9, 0.7);
+    fitTo(root, v.grid, 1.9, 0.9, true); // 응답이 많으면 더 줄이지 않고 스크롤한다(새 응답이 위에 온다)
   }
   // 하나씩 크게 보기. 새 응답이 오면 맨 앞으로 따라간다.
   function spotlight(root, items, key, o) {
@@ -623,7 +628,7 @@
       const top = list.slice(0, 3);
       const seat = (r, place) => el('div', { class: `vz-podium-seat p${place}` },
         g.Avatars ? g.Avatars.el(r.avatar, 'vz-podium-ava') : null, el('div', { class: 'vz-podium-name', text: r.name }), el('div', { class: 'vz-podium-score', text: num(r.score) + '점' }),
-        el('div', { class: 'vz-podium-block' }, el('b', { text: String(r.rank) })));
+        el('div', { class: 'vz-podium-block' }, el('b', { text: String(place) }))); // 시상대는 선 자리(1·2·3)를 적는다
       wrap.appendChild(el('div', { class: 'vz-podium' }, seat(top[1], 2), seat(top[0], 1), seat(top[2], 3)));
       rest = list.slice(3, 7);
     }
@@ -698,11 +703,10 @@
   }
 
   // ===== 대기실: 입장한 캐릭터들 =====
-  function crowd(root, list, key) {
+  function crowd(root, list, key, o) {
     const v = ensure(root, key, () => ({ wrap: root.appendChild(el('div', { class: 'vz-crowd' })), map: new Map() }));
     const seen = new Set();
     v.wrap.classList.toggle('few', (list || []).length <= 12);
-    v.wrap.classList.toggle('many', (list || []).length > 40);
     (list || []).forEach((p) => {
       const id = p[0];
       seen.add(id);
@@ -719,6 +723,8 @@
         v.map.delete(id);
       }
     }
+    fitNow = !!(o && o.fit);
+    fitTo(root, v.wrap, 1.45, 0.4, true); // 사람이 적으면 크게, 많으면 작게
   }
 
   // slide: {id,type,question,config}, tally: 집계(없으면 0으로 그림)

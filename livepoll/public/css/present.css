@@ -93,8 +93,8 @@ body.present { margin: 0; height: 100vh; overflow: hidden; background: var(--sta
 .lobby-people h2 { font-size: 1.15em; font-weight: 800; display: flex; align-items: baseline; gap: .5em; }
 .lobby-people h2 small { font-size: .62em; color: var(--stage-ink2); font-weight: 600; }
 .lobby-crowd { flex: 1; min-height: 0; overflow: hidden; background: var(--stage-card); border-radius: 1.4em; padding: 1.4em 1em; display: flex; flex-direction: column; }
-.lobby-crowd .vz-crowd { flex: 1; overflow: hidden; align-content: flex-start; }
-.lobby-crowd .vz-crowd.few { align-content: center; }
+.lobby-crowd > .vz { flex: 1; min-height: 0; overflow: hidden; }
+.lobby-crowd .vz-crowd { min-height: 100%; align-content: safe center; }
 .lobby-empty { margin: auto; text-align: center; color: var(--stage-ink2); display: flex; flex-direction: column; align-items: center; gap: .8em; font-weight: 500; }
 .lobby-empty .faces { display: flex; }
 .lobby-empty .ava { width: 3.4em; height: 3.4em; margin-left: -.7em; box-shadow: 0 0 0 .18em var(--stage-card); animation: bob 2.4s ease-in-out infinite; }

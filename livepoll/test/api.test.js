@@ -476,6 +476,26 @@ test('퀴즈: 정답 비공개, 모두 답하면 자동 공개, 점수, 순위�
   closeAll(a, b, c);
 });
 
+test('퀴즈: 점수가 같으면 더 빨리 맞힌 사람이 위', async () => {
+  const s = await makeSession([{ type: 'quiz', question: '동점', config: { options: ['a', 'b'], correct: [0], seconds: 20, scoring: 'flat' } }]);
+  const slow = await player(s.code, 821, '가나다 느림'); // 이름순으로는 앞이지만 늦게 답한다
+  const fast = await player(s.code, 822, '하하하 빠름');
+  const wrong = await player(s.code, 823, '오답');
+  await cmd(s.id, { type: 'next' }); // 카운트다운 시작
+  await fast.next((m) => m.type === 'state' && m.phase === 'open');
+  assert.equal((await fast.answer(0)).type, 'ack');
+  await sleep(150);
+  assert.equal((await slow.answer(0)).type, 'ack');
+  assert.equal((await wrong.answer(1)).type, 'ack'); // 모두 답하면 자동 공개
+  const me = await slow.next((m) => m.type === 'state' && m.phase === 'result');
+  assert.deepEqual([me.quiz.got, me.quiz.total, me.quiz.rank], [1000, 1000, 2]);
+  const v = (await cmd(s.id, { type: 'next' })).json;
+  assert.equal(v.phase, 'board');
+  assert.deepEqual(v.board.map((r) => [r.name, r.score, r.rank]), [['하하하 빠름', 1000, 1], ['가나다 느림', 1000, 2], ['오답', 0, 3]]);
+  await cmd(s.id, { type: 'end' });
+  closeAll(slow, fast, wrong);
+});
+
 test('퀴즈: 제한 시간이 지나면 자동 공개, 순위표는 마지막에만', async () => {
   const s = await makeSession([
     { type: 'quiz', question: '하나', config: { options: ['a', 'b'], correct: [0], seconds: 5 } },

@@ -76,6 +76,7 @@
       tool(v.hidden ? 'eye' : 'eyeOff', v.hidden ? '결과 보이기' : '결과 숨김', () => command('hide'), v.hidden, !v.started || !isPoll),
       tool(v.closed ? 'unlock' : 'lock', v.closed ? '응답 열기' : '응답 닫기', () => command('close'), v.closed, !v.started || !(isPoll || s.type === 'qna')),
       tool('check', v.shown ? '정답 숨김' : '정답 공개', () => command('reveal'), v.shown, !v.started || !s.config.hasCorrect || s.type === 'quiz'),
+      tool('tContent', '슬라이드', (e) => menu(e.currentTarget, (v.slideTitles || []).map((t, i) => ({ label: `${i + 1}. ${t.question || TYPES[t.type].name}`, icon: TYPES[t.type].icon, on: i === v.index, onclick: () => command('goto', { index: i }) }))), false, !v.started),
       tool('timer', '타이머', (e) => menu(e.currentTarget, [[10, '10초'], [30, '30초'], [60, '1분'], [120, '2분'], [300, '5분']].map(([sec, l]) => ({ label: l + ' 더하기', icon: 'timer', onclick: () => command('timer', { seconds: sec }) })).concat([{ label: '타이머 취소', icon: 'x', onclick: () => command('timer', { seconds: 0 }) }])), !!v.deadline, !v.started || !isPoll));
 
     notes.classList.toggle('hidden', !v.notes);

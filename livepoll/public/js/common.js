@@ -216,10 +216,12 @@
   function menu(anchor, items) {
     $$('.menu').forEach((m) => m.remove());
     const r = anchor.getBoundingClientRect();
-    const m = el('div', { class: 'menu', role: 'menu' }, items.filter(Boolean).map((it) => el('button', { class: 'menu-item' + (it.danger ? ' danger' : ''), role: 'menuitem', onclick: () => { m.remove(); it.onclick(); } }, it.icon ? icon(it.icon, 18) : null, el('span', { text: it.label }))));
+    const m = el('div', { class: 'menu', role: 'menu' }, items.filter(Boolean).map((it) => el('button', { class: 'menu-item' + (it.danger ? ' danger' : '') + (it.on ? ' on' : ''), role: 'menuitem', 'aria-current': it.on ? 'true' : null, onclick: () => { m.remove(); it.onclick(); } }, it.icon ? icon(it.icon, 18) : null, el('span', { text: it.label }))));
     document.body.appendChild(m);
     const w = m.offsetWidth;
-    m.style.top = Math.min(window.innerHeight - m.offsetHeight - 8, r.bottom + 6) + 'px';
+    m.style.top = Math.max(8, Math.min(window.innerHeight - m.offsetHeight - 8, r.bottom + 6)) + 'px';
+    const cur = m.querySelector('.on');
+    if (cur) cur.scrollIntoView({ block: 'center' });
     m.style.left = Math.max(8, Math.min(window.innerWidth - w - 8, r.right - w)) + 'px';
     const off = (e) => {
       if (!m.contains(e.target)) {

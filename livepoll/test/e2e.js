@@ -75,9 +75,11 @@ const deck = (imageId) => [
     await host.locator('.opt-row input[type=text]').nth(2).fill('셋째');
     await host.locator('.opt-row .mark').nth(2).click(); // 정답 표시
     await host.click('.seg button:has-text("도넛")');
+    await host.click('.switch:has-text("결과를 숨긴 채 시작") .track');
     const saved = () => host.waitForFunction(() => document.querySelector('.save-state').textContent === '저장됨');
     await saved();
     let got = await hostApi('GET', '/api/presentations/' + presId);
+    assert.equal(got.slides[0].config.hideStart, true);
     assert.equal(got.title, '분기 워크숍');
     assert.deepEqual(got.slides[0].config.options, ['첫째', '둘째', '셋째']);
     assert.deepEqual(got.slides[0].config.correct, [2]);
@@ -270,6 +272,19 @@ const deck = (imageId) => [
     await host.keyboard.press('b');
     await host.waitForSelector('.blank', { state: 'detached' });
 
+    // 슬라이드 목록에서 골라 이동했다가 돌아온다
+    await host.mouse.move(300, 780);
+    await host.click('.tool:has-text("슬라이드")');
+    await host.waitForSelector('.menu-item.on');
+    assert.equal(await host.locator('.menu-item').count(), DECK.length);
+    await shot(host, '17b-slide-list');
+    await host.click('.menu-item:has-text("5. 다음 분기 우선순위")');
+    await slideIs('순위 매기기');
+    await host.click('.tool:has-text("슬라이드")');
+    await host.click('.menu-item:has-text("1. 오늘 워크숍")');
+    await slideIs('객관식');
+    await a.waitForSelector('text=제출했어요'); // 돌아와도 내 응답은 그대로
+
     // ================= 워드클라우드 (여러 번 제출) =================
     step = '워드클라우드';
     await key('Space');
@@ -454,6 +469,10 @@ const deck = (imageId) => [
     await remote.goto(`${base}/remote?s=${sid}`);
     await remote.waitForSelector('.mod-row');
     await shot(remote, '42-remote');
+    await remote.click('.tool:has-text("슬라이드")');
+    assert.equal(await remote.locator('.menu-item').count(), DECK.length);
+    await remote.keyboard.press('Escape');
+    await remote.mouse.click(5, 5); // 메뉴 닫기
     await remote.click('#rm-next');
     await waitHost(() => /오늘의 정리/.test(document.querySelector('.st-q').textContent));
     await remote.waitForSelector('text=마무리 인사 후 종료'); // 발표자 메모
@@ -491,6 +510,7 @@ const deck = (imageId) => [
     await host.waitForSelector('.res-card');
     assert.match(await host.textContent('.stats'), /4\.5/);
     assert.equal(await host.locator('.res-card').count(), 13, '내용 슬라이드를 뺀 12장 + 퀴즈 순위');
+    assert.equal(await host.locator('#print-btn').count(), 1);
     await host.locator('.res-card').first().locator('text=표로 보기').click();
     await host.waitForSelector('.res-card table');
     await shot(host, '45-results');

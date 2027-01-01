@@ -556,6 +556,7 @@ class LiveSession {
   leaderboard() {
     if (this.boardCache) return this.boardCache;
     const total = new Map();
+    const time = new Map(); // 정답을 맞히는 데 쓴 시간의 합. 동점일 때 빠른 사람이 위로 간다
     const last = new Map(); // 가장 최근에 공개한 문제에서 얻은 점수
     const lastId = this.state.revealed[this.state.revealed.length - 1];
     for (const id of this.state.revealed) {
@@ -564,19 +565,21 @@ class LiveSession {
       for (const r of this.bucket(id).values()) {
         const sc = T.quizScore(slide, r.value);
         total.set(r.pid, (total.get(r.pid) || 0) + sc);
+        if (sc > 0) time.set(r.pid, (time.get(r.pid) || 0) + (Number(r.value.ms) || 0));
         if (id === lastId) last.set(r.pid, sc);
       }
     }
     const rows = [...this.participants.values()]
       .filter((p) => p.nickname)
-      .map((p) => ({ pid: p.id, name: p.nickname, avatar: p.avatar, score: total.get(p.id) || 0, gain: last.get(p.id) || 0 }))
-      .sort((a, b) => b.score - a.score || a.name.localeCompare(b.name));
+      .map((p) => ({ pid: p.id, name: p.nickname, avatar: p.avatar, score: total.get(p.id) || 0, gain: last.get(p.id) || 0, ms: time.get(p.id) || 0 }))
+      .sort((a, b) => b.score - a.score || a.ms - b.ms || a.name.localeCompare(b.name));
     let rank = 0;
     let prev = null;
     rows.forEach((r, i) => {
-      if (r.score !== prev) {
+      const key = r.score + ':' + r.ms; // 점수와 걸린 시간이 모두 같을 때만 같은 순위
+      if (key !== prev) {
         rank = i + 1;
-        prev = r.score;
+        prev = key;
       }
       r.rank = rank;
     });

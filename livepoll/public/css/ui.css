@@ -158,6 +158,9 @@ label.field > small { font-weight: 400; color: var(--ink-3); }
 .menu-item { display: flex; align-items: center; gap: 10px; width: 100%; padding: 9px 12px; border: 0; background: transparent; border-radius: 9px; font-weight: 600; font-size: .92rem; color: var(--ink-2); text-align: left; }
 .menu-item:hover { background: var(--surface-2); color: var(--ink); }
 .menu-item.danger { color: var(--bad); }
+.menu-item.on { background: var(--brand-soft); color: var(--brand-strong); }
+.menu-item > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 300px; }
+.menu { max-height: calc(100vh - 16px); overflow: auto; scrollbar-width: thin; }
 
 /* ---------- 머리글 ---------- */
 .brand { display: inline-flex; align-items: center; gap: 9px; font-weight: 800; font-size: 1.12rem; letter-spacing: -.02em; color: var(--ink); text-decoration: none; flex: none; }

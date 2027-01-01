@@ -113,6 +113,7 @@
     put(tools,
       el('button', { class: 'btn ghost', disabled: !live || v.index === 0, title: '이전 슬라이드 (←)', onclick: (e) => { e.currentTarget.blur(); command('prev'); } }, icon('arrowLeft', 18)),
       el('button', { class: 'btn primary', id: 'next-btn', title: v.atEnd ? '발표를 종료하고 결과를 봅니다' : 'Space 또는 →', data: { end: v.atEnd ? '1' : '' }, onclick: (e) => { e.currentTarget.blur(); if (v.atEnd) endSession(); else next(); } }, nextLabel(v), icon(v.atEnd ? 'check' : 'arrowRight', 18)),
+      tool('tContent', '슬라이드', slideList, { disabled: !live, title: '슬라이드 목록에서 골라 이동' }),
       el('span', { class: 'sep' }),
       tool(v.hidden ? 'eye' : 'eyeOff', v.hidden ? '결과 보이기' : '결과 숨김', () => command('hide'), { disabled: !live || !isPoll, on: v.hidden, title: 'H' }),
       tool(v.closed ? 'unlock' : 'lock', v.closed ? '응답 열기' : '응답 닫기', () => command('close'), { disabled: !live || !(isPoll || v.slide.type === 'qna'), on: v.closed, title: 'C' }),
@@ -138,6 +139,17 @@
         { label: '휴대폰 리모컨 열기', icon: 'phone', onclick: () => window.open('/remote?s=' + encodeURIComponent(sid), '_blank', 'noopener') },
         { label: '발표 종료', icon: 'x', danger: true, onclick: endSession },
       ])));
+  }
+  // 슬라이드 목록을 띄워 원하는 곳으로 바로 이동한다.
+  let titles = null;
+  async function slideList(e) {
+    const anchor = e.currentTarget;
+    try {
+      if (!titles) titles = (await api('GET', `/api/host/sessions/${sid}/view?peek=1&pk=${pk}`)).slideTitles;
+    } catch (err) {
+      return toast(err.message, true);
+    }
+    return menu(anchor, titles.map((t, i) => ({ label: `${i + 1}. ${t.question || TYPE_NAMES[t.type]}`, icon: LP.TYPES[t.type].icon, on: i === view.index, onclick: () => command('goto', { index: i }) })));
   }
   async function resetSlide() {
     if (await confirmBox('응답을 초기화할까요?', '이 슬라이드에 들어온 응답을 모두 지우고 다시 받습니다.', '초기화', true)) command('reset');
@@ -344,7 +356,7 @@
     }
     put(clear(lobbyEl._h2), '함께하는 사람들', el('small', { text: `${people.length}명 입장` }));
     lobbyEl._empty.classList.toggle('hidden', people.length > 0);
-    Viz.crowd(lobbyEl._crowd, people.slice(-120), 'crowd');
+    Viz.crowd(lobbyEl._crowd, people.slice(-150), 'crowd', { fit: true });
   }
   function toggleLobby(on) {
     if (!view || !view.started) return;

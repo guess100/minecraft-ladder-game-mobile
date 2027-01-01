@@ -287,11 +287,4 @@
 .vz-person span { font-size: .68em; font-weight: 700; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--stage-ink); }
 @keyframes vz-join { 0% { transform: scale(0) rotate(-20deg); opacity: 0; } 60% { transform: scale(1.15) rotate(6deg); opacity: 1; } 100% { transform: none; } }
 
-.vz-crowd.few { gap: 1.2em 1em; }
-.vz-crowd.few .vz-person { width: 7.4em; }
-.vz-crowd.few .vz-person .ava { width: 5em; height: 5em; }
-.vz-crowd.few .vz-person span { font-size: .8em; }
-.vz-crowd.many { gap: .5em .2em; }
-.vz-crowd.many .vz-person { width: 4.2em; }
-.vz-crowd.many .vz-person .ava { width: 2.6em; height: 2.6em; }
-.vz-crowd.many .vz-person span { font-size: .56em; }
+.vz-crowd.few { gap: 1.1em .9em; }

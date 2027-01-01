@@ -37,6 +37,7 @@
       r.rating.count ? el('div', { class: 'stat' }, el('div', { class: 'k', text: `참가자 평점 (${r.rating.count}명)` }), el('div', { class: 'v' }, String(r.rating.avg), el('small', null, ' / 5 '), stars(r.rating.avg))) : null),
     el('div', { class: 'card stack', style: { marginTop: '16px' } },
       el('div', { class: 'row wrap' }, rawLink, el('a', { class: 'btn', href: exportUrl('summary') }, icon('download', 17), '집계 (CSV)'),
+        el('button', { class: 'btn', id: 'print-btn', onclick: () => window.print() }, icon('note', 17), '인쇄 · PDF로 저장'),
         r.status === 'live' ? el('a', { class: 'btn primary', href: '/present?s=' + sid }, icon('play', 16), '발표 화면으로') : null,
         el('div', { class: 'grow' }),
         el('button', { class: 'btn danger', onclick: async () => {

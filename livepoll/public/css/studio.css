@@ -102,7 +102,7 @@ body.remote-page { background: var(--bg); }
 .rm-chips { display: flex; gap: 6px; flex-wrap: wrap; }
 .rm-nav { display: grid; grid-template-columns: 1fr 2.2fr; gap: 10px; }
 .rm-nav .btn { min-height: 84px; font-size: 1.2rem; border-radius: 20px; }
-.rm-actions { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.rm-actions { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
 .rm-actions .tool { height: 62px; background: var(--surface); box-shadow: var(--shadow-1); border-radius: 16px; font-size: 11px; min-width: 0; }
 .rm-actions .tool.on { background: var(--brand-soft); }
 .tool { display: inline-flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; border: 0; color: var(--ink-2); font-weight: 700; line-height: 1.2; white-space: nowrap; }
@@ -121,3 +121,13 @@ body.remote-page { background: var(--bg); }
 
 /* ---------- 관리 ---------- */
 .settings-form { display: grid; gap: 14px; max-width: 560px; }
+
+/* ---------- 결과 인쇄(PDF로 저장) ---------- */
+@media print {
+  body { background: #fff !important; }
+  .topbar, .toast, .res-head .btn, .page-head .icon-btn, .page .card.stack { display: none !important; }
+  .page { max-width: none; padding: 0; }
+  .res-card, .stat { box-shadow: none; border: 1px solid #d9dbe7; break-inside: avoid; }
+  .res-card { margin-top: 12px; }
+  * { -webkit-print-color-adjust: exact; print-color-adjust: exact; animation: none !important; transition: none !important; }
+}
