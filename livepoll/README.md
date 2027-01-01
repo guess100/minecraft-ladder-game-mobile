@@ -155,7 +155,7 @@ public/   화면 파일 (빌드 과정 없음)
   css/    ui.css(공통 부품)  viz.css(테마·결과 그림)  play.css(참가자)  present.css(발표)  studio.css(편집·결과·리모컨)
   js/     common.js(공통)  avatars.js(캐릭터)  viz.js(결과 그림)  templates.js(시작 템플릿)
           play.js  present.js  edit.js  app.js  results.js  remote.js  admin.js  …
-  fonts/  Pretendard 글꼴 (서버에서 직접 제공, 외부 호출 없음)
+  fonts/  LINE Seed KR 글꼴, 두 굵기 × 93조각 (서버에서 직접 제공, 외부 호출 없음)
 test/     api.test.js  e2e.js  load.js  gallery.js
 deploy/   livepoll.service  Caddyfile
 ```
@@ -174,7 +174,7 @@ deploy/   livepoll.service  Caddyfile
 |---|---|---|
 | [ws](https://github.com/websockets/ws) | WebSocket 서버 | MIT |
 | qrcode-generator (`public/vendor/qrcode.js`) | QR 코드 생성 | MIT |
-| [Pretendard](https://github.com/orioncactus/pretendard) (`public/fonts/`) | 화면 글꼴 | SIL OFL 1.1 |
+| [LINE Seed KR](https://seed.line.me/) (`public/fonts/`, 라이선스 전문은 `public/fonts/LICENSE.txt`) | 화면 글꼴 (Regular 400 · Bold 700, 유니코드 범위별로 쪼갠 woff2) | SIL OFL 1.1 |
 
 캐릭터 그림과 아이콘은 이 프로젝트에서 직접 그린 것입니다.
 기능과 진행 흐름만 참고했으며, 다른 서비스의 명칭·로고·그림·코드는 사용하지 않았습니다.

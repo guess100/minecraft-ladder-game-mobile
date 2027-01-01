@@ -32,7 +32,7 @@ const indexList = (arr, n) => (Array.isArray(arr) ? [...new Set(arr.filter((i) =
 
 // 편집 중 저장용: 빈 보기도 그대로 둔다(작성 중일 수 있으므로).
 function cleanSlide(raw) {
-  if (!raw || typeof raw !== 'object' || !TYPES.includes(raw.type)) throw bad('슬라이드 유형이 올바르지 않습니다.');
+  if (!raw || typeof raw !== 'object' || !TYPES.includes(raw.type)) throw bad('슬라이드 유형이 맞지 않아요.');
   const c = raw.config && typeof raw.config === 'object' ? raw.config : {};
   const s = {
     id: typeof raw.id === 'string' && /^[A-Za-z0-9_-]{6,24}$/.test(raw.id) ? raw.id : rid(6),
@@ -114,8 +114,8 @@ function cleanSlide(raw) {
 }
 
 function cleanSlides(arr) {
-  if (!Array.isArray(arr)) throw bad('슬라이드 목록이 올바르지 않습니다.');
-  if (arr.length > MAX_SLIDES) throw bad(`슬라이드는 ${MAX_SLIDES}장까지 만들 수 있습니다.`);
+  if (!Array.isArray(arr)) throw bad('슬라이드 목록이 맞지 않아요.');
+  if (arr.length > MAX_SLIDES) throw bad(`슬라이드는 ${MAX_SLIDES}장까지 만들 수 있어요.`);
   const seen = new Set();
   return arr.map((r) => {
     const s = cleanSlide(r);
@@ -150,7 +150,7 @@ function prepareForStart(slides) {
     if (s.type !== 'content') need(!!s.question, '질문을 입력해 주세요.');
     switch (s.type) {
       case 'content':
-        need(c.layout === 'join' || !!(s.question || c.body || c.imageId || c.big), '내용이 비어 있습니다.');
+        need(c.layout === 'join' || !!(s.question || c.body || c.imageId || c.big), '내용이 비어 있어요.');
         break;
       case 'choice': {
         const r = compact(c.options, c.correct);
@@ -178,9 +178,9 @@ function prepareForStart(slides) {
         need(!!c.imageId, '이미지를 올려 주세요.');
         break;
       case 'number':
-        need(c.max > c.min, '최댓값이 최솟값보다 커야 합니다.');
-        need((c.max - c.min) / c.step <= 10000, '눈금 간격이 너무 작습니다.');
-        if (c.correct !== null) need(c.correct >= c.min && c.correct <= c.max, '정답이 범위 밖에 있습니다.');
+        need(c.max > c.min, '최댓값은 최솟값보다 커야 해요.');
+        need((c.max - c.min) / c.step <= 10000, '눈금 간격이 너무 작아요.');
+        if (c.correct !== null) need(c.correct >= c.min && c.correct <= c.max, '정답이 범위 밖에 있어요.');
         break;
       case 'quiz':
         if (c.mode === 'select') {
@@ -200,7 +200,7 @@ function prepareForStart(slides) {
     }
     out.push(s);
   });
-  if (!out.length) problems.push('슬라이드가 없습니다.');
+  if (!out.length) problems.push('슬라이드가 없어요.');
   return { slides: out, problems };
 }
 
@@ -243,10 +243,10 @@ function checkAnswer(slide, value) {
   const isInt = (n, lo, hi) => Number.isInteger(n) && n >= lo && n <= hi;
   switch (slide.type) {
     case 'choice': {
-      if (!Array.isArray(value)) throw bad('응답 형식이 올바르지 않습니다.');
+      if (!Array.isArray(value)) throw bad('응답 형식이 맞지 않아요.');
       const v = [...new Set(value)];
       if (!v.length || v.length > c.options.length || !v.every((n) => isInt(n, 0, c.options.length - 1))) throw bad('보기를 선택해 주세요.');
-      if (!c.multi && v.length !== 1) throw bad('하나만 선택할 수 있습니다.');
+      if (!c.multi && v.length !== 1) throw bad('하나만 고를 수 있어요.');
       return v.sort((a, b) => a - b);
     }
     case 'quiz':
@@ -258,7 +258,7 @@ function checkAnswer(slide, value) {
       if (!isInt(value, 0, c.options.length - 1)) throw bad('보기를 선택해 주세요.');
       return value;
     case 'wordcloud': {
-      if (!Array.isArray(value)) throw bad('응답 형식이 올바르지 않습니다.');
+      if (!Array.isArray(value)) throw bad('응답 형식이 맞지 않아요.');
       const v = [...new Set(value.slice(0, 10).map(normWord).filter(Boolean))].slice(0, c.maxWords);
       if (!v.length) throw bad('단어를 입력해 주세요.');
       return v;
@@ -277,10 +277,10 @@ function checkAnswer(slide, value) {
       return value;
     }
     case 'points': {
-      if (!Array.isArray(value) || value.length !== c.options.length || !value.every((n) => isInt(n, 0, 100))) throw bad('응답 형식이 올바르지 않습니다.');
+      if (!Array.isArray(value) || value.length !== c.options.length || !value.every((n) => isInt(n, 0, 100))) throw bad('응답 형식이 맞지 않아요.');
       const sum = value.reduce((a, b) => a + b, 0);
       if (sum < 1) throw bad('점수를 나눠 주세요.');
-      if (sum > 100) throw bad('합계가 100점을 넘을 수 없습니다.');
+      if (sum > 100) throw bad('합계는 100점을 넘을 수 없어요.');
       return value;
     }
     case 'grid':
@@ -297,7 +297,7 @@ function checkAnswer(slide, value) {
       return snap(v, c);
     }
     default:
-      throw bad('응답을 받지 않는 슬라이드입니다.');
+      throw bad('응답을 받지 않는 슬라이드예요.');
   }
 }
 

@@ -1,0 +1,85 @@
+/* 편집 화면(/edit)에서만 쓰는 규칙. studio.css 다음에 읽는다. */
+
+/* ---------- 편집 화면: 슬라이드 목록 | 미리보기 | 속성 ---------- */
+body.editing { height: 100vh; overflow: hidden; }
+body.editing #root { height: 100vh; display: flex; flex-direction: column; }
+.title-input { max-width: 340px; min-height: 40px !important; border-color: transparent !important; background: transparent !important; font-weight: 700; padding: 6px 10px !important; }
+.title-input:hover { background: var(--sunken) !important; }
+.title-input:focus { background: var(--card) !important; border-color: var(--primary) !important; }
+.save-state { font-size: .82rem; color: var(--text-3); display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.save-state.bad { color: var(--bad-text); }
+.ed { flex: 1; min-height: 0; display: grid; grid-template-columns: 232px minmax(0, 1fr) 356px; }
+.ed-list { border-right: 1px solid var(--line); background: var(--card); display: flex; flex-direction: column; min-height: 0; }
+.ed-slides { flex: 1; overflow: auto; padding: 14px 12px 6px 8px; display: flex; flex-direction: column; gap: 10px; scrollbar-width: thin; }
+.ed-thumb { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 8px; align-items: start; border: 0; background: none; text-align: left; padding: 0; color: inherit; }
+.ed-thumb .n { font-size: .76rem; font-weight: 700; color: var(--text-3); padding-top: 5px; text-align: right; }
+.ed-thumb.on .n { color: var(--ink); }
+.frame { aspect-ratio: 16 / 9; border-radius: 11px; box-shadow: 0 0 0 1px var(--line); background: var(--stage-bg); color: var(--stage-ink); position: relative; overflow: hidden; font-size: 9.5px; transition: box-shadow .15s; }
+.ed-thumb:hover .frame { box-shadow: 0 0 0 1px var(--outline); }
+.ed-thumb.on .frame { box-shadow: 0 0 0 2.5px var(--primary), 0 0 0 6px var(--primary-soft); }
+.ed-thumb.over .frame { box-shadow: 0 0 0 2.5px var(--primary); opacity: .6; }
+.ed-thumb.dragging { opacity: .35; }
+.ed-add { padding: 10px 12px 14px; border-top: 1px solid var(--line); }
+.ed-stage { background: var(--paper); overflow: auto; padding: 20px 28px 28px; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.ed-stage-bar { display: flex; align-items: center; gap: 10px; max-width: 980px; width: 100%; margin: 0 auto; }
+.canvas { aspect-ratio: 16 / 9; width: 100%; max-width: 980px; margin: 0 auto; border-radius: 20px; background: var(--stage-bg); color: var(--stage-ink); box-shadow: var(--shadow-pop); overflow: hidden; display: flex; flex-direction: column; padding: 4% 5.5% 3.4%; gap: 2.4%; position: relative; flex: none; }
+.canvas::before { content: ""; position: absolute; inset: 0; background: radial-gradient(60% 55% at 100% 0, var(--stage-glow), transparent 70%); pointer-events: none; }
+.canvas > * { position: relative; }
+.canvas-q { font-size: 2em; font-weight: 800; line-height: 1.22; letter-spacing: -.03em; }
+.canvas-q.ph { opacity: .35; }
+.canvas-v { flex: 1; min-height: 0; overflow: hidden; }
+.canvas-tag { position: absolute; left: 50%; top: 2.6%; transform: translateX(-50%); font-size: .62em; background: var(--stage-card); color: var(--stage-ink2); border-radius: 999px; padding: .25em 1em; font-weight: 600; white-space: nowrap; }
+.ed-notes { max-width: 980px; width: 100%; margin: 0 auto; }
+.ed-notes textarea { min-height: 64px; border-color: transparent; background: var(--card); box-shadow: none; font-size: .92rem; }
+.ed-panel { border-left: 1px solid var(--line); background: var(--card); overflow: auto; padding: 18px 18px 60px; display: flex; flex-direction: column; gap: 20px; scrollbar-width: thin; }
+.panel-sec { display: flex; flex-direction: column; gap: 10px; }
+.panel-sec > h3 { font-size: .8rem; color: var(--text-3); font-weight: 700; letter-spacing: 0; }
+.panel-sec + .panel-sec { border-top: 1px solid var(--line); padding-top: 18px; }
+.type-pick { display: flex; align-items: center; gap: 12px; width: 100%; border: 1.5px solid var(--outline); background: var(--card); border-radius: 14px; padding: 9px 12px; text-align: left; font-weight: 700; color: var(--ink); }
+.type-pick:hover { border-color: #b9bdd2; }
+.type-pick small { display: block; font-weight: 400; color: var(--text-3); font-size: .78rem; }
+.opt-row { display: flex; gap: 6px; align-items: center; }
+.opt-row input[type=text] { min-height: 42px; }
+.opt-row .idx { width: 18px; text-align: center; font-size: .8rem; color: var(--text-3); font-weight: 700; flex: none; }
+.opt-row .mark { width: 34px; height: 34px; flex: none; border-radius: 10px; border: 1.5px solid var(--outline); background: var(--card); color: var(--text-3); display: inline-flex; align-items: center; justify-content: center; }
+.opt-row .mark.on { background: var(--good); border-color: var(--good); color: #fff; }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.type-groups { display: flex; flex-direction: column; gap: 18px; }
+.type-groups h3 { font-size: .82rem; color: var(--text-3); font-weight: 700; margin-bottom: 8px; }
+.type-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 8px; }
+.type-card { display: flex; align-items: center; gap: 12px; text-align: left; padding: 11px 12px; border: 1.5px solid var(--line); background: var(--card); border-radius: 14px; font-weight: 700; font-size: .95rem; color: var(--ink); transition: border-color .15s, transform .1s, box-shadow .15s; }
+.type-card:hover { border-color: var(--primary); box-shadow: none; transform: translateY(-1px); }
+.type-card small { display: block; font-weight: 400; color: var(--text-3); font-size: .8rem; line-height: 1.35; }
+.swatches { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.swatch { border: 2px solid var(--line); border-radius: 14px; padding: 0; overflow: hidden; background: none; display: flex; flex-direction: column; font-size: .8rem; font-weight: 700; color: var(--text-2); }
+.swatch .chip-bg { height: 46px; width: 100%; background: var(--stage-bg); display: flex; align-items: flex-end; justify-content: center; gap: 4px; padding-bottom: 8px; }
+.swatch .chip-bg i { width: 9px; border-radius: 2px 2px 0 0; background: var(--series); }
+.swatch span { padding: 5px 0 6px; width: 100%; background: var(--card); }
+.swatch.on { border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-soft); color: var(--ink); }
+.rx-pick { display: flex; gap: 8px; flex-wrap: wrap; }
+.rx-pick button { width: 50px; height: 50px; border-radius: 14px; border: 2px solid var(--line); background: var(--card); display: flex; align-items: center; justify-content: center; opacity: .45; filter: grayscale(1); transition: all .15s; }
+.rx-pick button.on { border-color: var(--primary); background: var(--primary-soft); opacity: 1; filter: none; }
+.img-drop { border: 2px dashed var(--outline); border-radius: 14px; padding: 16px; text-align: center; color: var(--text-3); font-size: .88rem; display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.img-drop img { max-width: 100%; max-height: 150px; border-radius: 10px; }
+.area-pick { position: relative; line-height: 0; border-radius: 12px; overflow: hidden; touch-action: none; cursor: crosshair; user-select: none; }
+.area-pick img { width: 100%; display: block; pointer-events: none; }
+.area-pick i { position: absolute; border: 2.5px solid var(--good); background: color-mix(in srgb, var(--good) 20%, transparent); border-radius: 6px; pointer-events: none; }
+@media (max-width: 720px) {
+  /* 좁은 화면: 위쪽 줄을 두 줄로 나누고, 결과 카드의 제목을 한 줄 통째로 쓴다 */
+  body.editing .topbar { flex-wrap: wrap; row-gap: 6px; }
+  body.editing .topbar-center { order: 3; flex-basis: 100%; }
+  body.editing .title-input { max-width: none; flex: 1; }
+  .ed-stage { padding: 14px 14px 20px; }
+  .ed-stage-bar .muted { display: none; }
+}
+@media (max-width: 1080px) {
+  .ed, .ed > * { min-width: 0; }
+  .ed-add { padding: 0 12px 12px; border-top: 0; }
+  body.editing { height: auto; overflow: auto; }
+  body.editing #root { height: auto; }
+  .ed { grid-template-columns: 1fr; }
+  .ed-list { border-right: 0; border-bottom: 1px solid var(--line); }
+  .ed-slides { flex-direction: row; overflow-x: auto; padding: 12px; }
+  .ed-thumb { min-width: 150px; }
+  .ed-panel { border-left: 0; border-top: 1px solid var(--line); }
+}

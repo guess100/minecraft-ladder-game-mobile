@@ -91,12 +91,107 @@ test('화면 파일, 글꼴, 보안 헤더', async () => {
   assert.equal(r.status, 200);
   assert.match(r.headers.get('content-security-policy'), /default-src 'self'/);
   assert.equal((await fetch(base + '/j/123456')).status, 200);
-  const font = await fetch(base + '/fonts/pretendard.css');
+  const font = await fetch(base + '/fonts/lineseed.css');
   assert.equal(font.status, 200);
   assert.match(font.headers.get('cache-control'), /immutable/);
-  assert.equal((await fetch(base + '/fonts/PretendardVariable.subset.0.woff2')).headers.get('content-type'), 'font/woff2');
+  for (const w of [400, 700]) {
+    const slice = await fetch(base + `/fonts/lineseed.${w}.subset.0.woff2`);
+    assert.equal(slice.headers.get('content-type'), 'font/woff2');
+    assert.match(slice.headers.get('cache-control'), /immutable/);
+  }
+  assert.equal((await fetch(base + '/fonts/pretendard.css')).status, 404, '예전 글꼴은 더 이상 싣지 않는다');
+  assert.equal((await fetch(base + '/css/tokens.css')).status, 200);
   assert.equal((await fetch(base + '/../server/index.js')).status, 404);
   assert.equal((await fetch(base + '/%2e%2e/package.json')).status, 404);
+  // 없는 주소: 사람이 들어온 화면 주소에는 안내 화면을, 파일 요청에는 짧은 글을 404로 보낸다
+  const lost = await fetch(base + '/no-such-page');
+  assert.equal(lost.status, 404);
+  assert.match(lost.headers.get('content-type'), /text\/html/);
+  assert.match(lost.headers.get('content-security-policy'), /default-src 'self'/);
+  assert.match(await lost.text(), /<div id="root"><\/div>[\s\S]*\/js\/notfound\.js/);
+  const lostFile = await fetch(base + '/css/no-such.css');
+  assert.equal(lostFile.status, 404);
+  assert.match(lostFile.headers.get('content-type'), /text\/plain/);
+  assert.equal((await fetch(base + '/api/no-such', { headers: { cookie } })).status, 404);
+  assert.equal((await fetch(base + '/js/notfound.js')).status, 200);
+});
+
+test('글자 파일은 압축해서 보내고, 글꼴과 그림은 그대로 보낸다', async () => {
+  const zlib = require('node:zlib');
+  const http = require('node:http');
+  // fetch는 압축을 알아서 풀어 버리므로, 실제로 오간 바이트는 http로 직접 확인한다.
+  const raw = (path, headers = {}, method = 'GET') => new Promise((resolve, reject) => {
+    const req = http.request(base + path, { method, headers }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+  const plain = await raw('/fonts/lineseed.css');
+  assert.equal(plain.status, 200);
+  assert.equal(plain.headers['content-encoding'], undefined, '요청하지 않으면 압축하지 않는다');
+  assert.equal(plain.headers.vary, 'Accept-Encoding');
+  assert.equal(Number(plain.headers['content-length']), plain.body.length);
+  assert.ok(plain.body.length > 80000);
+
+  const br = await raw('/fonts/lineseed.css', { 'accept-encoding': 'gzip, deflate, br' });
+  assert.equal(br.headers['content-encoding'], 'br', 'brotli를 먼저 고른다');
+  assert.equal(br.headers.vary, 'Accept-Encoding');
+  assert.match(br.headers['cache-control'], /immutable/);
+  assert.equal(Number(br.headers['content-length']), br.body.length);
+  assert.ok(br.body.length < plain.body.length / 5, `brotli ${br.body.length}바이트`);
+  assert.deepEqual(zlib.brotliDecompressSync(br.body), plain.body);
+
+  const gz = await raw('/fonts/lineseed.css', { 'accept-encoding': 'gzip' });
+  assert.equal(gz.headers['content-encoding'], 'gzip');
+  assert.ok(gz.body.length < plain.body.length / 2);
+  assert.deepEqual(zlib.gunzipSync(gz.body), plain.body);
+  assert.equal((await raw('/fonts/lineseed.css', { 'accept-encoding': 'br;q=0, gzip;q=0.5' })).headers['content-encoding'], 'gzip', 'q=0은 쓰지 않는다');
+  assert.equal((await raw('/fonts/lineseed.css', { 'accept-encoding': 'identity' })).headers['content-encoding'], undefined);
+
+  // 표현마다 ETag가 다르고, 같은 표현을 다시 물으면 304
+  assert.notEqual(br.headers.etag, plain.headers.etag);
+  assert.notEqual(br.headers.etag, gz.headers.etag);
+  const again = await raw('/fonts/lineseed.css', { 'accept-encoding': 'br', 'if-none-match': br.headers.etag });
+  assert.equal(again.status, 304);
+  assert.equal(again.headers.vary, 'Accept-Encoding');
+  assert.equal(again.body.length, 0);
+  assert.equal((await raw('/fonts/lineseed.css', { 'accept-encoding': 'gzip', 'if-none-match': br.headers.etag })).status, 200, '다른 표현의 ETag로는 304를 주지 않는다');
+  const second = await raw('/fonts/lineseed.css', { 'accept-encoding': 'br' });
+  assert.deepEqual(second.body, br.body, '한 번 압축한 결과를 다시 쓴다');
+  const head = await raw('/fonts/lineseed.css', { 'accept-encoding': 'br' }, 'HEAD');
+  assert.equal(head.headers['content-encoding'], 'br');
+  assert.equal(head.body.length, 0);
+
+  // css·js·html·svg는 압축, woff2는 그대로
+  for (const path of ['/css/ui.css', '/css/tokens.css', '/js/common.js', '/js/avatars.js']) {
+    const r = await raw(path, { 'accept-encoding': 'br, gzip' });
+    assert.equal(r.status, 200, path);
+    assert.equal(r.headers['content-encoding'], 'br', path);
+    assert.equal(r.headers.vary, 'Accept-Encoding', path);
+    assert.match(r.headers['cache-control'], /no-cache/, path);
+  }
+  for (const path of ['/', '/j/123456', '/app']) {
+    const r = await raw(path, { 'accept-encoding': 'br, gzip' });
+    assert.equal(r.status, 200, path);
+    assert.equal(r.headers.vary, 'Accept-Encoding', path);
+    assert.match(r.headers['content-security-policy'], /default-src 'self'/, path);
+    const html = r.headers['content-encoding'] === 'br' ? zlib.brotliDecompressSync(r.body).toString() : r.body.toString();
+    assert.match(html, /<!doctype html>/, path);
+  }
+  const svg = await raw('/favicon.svg', { 'accept-encoding': 'br, gzip' });
+  assert.equal(svg.headers.vary, 'Accept-Encoding');
+  if (svg.headers['content-encoding']) assert.match(zlib.brotliDecompressSync(svg.body).toString(), /<svg/);
+  else assert.match(svg.body.toString(), /<svg/, '아주 작은 파일은 그대로 보낸다');
+  const woff = await raw('/fonts/lineseed.400.subset.0.woff2', { 'accept-encoding': 'br, gzip' });
+  assert.equal(woff.status, 200);
+  assert.equal(woff.headers['content-encoding'], undefined);
+  assert.equal(woff.headers.vary, undefined);
+  assert.equal(woff.body.subarray(0, 4).toString('latin1'), 'wOF2');
+  // API 응답은 손대지 않는다
+  assert.equal((await raw('/api/me', { 'accept-encoding': 'br, gzip' })).headers['content-encoding'], undefined);
 });
 
 test('대기실: 이름과 캐릭터로 입장, 입장자 목록', async () => {
@@ -111,6 +206,8 @@ test('대기실: 이름과 캐릭터로 입장, 입장자 목록', async () => {
   assert.equal(a.state.slide, undefined, '시작 전에는 질문을 보내지 않는다');
   assert.equal((await a.answer([0], 'x')).type, 'error', '입장 전에는 응답할 수 없다');
   assert.equal((await a.profile('용감한 수달', '99-0-0')).type, 'error', '없는 캐릭터는 거절');
+  assert.equal((await a.profile('용감한 수달', '5-2-7')).type, 'error', '없는 표정은 거절');
+  assert.equal((await a.profile('용감한 수달', '5-8-1')).type, 'error', '없는 배경은 거절');
   const st = await a.profile('용감한 수달', '5-2-1');
   assert.deepEqual(st.me, { name: '용감한 수달', avatar: '5-2-1' });
   const b = await player(s.code, 2);
@@ -680,7 +777,7 @@ test('주관식 응답에 공감 투표: 모으기 → 투표 → 마감', async
   const ids = Object.fromEntries(v.tally.items.map((x) => [x.text, x.id]));
   // 투표 전에는 공감을 줄 수 없다
   a.send({ t: 'vote', slideId: a.state.slide.id, id: ids['자동화'] });
-  assert.match((await a.next((m) => m.type === 'error')).message, /공감 투표를 받지 않습니다/);
+  assert.match((await a.next((m) => m.type === 'error')).message, /공감 투표를 받지 않아요/);
   // 발표자가 Enter → 투표 시작. 새 응답은 받지 않는다.
   v = (await cmd(s.id, { type: 'reveal' })).json;
   assert.equal(v.voting, 1);
@@ -716,7 +813,7 @@ test('주관식 응답에 공감 투표: 모으기 → 투표 → 마감', async
   assert.equal(v.closed, false);
   const done = await c.next((m) => m.type === 'state' && m.slide.voting === 2);
   assert.deepEqual(done.slide.entries.slice(0, 2).map((e) => [e.text, e.votes]), [['회의 줄이기', 2], ['자동화', 1]]);
-  assert.match((await vote(c, '자동화')).message, /공감 투표를 받지 않습니다/);
+  assert.match((await vote(c, '자동화')).message, /공감 투표를 받지 않아요/);
   // 투표 설정이 없는 주관식은 Enter를 눌러도 달라지지 않는다
   v = (await cmd(s.id, { type: 'next' })).json;
   assert.equal(v.votable, undefined);
@@ -799,7 +896,7 @@ test('시작 전 검증, 템플릿으로 만들기, 복제, 삭제', async () =>
   assert.match(bad.json.error, /질문을 입력/);
   const t = await api('POST', '/api/presentations', { title: '템플릿', settings: { theme: 'ocean', qna: 'all' }, slides: [{ type: 'quiz', question: 'q', config: { options: ['a', ''], correct: [1] } }, { type: 'pin', question: '핀', config: {} }, { type: 'number', question: '수', config: { min: 5, max: 1 } }] });
   const got = (await api('GET', `/api/presentations/${t.json.id}`)).json;
-  assert.equal(got.settings.theme, 'ocean');
+  assert.equal(got.settings.theme, 'room', '예전 테마 이름은 새 테마로 읽는다');
   assert.equal(got.settings.qna, 'all');
   assert.equal(got.slides.length, 3);
   const bad2 = await api('POST', `/api/presentations/${t.json.id}/sessions`, {});
@@ -817,6 +914,63 @@ test('시작 전 검증, 템플릿으로 만들기, 복제, 삭제', async () =>
   assert.equal((await api('GET', `/api/sessions/${s.id}/results`)).status, 404);
   assert.equal(app.db.get('SELECT COUNT(*) n FROM responses WHERE session_id=?', s.id).n, 0, '응답도 함께 지워진다');
   assert.equal(app.db.get('SELECT COUNT(*) n FROM participants WHERE session_id=?', s.id).n, 0);
+});
+
+test('테마는 종이·컬러 룸·나이트 세 가지이고, 예전 이름으로 저장된 자료와 진행도 그대로 열린다', async () => {
+  const { cleanSettings, themeOf, THEMES, AVATAR, LiveSession } = require('../server/live');
+  assert.deepEqual(THEMES, ['paper', 'room', 'night']);
+  const map = { light: 'paper', cream: 'paper', lavender: 'room', ocean: 'room', dark: 'night', plum: 'night', paper: 'paper', room: 'room', night: 'night' };
+  for (const [from, to] of Object.entries(map)) {
+    assert.equal(themeOf(from), to);
+    assert.equal(cleanSettings({ theme: from }).theme, to, from);
+  }
+  for (const odd of [undefined, null, '', 'neon', 7, {}]) assert.equal(cleanSettings({ theme: odd }).theme, 'paper');
+  assert.equal(cleanSettings(null).theme, 'paper');
+
+  // 새 이름으로 저장
+  const slides = [{ type: 'choice', question: '하나', config: { options: ['a', 'b'] } }];
+  const c = await api('POST', '/api/presentations', { title: '테마', settings: { theme: 'night' }, slides });
+  assert.equal((await api('GET', `/api/presentations/${c.json.id}`)).json.settings.theme, 'night');
+  const list = (await api('GET', '/api/presentations')).json;
+  assert.equal(list.presentations.find((p) => p.id === c.json.id).theme, 'night');
+  // 목록의 표지용 슬라이드: first는 첫 슬라이드, cover는 응답을 받는 첫 슬라이드. 작게 그릴 수 있게 설정이 통째로 온다.
+  const d2 = await api('POST', '/api/presentations', { title: '표지', slides: [{ type: 'content', question: '여는 말', config: { layout: 'heading' } }, ...slides] });
+  const row = (await api('GET', '/api/presentations')).json.presentations.find((p) => p.id === d2.json.id);
+  assert.equal(row.first.type, 'content');
+  assert.equal(row.first.config.layout, 'heading');
+  assert.equal(row.cover.type, 'choice');
+  assert.equal(row.cover.question, '하나');
+  assert.deepEqual(row.cover.config.options, ['a', 'b']);
+  assert.ok(row.cover.id);
+  assert.equal(list.presentations.find((p) => p.id === c.json.id).cover.type, 'choice');
+  const only = await api('POST', '/api/presentations', { title: '내용만', slides: [{ type: 'content', question: '안내', config: {} }] });
+  const onlyRow = (await api('GET', '/api/presentations')).json.presentations.find((p) => p.id === only.json.id);
+  assert.equal(onlyRow.cover.type, 'content', '응답을 받는 슬라이드가 없으면 첫 슬라이드가 표지');
+  assert.equal(onlyRow.cover.id, onlyRow.first.id);
+
+  // 예전 이름이 DB에 그대로 남아 있는 자료: 읽을 때 새 이름이 된다
+  app.db.run('UPDATE presentations SET settings=? WHERE id=?', JSON.stringify({ theme: 'lavender', qna: 'all' }), c.json.id);
+  const old = (await api('GET', `/api/presentations/${c.json.id}`)).json;
+  assert.equal(old.settings.theme, 'room');
+  assert.equal(old.settings.qna, 'all', '다른 설정은 그대로');
+  assert.equal((await api('GET', '/api/presentations')).json.presentations.find((p) => p.id === c.json.id).theme, 'room');
+
+  // 예전 이름으로 시작해 둔 진행: 서버가 다시 읽을 때 발표 화면과 참가자 화면 모두 새 이름을 받는다
+  const s = (await api('POST', `/api/presentations/${c.json.id}/sessions`, {})).json;
+  assert.equal((await view(s.id)).json.settings.theme, 'room');
+  app.db.run('UPDATE sessions SET settings=? WHERE id=?', JSON.stringify({ theme: 'plum' }), s.id);
+  const reread = new LiveSession(app.mgr, app.db.get('SELECT * FROM sessions WHERE id=?', s.id));
+  assert.equal(reread.hostView(false).settings.theme, 'night');
+  assert.equal(reread.stateFor(reread.join(tok(9901))).theme, 'night');
+  const a = await player(s.code, 1);
+  assert.equal(a.state.theme, 'room');
+
+  // 표정은 0~6 (4 놀람, 5 아쉬움, 6 환호)
+  assert.equal(AVATAR.moods, 7);
+  for (const m of [0, 3, 4, 5, 6]) assert.deepEqual((await a.profile('표정 ' + m, `27-5-${m}`)).me, { name: '표정 ' + m, avatar: `27-5-${m}` });
+  assert.equal((await a.profile('표정 7', '27-5-7')).type, 'error');
+  closeAll(a);
+  await cmd(s.id, { type: 'end' });
 });
 
 test('서버를 다시 띄워도 진행 상태와 응답이 남는다', async () => {

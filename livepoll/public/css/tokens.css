@@ -1,0 +1,189 @@
+/* ==========================================================================
+   LivePoll design tokens — FINAL  ("잉크 라인": flat colour + one thin ink keyline)
+   Load order in production:  /fonts/lineseed.css  →  tokens.css  →  ui.css  →  page css
+   Every colour, size, radius, duration used by the product is declared here.
+   Nothing in component CSS may contain a raw hex, a raw font-size or a raw duration.
+   ========================================================================== */
+
+:root {
+  /* ---- 1. font families by role -------------------------------------------------
+     One family, two weights. Both roles point at it; --font-display stays a separate
+     token so a stage-only display face can be switched on later in one line. */
+  --font-text: 'LINE Seed KR', 'Malgun Gothic', 'Apple SD Gothic Neo', sans-serif;
+  --font-display: 'LINE Seed KR', 'Malgun Gothic', 'Apple SD Gothic Neo', sans-serif;
+  --w-regular: 400;            /* labels, captions, meta, body, option text at rest */
+  --w-bold: 700;               /* question, numerals, buttons, selected option, selected tab */
+  --track-display: -.015em;    /* only on text >= 40px */
+  --track-night: .01em;        /* added to bold light-on-dark text */
+  --lh-display: 1.28;
+  --lh-text: 1.5;
+
+  /* ---- 2. chrome colours (studio + phone, 종이/컬러 룸) ---------------------------- */
+  --ink: #2b2d3a;              /* the only text/icon/keyline colour            12.6:1 on paper */
+  --on-fill: #2b2d3a;          /* text on any colour fill; never changes with theme */
+  --key-c: #2b2d3a;            /* keyline colour */
+  --fill-paper: #fffdf8;       /* the light chip that sits ON a colour fill (number badge, QR card); never changes with theme */
+  --paper: #faf5ea;            /* page */
+  --card: #fffdf8;             /* raised surface, control fill */
+  --sunken: #f1e9d9;           /* wells, tracks, segmented background */
+  --bench: #ebe2d1;            /* studio only: the editor workbench behind the slide canvas */
+  --line: #e4d9c4;             /* hairline, divider (decorative only) */
+  --outline: #8f826a;          /* edge of a quiet control                      3.5:1 on paper */
+  --text-2: #575661;           /* secondary text                               6.6:1 */
+  --text-3: #6d686e;           /* captions, placeholders                       5.0:1 */
+  --scrim: rgba(43, 45, 58, .48);
+
+  --primary: #ff8a3d;          /* the one action per view; label is --on-fill  5.8:1 */
+  --primary-hover: #f57a28;
+  --primary-press: #d9661a;
+  --primary-soft: #ffe7d1;
+
+  --good: #1e9e5a;  --good-text: #146c3d;  --good-soft: #d5f0df;  --good-fill: #6fd39b;
+  --bad: #e5484d;   --bad-text: #b3262c;   --bad-soft: #fde0dc;
+  --gold: #ffcf3f;  --gold-soft: #ffeeb8;
+  --focus: #2b2d3a;            /* focus ring colour (never tangerine: 2.2:1 on paper) */
+
+  /* ---- 3. option palette: option i has colour i on phone, stage bar, quiz tile, reveal.
+     Order is fixed and colour-blind checked (worst pair dE 14 for six options). Orange is slot 6
+     so a selected first option never looks like the primary button. ---------------- */
+  --c1: #58c9e8;  --c2: #ffd84d;  --c3: #ff6f5e;  --c4: #b79cff;
+  --c5: #b7e06a;  --c6: #ff9d42;  --c7: #5fd6b0;  --c8: #6db6ff;
+  /* soft tints (notes, recap rows, selected rows inside long lists) */
+  --c1-soft: #caecf3;  --c2-soft: #fff1c1;  --c3-soft: #ffd0c7;  --c4-soft: #e8defa;
+  --c5-soft: #e8f4cb;  --c6-soft: #ffdebe;  --c7-soft: #ccf1e1;  --c8-soft: #d0e6fa;
+  /* data-coloured TEXT and thin strokes (word cloud, line charts). >= 3.7:1 on paper, large text only */
+  --c1-text: #0b7d9e;  --c2-text: #9a6c00;  --c3-text: #d63d2b;  --c4-text: #7350d8;
+  --c5-text: #4c8410;  --c6-text: #d05a08;  --c7-text: #0a8566;  --c8-text: #2b78d8;
+
+  /* ---- 4. shape ------------------------------------------------------------------- */
+  --key: 2px;                  /* ink keyline: data marks, primary, selected */
+  --edge: 1.5px;               /* warm outline of a quiet control (colour --outline) */
+  --lift: 3px;                 /* hard shadow 0 var(--lift) 0 var(--key-c): primary button and quiz tiles only */
+  --r-8: 8px;  --r-12: 12px;  --r-16: 16px;  --r-20: 20px;  --r-28: 28px;  --r-pill: 999px;
+  --shadow-key: 0 var(--lift) 0 var(--key-c);
+  --shadow-pop: 0 6px 0 rgba(43, 45, 58, .16);       /* menus, toasts, dragged row: the only soft-ish shadow */
+  --ring: 0 0 0 2px var(--paper), 0 0 0 5px var(--focus);   /* focus: 3px ink ring with a 2px gap */
+
+  /* ---- 5. spacing (4-pt) ------------------------------------------------------------ */
+  --sp-1: 4px;  --sp-2: 8px;  --sp-3: 12px;  --sp-4: 16px;  --sp-5: 20px;
+  --sp-6: 24px; --sp-8: 32px; --sp-10: 40px; --sp-12: 48px;
+
+  /* ---- 6. type scale: phone (6 sizes) ----------------------------------------------- */
+  --ph-1: 13px;   /* caption, eyebrow, stat label               Regular only */
+  --ph-2: 15px;   /* body, hint, header name                    Regular; Bold for chips */
+  --ph-3: 17px;   /* option label, input, button                Regular / Bold when selected */
+  --ph-4: 21px;   /* long question (> 40 chars), stat value     Bold */
+  --ph-5: 25px;   /* question, scene heading                    Bold */
+  --ph-6: 44px;   /* score, final rank                          Bold */
+
+  /* ---- 7. type scale: studio (6 sizes) ---------------------------------------------- */
+  --sd-1: 12px;   /* helper, meta              Regular */
+  --sd-2: 13px;   /* field label, small button Regular */
+  --sd-3: 14px;   /* body, control text        Regular; Bold for buttons/selected */
+  --sd-4: 16px;   /* card title, section title Bold */
+  --sd-5: 20px;   /* modal title, logo word    Bold */
+  --sd-6: 28px;   /* page title, stat numeral  Bold */
+  --h-sm: 32px;  --h-md: 40px;  --h-lg: 48px;  --h-xl: 56px;   /* control heights (xl = phone footer button) */
+
+  /* ---- 8. motion -------------------------------------------------------------------- */
+  --t-press: 80ms;    /* button / tile press */
+  --t-fast: 160ms;    /* hover, focus, toggle */
+  --t-base: 260ms;    /* enter / leave of small things, sheet, modal */
+  --t-data: 600ms;    /* bars, numbers, word size */
+  --t-scene: 900ms;   /* reveal, podium rise, phone scene change */
+  --ease-out: cubic-bezier(.2, .8, .2, 1);
+  --ease-spring: cubic-bezier(.34, 1.56, .64, 1);
+  --ease-in: cubic-bezier(.5, 0, .9, .4);
+  --ease-linear: linear;       /* countdown tracks only */
+}
+
+/* ==========================================================================
+   STAGE — all sizes in --u = 1% of the height of the largest 16:9 box that fits
+   ========================================================================== */
+.stage {
+  --u: min(1vh, .5625vw);
+  /* type scale: 7 sizes. Each has a floor so 4:3 projectors never go below 2.2vh */
+  --st-mega: calc(var(--u) * 15.6);                       /* lobby headcount, collecting count */
+  --st-xl: calc(var(--u) * 12);                           /* join code, title slide, podium numeral, reveal count */
+  --st-q: calc(var(--u) * 8);                             /* question, <= 20 characters */
+  --st-q-m: calc(var(--u) * 6.4);                         /* question, 21-36 characters */
+  --st-q-l: calc(var(--u) * 5.2);                         /* question, > 36 characters (max 3 lines) */
+  --st-h: calc(var(--u) * 5.8);                           /* value numeral, tile numeral, podium name */
+  --st-label: max(calc(var(--u) * 4.3), 3.4vh);           /* option label, percentage, card text */
+  --st-body: max(calc(var(--u) * 3.2), 2.8vh);            /* bubble, URL, runner-ups, helper lines */
+  --st-small: max(calc(var(--u) * 2.4), 2.2vh);           /* eyebrow, footer, lobby names */
+  /* shape: whole pixels only (a fractional keyline renders 1px next to a 3px shadow) */
+  --st-key-w: 2px;
+  --st-lift: 3px;
+  --st-r-mark: calc(var(--u) * 2.2);                      /* bar, marker */
+  --st-r-tile: calc(var(--u) * 3);                        /* quiz tile, card, QR card */
+  --st-pad-x: calc(var(--u) * 8);
+  --st-pad-top: calc(var(--u) * 4.5);
+  --st-pad-bottom: calc(var(--u) * 3.5);
+
+  /* theme 종이 (default) */
+  --st-bg: #faf5ea;       --st-ink: #2b2d3a;     --st-ink-2: #575661;
+  --st-card: #fffdf8;     --st-sunken: #f1e9d9;  --st-line: #e4d9c4;
+  --st-key: #2b2d3a;      --st-on-fill: #2b2d3a;
+  --st-primary: #ff8a3d;  --st-join: #ff8a3d;    --st-join-ink: #2b2d3a;
+  --st-good: #6fd39b;     --st-bad: #e5484d;
+  --st-gold: #ffcf3f;     --st-silver: #58c9e8;  --st-bronze: #ff9d42;
+  --st-t1: #0b7d9e; --st-t2: #9a6c00; --st-t3: #d63d2b; --st-t4: #7350d8;
+  --st-t5: #4c8410; --st-t6: #d05a08; --st-t7: #0a8566; --st-t8: #2b78d8;   /* data-coloured text */
+}
+@media (min-width: 1700px) and (min-height: 950px) { .stage { --st-key-w: 3px; --st-lift: 4px; } }
+@media (max-width: 1100px), (max-height: 620px) { .stage { --st-lift: 2px; } }
+
+/* theme 컬러 룸: one full-bleed pastel room per slide type; marks and type unchanged */
+.theme-room .stage {
+  --st-card: #fffdf8; --st-ink-2: #4a4a57; --st-join: #fffdf8; --st-join-ink: #2b2d3a;
+  --st-t1: #2b2d3a; --st-t2: #2b2d3a; --st-t3: #2b2d3a; --st-t4: #2b2d3a;
+  --st-t5: #2b2d3a; --st-t6: #2b2d3a; --st-t7: #2b2d3a; --st-t8: #2b2d3a;   /* data text is ink in a room */
+}
+.theme-room .stage[data-room="lobby"],
+.theme-room .stage[data-room="open"]   { --st-bg: #b4ead6; --st-sunken: #a1d0c0; --st-line: #96c0b4; }
+.theme-room .stage[data-room="poll"]   { --st-bg: #bcdcff; --st-sunken: #a8c4e3; --st-line: #9cb6d4; }
+.theme-room .stage[data-room="cloud"]  { --st-bg: #ffc2d4; --st-sunken: #e1adbe; --st-line: #d0a1b2; }
+.theme-room .stage[data-room="scale"]  { --st-bg: #dccfff; --st-sunken: #c3b8e3; --st-line: #b5abd4; }
+.theme-room .stage[data-room="rank"]   { --st-bg: #ffe28f; --st-sunken: #e1c983; --st-line: #d0ba7c; }
+.theme-room .stage[data-room="quiz"]   { --st-bg: #ffcdb4; --st-sunken: #e1b7a3; --st-line: #d0aa99; }
+.theme-room .stage[data-room="qna"]    { --st-bg: #d6ee9f; --st-sunken: #bed391; --st-line: #b0c489; }
+.theme-room .stage[data-room="content"],
+.theme-room .stage[data-room="end"]    { --st-bg: #faf5ea; --st-sunken: #f1e9d9; --st-line: #e4d9c4; }
+
+/* theme 나이트: ink stage, luminous fills. The keyline is a dark lip, not a visible outline. */
+.theme-night .stage {
+  --st-bg: #1e1c2a;       --st-ink: #fbf6ec;     --st-ink-2: #b7b1c4;
+  --st-card: #2a2838;     --st-sunken: #171520;  --st-line: #45425a;
+  --st-key: #0d0c13;      --st-on-fill: #2b2d3a;
+  --st-primary: #ffb45e;  --st-join: #2a2838;    --st-join-ink: #fbf6ec;
+  --st-good: #5fd68a;     --st-bad: #ff8f7a;
+  --st-gold: #ffd866;     --st-silver: #58c9e8;  --st-bronze: #ffa94d;
+  --c1: #58c9e8; --c2: #ffd866; --c3: #ff8f7a; --c4: #b79cff;
+  --c5: #b7e06a; --c6: #ffa94d; --c7: #5fd6b0; --c8: #7ab8ff;              /* same hue per index as the light themes */
+  --st-t1: #58c9e8; --st-t2: #ffd866; --st-t3: #ff8f7a; --st-t4: #b79cff;
+  --st-t5: #b7e06a; --st-t6: #ffa94d; --st-t7: #5fd6b0; --st-t8: #7ab8ff;
+}
+
+/* ==========================================================================
+   PHONE — how the phone wears the stage theme
+   --room is the colour of the header block on question screens and of the progress line.
+   ========================================================================== */
+.phone { --room: #f1e9d9; --room-ink: #2b2d3a; }
+.theme-room .phone[data-room="poll"]  { --room: #bcdcff; }
+.theme-room .phone[data-room="cloud"] { --room: #ffc2d4; }
+.theme-room .phone[data-room="open"]  { --room: #b4ead6; }
+.theme-room .phone[data-room="scale"] { --room: #dccfff; }
+.theme-room .phone[data-room="rank"]  { --room: #ffe28f; }
+.theme-room .phone[data-room="quiz"]  { --room: #ffcdb4; }
+.theme-room .phone[data-room="qna"]   { --room: #d6ee9f; }
+.theme-night .phone {
+  --ink: #fbf6ec; --key-c: #0d0c13; --paper: #1e1c2a; --card: #2a2838; --sunken: #171520; --line: #45425a;
+  --outline: #8a84a0; --text-2: #b7b1c4; --text-3: #a39bb5; --focus: #fbf6ec;
+  --primary: #ffa04d; --primary-soft: #4a3424; --good-soft: #1f3d2c; --good-text: #7fe0a4; --bad-soft: #4a2426; --bad-text: #ff9c94; --gold-soft: #4a3f1c;
+  --c1: #58c9e8; --c2: #ffd866; --c3: #ff8f7a; --c4: #b79cff; --c5: #b7e06a; --c6: #ffa94d; --c7: #5fd6b0; --c8: #7ab8ff;
+  --room: #2a2838; --room-ink: #fbf6ec;
+  /* composite tokens must be re-declared where their parts change */
+  --shadow-key: 0 var(--lift) 0 var(--key-c);
+  --ring: 0 0 0 2px var(--paper), 0 0 0 5px var(--focus);
+}

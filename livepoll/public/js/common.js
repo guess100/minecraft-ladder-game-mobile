@@ -1,5 +1,6 @@
 'use strict';
 // 모든 화면이 함께 쓰는 도우미. 사용자 입력은 항상 textContent로만 넣는다.
+// 모양은 css/ui.css, 색·크기 토큰은 css/tokens.css에 있다.
 (function (g) {
   const $ = (s, r) => (r || document).querySelector(s);
   const $$ = (s, r) => [...(r || document).querySelectorAll(s)];
@@ -11,8 +12,13 @@
         if (v === null || v === undefined || v === false) continue;
         if (k === 'class') e.className = v;
         else if (k === 'text') e.textContent = v;
-        else if (k === 'style') Object.assign(e.style, v);
-        else if (k === 'data') Object.assign(e.dataset, v);
+        else if (k === 'style') {
+          // --c 같은 사용자 정의 속성은 setProperty로만 들어간다
+          for (const [p, val] of Object.entries(v)) {
+            if (p.startsWith('--')) e.style.setProperty(p, val);
+            else e.style[p] = val;
+          }
+        } else if (k === 'data') Object.assign(e.dataset, v);
         else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
         else if (k === 'value') e.value = v;
         else if (k === 'checked' || k === 'disabled' || k === 'selected') e[k] = !!v;
@@ -34,6 +40,7 @@
     while (node.firstChild) node.removeChild(node.firstChild);
     return node;
   };
+  const reducedMotion = () => !!(g.matchMedia && g.matchMedia('(prefers-reduced-motion: reduce)').matches);
 
   async function api(method, url, body, opts) {
     const o = opts || {};
@@ -55,29 +62,51 @@
         location.href = '/login?next=' + encodeURIComponent(location.pathname + location.search);
         return new Promise(() => {});
       }
-      const err = new Error((data && data.error) || '요청을 처리하지 못했습니다.');
+      const err = new Error((data && data.error) || '요청을 처리하지 못했어요. 잠시 뒤에 다시 해 주세요.');
       err.status = res.status;
       throw err;
     }
     return data;
   }
 
-  // ---------- 아이콘 (직접 그린 선 아이콘, 24x24) ----------
+  // ---------- 아이콘 (직접 그린 선 아이콘, 24 격자, 선 굵기 2, 둥근 끝) ----------
   const ICONS = {
+    // 시안(잉크 라인)에서 새로 그린 것
+    check: '<path d="M5 12.5l4.6 4.6L19 7.6"/>',
+    play: '<path d="M8 5.5v13l10.5-6.5z" fill="currentColor"/>',
     plus: '<path d="M12 5v14M5 12h14"/>',
-    x: '<path d="M6 6l12 12M18 6L6 18"/>',
-    check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
-    left: '<path d="M15 6l-6 6 6 6"/>',
-    right: '<path d="M9 6l6 6-6 6"/>',
-    down: '<path d="M6 9l6 6 6-6"/>',
-    up: '<path d="M6 15l6-6 6 6"/>',
+    more: '<circle cx="5.5" cy="12" r="1.2" fill="currentColor"/><circle cx="12" cy="12" r="1.2" fill="currentColor"/><circle cx="18.5" cy="12" r="1.2" fill="currentColor"/>',
+    left: '<path d="M14.5 5.5L8 12l6.5 6.5"/>',
+    back: '<path d="M14.5 5.5L8 12l6.5 6.5"/>',
+    right: '<path d="M9.5 5.5L16 12l-6.5 6.5"/>',
+    down: '<path d="M6 9.5l6 6 6-6"/>',
+    up: '<path d="M6 14.5l6-6 6 6"/>',
+    copy: '<rect x="8.5" y="8.5" width="11" height="11" rx="2.5"/><path d="M15.5 8.5v-2a2 2 0 00-2-2h-7a2 2 0 00-2 2v7a2 2 0 002 2h2"/>',
+    trash: '<path d="M4.5 7h15M9.5 7V5a1 1 0 011-1h3a1 1 0 011 1v2M6.5 7l.8 11.2a2 2 0 002 1.8h5.4a2 2 0 002-1.8L17.5 7"/>',
+    eye: '<path d="M2.5 12s3.5-6.5 9.5-6.5S21.5 12 21.5 12s-3.5 6.5-9.5 6.5S2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/>',
+    eyeOff: '<path d="M4 4l16 16M9.9 5.8A9.6 9.6 0 0112 5.5c6 0 9.5 6.5 9.5 6.5a16 16 0 01-3 3.7M6.3 7.7A15.6 15.6 0 002.5 12s3.5 6.5 9.5 6.5a9.4 9.4 0 003.6-.7"/><path d="M9.8 10a2.8 2.8 0 004.2 3.7"/>',
+    chat: '<path d="M4 6.5A2.5 2.5 0 016.5 4h11A2.5 2.5 0 0120 6.5v7a2.5 2.5 0 01-2.5 2.5H11l-4.5 4v-4A2.5 2.5 0 014 13.5z"/>',
+    dice: '<rect x="4" y="4" width="16" height="16" rx="4"/><circle cx="9" cy="9" r="1.1" fill="currentColor"/><circle cx="15" cy="15" r="1.1" fill="currentColor"/><circle cx="15" cy="9" r="1.1" fill="currentColor"/><circle cx="9" cy="15" r="1.1" fill="currentColor"/>',
+    x: '<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>',
+    pencil: '<path d="M4.5 19.5l1-4L16 5a2.1 2.1 0 013 3L8.5 18.5z"/>',
+    edit: '<path d="M4.5 19.5l1-4L16 5a2.1 2.1 0 013 3L8.5 18.5z"/>',
+    tpl: '<rect x="4" y="4" width="7" height="7" rx="2"/><rect x="13" y="4" width="7" height="7" rx="2"/><rect x="4" y="13" width="7" height="7" rx="2"/><path d="M16.5 13.5v6M13.5 16.5h6"/>',
+    cloudOk: '<path d="M7 18.5a4.5 4.5 0 01-.6-8.960A6 6 0 0118 10.5a4 4 0 01-.5 8z"/><path d="M9.5 13.5l2 2 3.5-3.5"/>',
+    grip: '<circle cx="9" cy="7" r="1.2" fill="currentColor"/><circle cx="15" cy="7" r="1.2" fill="currentColor"/><circle cx="9" cy="12" r="1.2" fill="currentColor"/><circle cx="15" cy="12" r="1.2" fill="currentColor"/><circle cx="9" cy="17" r="1.2" fill="currentColor"/><circle cx="15" cy="17" r="1.2" fill="currentColor"/>',
+    gear: '<circle cx="12" cy="12" r="3"/><path d="M12 3.5v2.2M12 18.3v2.2M3.5 12h2.2M18.3 12h2.2M6 6l1.6 1.6M16.4 16.4L18 18M6 18l1.6-1.6M16.4 7.6L18 6"/>',
+    clock: '<circle cx="12" cy="12" r="8"/><path d="M12 7.5V12l3 2"/>',
+    stop: '<rect x="6.5" y="6.5" width="11" height="11" rx="2.5"/>',
+    table: '<rect x="4" y="5" width="16" height="14" rx="2.5"/><path d="M4 10h16M4 14.5h16M10 10v9"/>',
+    download: '<path d="M12 4.5v10M7.5 10.5l4.5 4.5 4.5-4.5M5 19h14"/>',
+    print: '<path d="M7.5 8V4.5h9V8M7.5 16.5H6A2 2 0 014 14.5V10a2 2 0 012-2h12a2 2 0 012 2v4.5a2 2 0 01-2 2h-1.5"/><rect x="7.5" y="13.5" width="9" height="6" rx="1"/>',
+    link: '<path d="M10 14a4 4 0 005.7 0l3-3a4 4 0 00-5.7-5.7l-1 1M14 10a4 4 0 00-5.7 0l-3 3a4 4 0 005.7 5.7l1-1"/>',
+    thumb: '<path d="M8.5 10.5l3-5.8a1.8 1.8 0 013.3 1.2l-.6 3.3h4a1.9 1.9 0 011.9 2.3l-1 5.4a2.1 2.1 0 01-2.1 1.7H8.5zM4 10.5h4.5v8.1H4z"/>',
+    arrowUp: '<path d="M12 19V5.5M6.5 11L12 5.5l5.5 5.5"/>',
+    arrowDown: '<path d="M12 5v13.5M6.5 13l5.5 5.5 5.5-5.5"/>',
+    phone: '<rect x="7" y="3.5" width="10" height="17" rx="2.5"/><path d="M11 17.5h2"/>',
+    // 그 밖의 아이콘
     arrowLeft: '<path d="M19 12H5M11 6l-6 6 6 6"/>',
     arrowRight: '<path d="M5 12h14M13 6l6 6-6 6"/>',
-    play: '<path d="M8 5.2v13.6a.6.6 0 00.9.5l11-6.8a.6.6 0 000-1L8.9 4.7a.6.6 0 00-.9.5z" fill="currentColor" stroke="none"/>',
-    trash: '<path d="M4 7h16M9.5 7V4.5h5V7M6.5 7l1 12.5h9l1-12.5M10 11v5M14 11v5"/>',
-    copy: '<rect x="9" y="9" width="11" height="11" rx="2.5"/><path d="M5 15V6.5A2.5 2.5 0 017.5 4H15"/>',
-    eye: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/>',
-    eyeOff: '<path d="M3.5 3.5l17 17M10.2 6A9 9 0 0112 5.8c6 0 9.5 6.2 9.5 6.2a17 17 0 01-3 3.7M6.6 7.7A16 16 0 002.5 12S6 18.2 12 18.2a9 9 0 003.8-.8M9.9 9.9a3 3 0 004.2 4.2"/>',
     lock: '<rect x="5" y="11" width="14" height="9.5" rx="2.5"/><path d="M8 11V8a4 4 0 018 0v3"/>',
     unlock: '<rect x="5" y="11" width="14" height="9.5" rx="2.5"/><path d="M8 11V8a4 4 0 017.6-1.7"/>',
     timer: '<circle cx="12" cy="13.5" r="7.5"/><path d="M12 9.5v4l2.5 2M9.5 2.8h5"/>',
@@ -86,83 +115,119 @@
     keyboard: '<rect x="2.5" y="6" width="19" height="12" rx="2.5"/><path d="M6.5 10h.01M10 10h.01M13.5 10h.01M17 10h.01M8 14h8"/>',
     users: '<circle cx="9" cy="8.5" r="3.2"/><path d="M3 19.5c0-3.2 2.7-5.5 6-5.5s6 2.3 6 5.5M16 5.6a3.2 3.2 0 010 5.8M17.5 14.2c2 .6 3.5 2.4 3.5 5.3"/>',
     user: '<circle cx="12" cy="8.5" r="3.6"/><path d="M5 20c0-3.6 3.1-6 7-6s7 2.4 7 6"/>',
-    chat: '<path d="M4.5 5h15a1 1 0 011 1v9.5a1 1 0 01-1 1H10l-4.5 3.5v-3.5h-1a1 1 0 01-1-1V6a1 1 0 011-1z"/>',
     help: '<circle cx="12" cy="12" r="9"/><path d="M9.6 9.3a2.5 2.5 0 114 2c-.9.6-1.6 1.1-1.6 2.3M12 16.9h.01"/>',
     sliders: '<path d="M4 7h8.5M17.5 7H20M4 17h2.5M11.5 17H20"/><circle cx="15" cy="7" r="2.3"/><circle cx="9" cy="17" r="2.3"/>',
-    more: '<path d="M6 12h.01M12 12h.01M18 12h.01" stroke-width="3"/>',
-    download: '<path d="M12 4v11M7 10.5l5 5 5-5M5 19.5h14"/>',
     image: '<rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M3.5 16l5-5 4 4 2.5-2.5 5.5 5"/><circle cx="9" cy="9.5" r="1.4"/>',
-    grip: '<path d="M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01" stroke-width="2.6"/>',
     logout: '<path d="M14 4h4a1 1 0 011 1v14a1 1 0 01-1 1h-4M10 8l-4 4 4 4M6 12h10"/>',
     reset: '<path d="M4.5 12a7.5 7.5 0 0112.9-5.2L19.5 9M19.5 4.5V9H15"/><path d="M19.5 12a7.5 7.5 0 01-12.9 5.2L4.5 15M4.5 19.5V15H9"/>',
-    star: '<path d="M12 3.6l2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z" fill="currentColor"/>',
-    phone: '<rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18h2"/>',
-    dice: '<rect x="4" y="4" width="16" height="16" rx="4"/><path d="M8.5 8.5h.01M15.5 15.5h.01M12 12h.01M15.5 8.5h.01M8.5 15.5h.01" stroke-width="2.6"/>',
+    star: '<path d="M12 2.8l2.7 5.9 6.4.7-4.8 4.3 1.4 6.3L12 16.8 6.3 20l1.4-6.3L2.9 9.4l6.4-.7z" fill="currentColor"/>',
     sparkle: '<path d="M12 3.5l1.8 5.2 5.2 1.8-5.2 1.8L12 17.5l-1.8-5.2L5 10.5l5.2-1.8zM18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z"/>',
     palette: '<path d="M12 3.5a8.5 8.5 0 100 17c1.4 0 2-.8 2-1.8 0-1.6-1.2-1.7-1.2-3 0-1 .8-1.7 1.9-1.7H17a3.5 3.5 0 003.5-3.5c0-3.9-3.8-7-8.5-7z"/><path d="M7.5 12h.01M9.5 8h.01M14 7h.01" stroke-width="2.6"/>',
     note: '<path d="M6 3.5h12a1 1 0 011 1v15a1 1 0 01-1 1H6a1 1 0 01-1-1v-15a1 1 0 011-1zM8.5 8.5h7M8.5 12h7M8.5 15.5h4"/>',
-    pencil: '<path d="M4 20l1-4.5L16.3 4.2a1.5 1.5 0 012.1 0l1.4 1.4a1.5 1.5 0 010 2.1L8.5 19zM14.5 6l3.5 3.5"/>',
-    link: '<path d="M10 14a4 4 0 005.7 0l3-3a4 4 0 00-5.700-5.700l-1 1M14 10a4 4 0 00-5.700 0l-3 3a4 4 0 005.700 5.700l1-1"/>',
-    blank: '<rect x="3.5" y="5" width="17" height="12" rx="2"/><path d="M8.5 20.500h7M12 17v3.500"/>',
-    flask: '<path d="M9.5 3.5h5M10.5 3.5v6L5 18.500a1.500 1.500 0 001.300 2.200h11.400a1.500 1.500 0 001.300-2.200L13.500 9.500v-6M7.500 15h9"/>',
-    heart: '<path d="M12 20.300S3.500 15 3.500 9.200A4.700 4.700 0 0112 6.800a4.700 4.700 0 018.500 2.400C20.500 15 12 20.300 12 20.300z"/>',
-    trophy: '<path d="M7.500 4h9v5a4.500 4.500 0 01-9 0zM7.500 6H4.500a3 3 0 003.500 4M16.500 6h3a3 3 0 01-3.500 4M12 13.500v4M8.500 20.500h7M10 17.500h4"/>',
+    blank: '<rect x="3.5" y="5" width="17" height="12" rx="2"/><path d="M8.5 20.5h7M12 17v3.5"/>',
+    flask: '<path d="M9.5 3.5h5M10.5 3.5v6L5 18.5a1.5 1.5 0 001.3 2.2h11.4a1.5 1.5 0 001.3-2.2L13.5 9.5v-6M7.5 15h9"/>',
+    heart: '<path d="M12 20.3S3.5 15 3.5 9.2A4.7 4.7 0 0112 6.8a4.7 4.7 0 018.5 2.4C20.5 15 12 20.3 12 20.3z"/>',
+    trophy: '<path d="M7.5 4h9v5a4.5 4.5 0 01-9 0zM7.5 6H4.5a3 3 0 003.5 4M16.5 6h3a3 3 0 01-3.5 4M12 13.5v4M8.5 20.5h7M10 17.5h4"/>',
+    alert: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.8v5M12 16.2v.1"/>',
     // 질문 유형
     tChoice: '<path d="M5 20V11M10 20V4M15 20v-7M20 20v-4" stroke-width="3"/>',
-    tWordcloud: '<path d="M7 18.500a4.500 4.500 0 01-.500-9A6 6 0 0118 8.500a4.800 4.800 0 01-.500 9.600z"/><path d="M9 14h6M10.500 11h3"/>',
-    tOpen: '<path d="M4.500 5h15a1 1 0 011 1v9.500a1 1 0 01-1 1H10l-4.500 3.500v-3.500h-1a1 1 0 01-1-1V6a1 1 0 011-1zM8 9.500h8M8 12.500h5"/>',
-    tScale: '<path d="M4 8h16M4 16h16"/><circle cx="15" cy="8" r="2.600" fill="currentColor"/><circle cx="8" cy="16" r="2.600" fill="currentColor"/>',
-    tRanking: '<path d="M10 6.500h10M10 12h10M10 17.500h10M4 5.500l1.500-1v4M4 11h2.500L4 14h2.500M4 16.500h2.500l-1.300 1.500c1.800 0 1.800 2.500-1.200 2"/>',
-    tPoints: '<circle cx="12" cy="12" r="8.500"/><path d="M9 9.500l1.500-1v7M13.500 10.500c0-2.600 3.500-2.600 3.500 0v3c0 2.600-3.500 2.600-3.500 0z" stroke-width="1.700"/>',
-    tGrid: '<rect x="4" y="4" width="16" height="16" rx="2.500"/><path d="M12 4v16M4 12h16"/><circle cx="15.800" cy="8.200" r="1.300" fill="currentColor"/><circle cx="8" cy="15" r="1.300" fill="currentColor"/>',
-    tPin: '<path d="M12 21s6.500-5.600 6.500-10.700a6.500 6.500 0 10-13 0C5.500 15.400 12 21 12 21z"/><circle cx="12" cy="10.200" r="2.400"/>',
-    tNumber: '<path d="M9 4l-2 16M17 4l-2 16M4.500 9h16M3.500 15h16"/>',
-    tQuiz: '<path d="M7.500 4h9v5a4.500 4.500 0 01-9 0zM7.500 6H4.500a3 3 0 003.500 4M16.500 6h3a3 3 0 01-3.500 4M12 13.500v4M8.500 20.500h7M10 17.500h4"/>',
-    tQna: '<path d="M3.500 5h11a1 1 0 011 1v6.500a1 1 0 01-1 1H8l-3.500 2.800V13.500h-1a1 1 0 01-1-1V6a1 1 0 011-1zM18 9.500h2.500a1 1 0 011 1V17a1 1 0 01-1 1h-1v2.500L16.500 18H12"/>',
+    tWordcloud: '<path d="M7 18.5a4.5 4.5 0 01-.5-9A6 6 0 0118 8.5a4.8 4.8 0 01-.5 9.6z"/><path d="M9 14h6M10.5 11h3"/>',
+    tOpen: '<path d="M4.5 5h15a1 1 0 011 1v9.5a1 1 0 01-1 1H10l-4.5 3.5v-3.5h-1a1 1 0 01-1-1V6a1 1 0 011-1zM8 9.5h8M8 12.5h5"/>',
+    tScale: '<path d="M4 8h16M4 16h16"/><circle cx="15" cy="8" r="2.6" fill="currentColor"/><circle cx="8" cy="16" r="2.6" fill="currentColor"/>',
+    tRanking: '<path d="M10 6.5h10M10 12h10M10 17.5h10M4 5.5l1.5-1v4M4 11h2.5L4 14h2.5M4 16.5h2.5l-1.3 1.5c1.8 0 1.8 2.5-1.2 2"/>',
+    tPoints: '<circle cx="12" cy="12" r="8.5"/><path d="M9 9.5l1.5-1v7M13.5 10.5c0-2.6 3.5-2.6 3.5 0v3c0 2.6-3.5 2.6-3.5 0z" stroke-width="1.7"/>',
+    tGrid: '<rect x="4" y="4" width="16" height="16" rx="2.5"/><path d="M12 4v16M4 12h16"/><circle cx="15.8" cy="8.2" r="1.3" fill="currentColor"/><circle cx="8" cy="15" r="1.3" fill="currentColor"/>',
+    tPin: '<path d="M12 21s6.5-5.6 6.5-10.7a6.5 6.5 0 10-13 0C5.5 15.4 12 21 12 21z"/><circle cx="12" cy="10.2" r="2.4"/>',
+    tNumber: '<path d="M9 4l-2 16M17 4l-2 16M4.5 9h16M3.5 15h16"/>',
+    tQuiz: '<path d="M7.5 4h9v5a4.5 4.5 0 01-9 0zM7.5 6H4.5a3 3 0 003.5 4M16.5 6h3a3 3 0 01-3.5 4M12 13.5v4M8.5 20.5h7M10 17.5h4"/>',
+    tQna: '<path d="M3.5 5h11a1 1 0 011 1v6.5a1 1 0 01-1 1H8l-3.5 2.8V13.5h-1a1 1 0 01-1-1V6a1 1 0 011-1zM18 9.5h2.5a1 1 0 011 1V17a1 1 0 01-1 1h-1v2.5L16.5 18H12"/>',
     tContent: '<path d="M5 6h14M5 11h14M5 16h9"/>',
   };
+  // 예전 이름·시안 이름 어느 쪽으로 불러도 같은 그림이 나온다
+  const ICON_ALIAS = { eyeoff: 'eyeOff', cloudok: 'cloudOk', dl: 'download', arrowup: 'arrowUp', arrowdn: 'arrowDown', close: 'x', settings: 'gear', menu: 'more' };
+  const SVG_HEAD = 'fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"';
   function icon(name, size) {
     const span = document.createElement('span');
     span.className = 'ic';
     const s = size || 20;
     // 아이콘 그림은 위 상수로만 만들어지므로 innerHTML을 써도 안전하다.
-    span.innerHTML = `<svg viewBox="0 0 24 24" width="${s}" height="${s}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ''}</svg>`;
+    span.innerHTML = `<svg viewBox="0 0 24 24" width="${s}" height="${s}" ${SVG_HEAD}>${ICONS[name] || ICONS[ICON_ALIAS[name]] || ''}</svg>`;
     return span;
   }
+  // 상수로만 된 SVG 문자열을 요소로 바꾼다.
+  function svgEl(markup, size) {
+    const t = document.createElement('span');
+    t.innerHTML = markup;
+    const s = t.firstChild;
+    if (size) {
+      s.setAttribute('width', size);
+      s.setAttribute('height', size);
+    }
+    s.setAttribute('aria-hidden', 'true');
+    return s;
+  }
 
-  // ---------- 반응 아이콘 (색이 있는 그림) ----------
-  const REACTIONS = {
-    heart: { label: '좋아요', svg: '<path d="M16 27.500S4.500 20.300 4.500 12.200A6.400 6.400 0 0116 8.600a6.400 6.400 0 0111.500 3.600C27.500 20.300 16 27.500 16 27.500z" fill="#ff5c7a"/><path d="M9.500 9.800c-1.600.700-2.500 2.200-2.400 4" fill="none" stroke="#fff" stroke-width="1.800" stroke-linecap="round" opacity=".7"/>' },
-    up: { label: '찬성', svg: '<rect x="4" y="14" width="6" height="13" rx="2" fill="#f0a020"/><path d="M10 15l5-10c2 0 3.400 1.400 3.400 3.400V13h6.200c1.700 0 2.900 1.500 2.600 3.200l-1.500 8.400c-.300 1.400-1.500 2.400-2.900 2.400H10z" fill="#ffc83d"/>' },
-    down: { label: '반대', svg: '<g transform="rotate(180 16 16)"><rect x="4" y="14" width="6" height="13" rx="2" fill="#f0a020"/><path d="M10 15l5-10c2 0 3.400 1.400 3.400 3.400V13h6.200c1.700 0 2.900 1.500 2.600 3.200l-1.500 8.400c-.300 1.400-1.500 2.400-2.900 2.400H10z" fill="#ffc83d"/></g>' },
-    question: { label: '궁금해요', svg: '<circle cx="16" cy="16" r="12.500" fill="#4d8df7"/><path d="M12.300 12.600a3.800 3.800 0 116 3.100c-1.400 1-2.300 1.700-2.300 3.400" fill="none" stroke="#fff" stroke-width="2.800" stroke-linecap="round"/><circle cx="16" cy="23" r="1.700" fill="#fff"/>' },
-    cat: { label: '야옹', svg: '<path d="M5 13L6 3.500 13.500 9zM27 13L26 3.500 18.500 9z" fill="#f5a65b"/><ellipse cx="16" cy="17.500" rx="12" ry="10.500" fill="#f5a65b"/><circle cx="11.500" cy="16" r="1.700" fill="#2b2d3a"/><circle cx="20.500" cy="16" r="1.700" fill="#2b2d3a"/><path d="M14.900 19.200h2.200l-1.100 1.300z" fill="#e8637a"/><path d="M13 21.500q1.500 2 3 .200q1.500 1.800 3-.200" fill="none" stroke="#2b2d3a" stroke-width="1.300" stroke-linecap="round"/>' },
+  // ---------- 로고: 말풍선 모양의 캐릭터 얼굴 ----------
+  const LOGO = '<svg class="logo" viewBox="0 0 40 40"><path d="M20 3.5c9.4 0 16.5 6.3 16.5 15S29.4 33.5 20 33.5c-1.9 0-3.7-.26-5.4-.75L6.8 36.6l1.7-7.3C5.4 26.6 3.5 22.8 3.5 18.5c0-8.7 7.1-15 16.5-15z" fill="#ff8a3d" stroke="#2b2d3a" stroke-width="2.4" stroke-linejoin="round"/><ellipse cx="10.5" cy="22" rx="2.6" ry="1.7" fill="#ff5f7a" opacity=".6"/><ellipse cx="29.5" cy="22" rx="2.6" ry="1.7" fill="#ff5f7a" opacity=".6"/><circle cx="14.5" cy="16.8" r="2.5" fill="#2b2d3a"/><circle cx="25.5" cy="16.8" r="2.5" fill="#2b2d3a"/><circle cx="13.7" cy="15.9" r=".85" fill="#fff"/><circle cx="24.7" cy="15.9" r=".85" fill="#fff"/><path d="M15.8 23q4.2 3.8 8.4 0" fill="none" stroke="#2b2d3a" stroke-width="2.4" stroke-linecap="round"/></svg>';
+  const logo = (size) => svgEl(LOGO, size);
+  // 왕관(시상대 1위, 최종 순위 1~3위). viewBox 44×32
+  const CROWN = '<svg class="crown" viewBox="0 0 44 32"><path d="M6 27L3 9l10.5 7.5L22 3l8.5 13.5L41 9l-3 18z" fill="#ffcf3f" stroke="#2b2d3a" stroke-width="2.2" stroke-linejoin="round"/><circle cx="22" cy="20" r="2.6" fill="#ff6f5e" stroke="#2b2d3a" stroke-width="1.6"/></svg>';
+  const crown = (size) => {
+    const s = svgEl(CROWN);
+    if (size) {
+      s.setAttribute('width', size);
+      s.setAttribute('height', Math.round((size * 32) / 44));
+    }
+    return s;
   };
+  // 진행자 캐릭터(반짝이는 별). 질문을 건네고, 기다리고, 빈 화면을 지킨다.
+  const HOST = '20-0-3';
+
+  // ---------- 반응 그림 (잉크 선이 있는 다섯 가지) ----------
+  // 서버와 저장된 설정이 쓰는 이름(heart·up·down·question·cat)은 그대로 두고 그림과 뜻만 새로 정했다.
+  const REACTIONS = {
+    heart: { label: '하트', glyph: 'heart', svg: '<path d="M12 20.3s-8-4.7-8-10.4A4.4 4.4 0 0112 7.4a4.4 4.4 0 018 2.5c0 5.7-8 10.4-8 10.4z" fill="#ff6f5e" stroke="#2b2d3a" stroke-width="1.6" stroke-linejoin="round"/>' },
+    up: { label: '최고예요', glyph: 'thumb', svg: '<path d="M8 10.5l3.2-6.2a1.9 1.9 0 013.5 1.3l-.6 3.4h4.3a2 2 0 012 2.4l-1.1 5.8a2.2 2.2 0 01-2.2 1.8H8z" fill="#ffd84d" stroke="#2b2d3a" stroke-width="1.6" stroke-linejoin="round"/><rect x="3.5" y="10.5" width="4.5" height="8.5" rx="1.3" fill="#fffdf8" stroke="#2b2d3a" stroke-width="1.6"/>' },
+    down: { label: '웃겨요', glyph: 'laugh', svg: '<circle cx="12" cy="12" r="9" fill="#ffd84d" stroke="#2b2d3a" stroke-width="1.6"/><path d="M7.2 10.2q1.5-2 3 0M13.8 10.2q1.5-2 3 0" fill="none" stroke="#2b2d3a" stroke-width="1.6" stroke-linecap="round"/><path d="M7.6 13.2h8.8a4.4 4.4 0 01-8.8 0z" fill="#2b2d3a"/>' },
+    question: { label: '놀라워요', glyph: 'wow', svg: '<circle cx="12" cy="12" r="9" fill="#58c9e8" stroke="#2b2d3a" stroke-width="1.6"/><circle cx="8.8" cy="9.8" r="1.3" fill="#2b2d3a"/><circle cx="15.2" cy="9.8" r="1.3" fill="#2b2d3a"/><ellipse cx="12" cy="15" rx="2.2" ry="2.8" fill="#2b2d3a"/>' },
+    cat: { label: '박수', glyph: 'clap', svg: '<path d="M9 20.5c-3 0-5-2.2-5-5V9.8a1.5 1.5 0 013 0V8a1.5 1.5 0 013 0V7a1.5 1.5 0 013 0v1.5a1.5 1.5 0 013 0v6c0 3.5-2 6-5.5 6z" fill="#b79cff" stroke="#2b2d3a" stroke-width="1.6" stroke-linejoin="round"/><path d="M17.5 4l.8-1.8M19.8 6l1.7-.9M20.3 9h1.9" stroke="#2b2d3a" stroke-width="1.6" stroke-linecap="round" fill="none"/>' },
+  };
+  const REACTION_ALIAS = { thumb: 'up', laugh: 'down', wow: 'question', clap: 'cat' };
   function reactionIcon(kind, size) {
     const span = document.createElement('span');
     span.className = 'rx-ic';
     const s = size || 28;
-    span.innerHTML = `<svg viewBox="0 0 32 32" width="${s}" height="${s}" aria-hidden="true">${(REACTIONS[kind] || REACTIONS.heart).svg}</svg>`;
+    const r = REACTIONS[kind] || REACTIONS[REACTION_ALIAS[kind]] || REACTIONS.heart;
+    span.innerHTML = `<svg viewBox="0 0 24 24" width="${s}" height="${s}" aria-hidden="true">${r.svg}</svg>`;
     return span;
   }
 
-  // ---------- 알림·대화창 ----------
+  // ---------- 알림: 한 번에 하나 ----------
   let toastWrap;
+  let toastTimer = 0;
   function toast(msg, bad) {
-    if (!toastWrap) toastWrap = document.body.appendChild(el('div', { class: 'toast-wrap', role: 'status', 'aria-live': 'polite' }));
-    const t = toastWrap.appendChild(el('div', { class: 'toast' + (bad ? ' bad' : '') }, icon(bad ? 'x' : 'check', 18), el('span', { text: msg })));
-    setTimeout(() => {
+    if (!toastWrap || !toastWrap.isConnected) toastWrap = document.body.appendChild(el('div', { class: 'toast-wrap', role: 'status', 'aria-live': 'polite' }));
+    clearTimeout(toastTimer);
+    clear(toastWrap);
+    const t = toastWrap.appendChild(el('div', { class: 'toast' + (bad ? ' bad' : '') }, icon(bad ? 'alert' : 'check', 18), el('span', { text: msg })));
+    toastTimer = setTimeout(() => {
       t.classList.add('out');
-      setTimeout(() => t.remove(), 250);
-    }, bad ? 5000 : 2600);
+      setTimeout(() => t.remove(), 200);
+    }, bad ? 4000 : 2400);
+    return t;
   }
-  // 작은 대화창. content는 요소(들), buttons는 [{label, kind, value, autofocus}].
+
+  // ---------- 대화창 ----------
+  // content는 요소(들), buttons는 [{label, kind, value, autofocus}]. 닫히면 고른 버튼의 value(그냥 닫으면 null)로 끝나는 Promise.
+  // kind: 'primary'(하나만) · 'danger' · 'quiet' · ''. 중요한 버튼이 있으면 나머지는 조용한 버튼으로 그린다.
+  // opts: {wide, confirm, onOpen(close), parent}
   function modal(title, content, buttons, opts) {
     return new Promise((resolve) => {
       const o = opts || {};
       const close = (v) => {
         document.removeEventListener('keydown', onKey, true);
         // 사라지는 동안 안쪽 버튼이 키 입력을 가로채지 않게 초점을 풀어 둔다.
+        // (닫은 뒤 초점을 연 버튼으로 되돌리지 않는다: 발표 화면에서는 Space·Enter가 곧 진행 단축키다.)
         if (back.contains(document.activeElement)) document.activeElement.blur();
         back.style.pointerEvents = 'none';
         back.classList.add('out');
@@ -175,20 +240,86 @@
           close(null);
         }
       };
-      const box = el('div', { class: 'modal' + (o.wide ? ' wide' : ''), role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
-        el('div', { class: 'modal-head' }, el('h2', { text: title }), el('button', { class: 'icon-btn', 'aria-label': '닫기', onclick: () => close(null) }, icon('x'))),
+      const list = (buttons || []).filter(Boolean);
+      const strong = list.some((b) => /\b(primary|danger)\b/.test(b.kind || ''));
+      const kindOf = (b) => (b.kind ? b.kind : strong ? 'quiet' : '');
+      const box = el('div', { class: 'modal' + (o.wide ? ' wide' : '') + (o.confirm ? ' confirm' : ''), role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
+        el('div', { class: 'modal-head' }, el('h2', { text: title }), el('button', { class: 'icon-btn', type: 'button', 'aria-label': '닫기', onclick: () => close(null) }, icon('x'))),
         el('div', { class: 'modal-body' }, content),
-        buttons && buttons.length ? el('div', { class: 'modal-foot' }, buttons.map((b) => el('button', { class: 'btn ' + (b.kind || ''), text: b.label, 'data-autofocus': b.autofocus, onclick: () => close(typeof b.value === 'function' ? b.value() : b.value) }))) : null);
-      const back = el('div', { class: 'modal-back', onmousedown: (e) => e.target === back && close(null) }, box);
-      document.body.appendChild(back);
+        list.length ? el('div', { class: 'modal-foot' }, list.map((b) => el('button', { class: 'btn ' + kindOf(b), type: 'button', text: b.label, 'data-autofocus': b.autofocus, onclick: () => close(typeof b.value === 'function' ? b.value() : b.value) }))) : null);
+      const back = el('div', { class: 'modal-back scrim', onmousedown: (e) => e.target === back && close(null) }, box);
+      (o.parent || document.body).appendChild(back);
       document.addEventListener('keydown', onKey, true);
       const focus = box.querySelector('[data-autofocus]') || box.querySelector('input, textarea, select, .btn.primary');
       if (focus) focus.focus();
       if (o.onOpen) o.onOpen(close);
     });
   }
+  // 확인 대화창: 한 문장 + 결과 한 줄. 지우는 일은 .btn.danger로 그리고, 그때 처음 초점은 취소에 둔다.
   const confirmBox = (title, text, okLabel, danger) => modal(title, el('p', { class: 'muted', text, style: { whiteSpace: 'pre-line' } }),
-    [{ label: '취소', value: false }, { label: okLabel || '확인', kind: danger ? 'danger solid' : 'primary', value: true, autofocus: true }]).then((v) => !!v);
+    [{ label: '취소', kind: 'quiet', value: false, autofocus: !!danger }, { label: okLabel || '확인', kind: danger ? 'danger' : 'primary', value: true, autofocus: !danger }], { confirm: true }).then((v) => !!v);
+
+  // ---------- 아래에서 올라오는 시트 (휴대폰 Q&A, 이름 바꾸기, 리모컨 도구) ----------
+  // sheet(title, content, opts) → { back, el, body, close(value), done(Promise) }
+  // opts: {foot(요소), onClose(value), parent, label}. 바깥을 누르거나, 80px 넘게 끌어내리거나, Esc를 누르면 닫힌다.
+  function sheet(title, content, opts) {
+    const o = opts || {};
+    const before = document.activeElement;
+    let finish;
+    let closed = false;
+    const done = new Promise((r) => { finish = r; });
+    const close = (v) => {
+      if (closed) return;
+      closed = true;
+      document.removeEventListener('keydown', onKey, true);
+      if (back.contains(document.activeElement)) document.activeElement.blur();
+      back.style.pointerEvents = 'none';
+      back.classList.add('out');
+      box.style.transform = '';
+      box.classList.add('out');
+      setTimeout(() => back.remove(), reducedMotion() ? 0 : 260);
+      if (before && before.isConnected && before !== document.body && typeof before.focus === 'function') before.focus({ preventScroll: true });
+      if (o.onClose) o.onClose(v === undefined ? null : v);
+      finish(v === undefined ? null : v);
+    };
+    const onKey = (e) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        close(null);
+      }
+    };
+    const body = el('div', { class: 'sheet-body' }, content);
+    const head = el('div', { class: 'sheet-head' }, el('h2', { text: title }), el('button', { class: 'icon-btn', type: 'button', 'aria-label': '닫기', onclick: () => close(null) }, icon('x')));
+    const box = el('div', { class: 'sheet', role: 'dialog', 'aria-modal': 'true', 'aria-label': o.label || title }, head, body, o.foot ? el('div', { class: 'sheet-foot' }, o.foot) : null);
+    const back = el('div', { class: 'sheet-back scrim', onmousedown: (e) => e.target === back && close(null) }, box);
+    // 머리 부분을 잡고 끌어내리기
+    let startY = null;
+    let dy = 0;
+    head.addEventListener('pointerdown', (e) => {
+      if (e.target.closest('button')) return;
+      startY = e.clientY;
+      dy = 0;
+      box.style.transition = 'none';
+      head.setPointerCapture(e.pointerId);
+    });
+    head.addEventListener('pointermove', (e) => {
+      if (startY === null) return;
+      dy = Math.max(0, e.clientY - startY);
+      box.style.transform = `translateY(${dy}px)`;
+    });
+    const drop = () => {
+      if (startY === null) return;
+      startY = null;
+      box.style.transition = '';
+      if (dy > 80) close(null);
+      else box.style.transform = '';
+    };
+    head.addEventListener('pointerup', drop);
+    head.addEventListener('pointercancel', drop);
+    (o.parent || document.body).appendChild(back);
+    document.addEventListener('keydown', onKey, true);
+    return { back, el: box, body, close, done };
+  }
 
   // 발표 시작. 같은 자료로 진행 중인 발표가 있으면 이어서 할지 새로 시작할지 묻는다.
   // 시작할 수 없는 자료면 이유를 보여 주고, onFix가 있으면 "편집하러 가기"를 함께 보인다.
@@ -197,13 +328,15 @@
     try {
       r = await api('POST', `/api/presentations/${id}/sessions`, fresh ? { fresh: true } : {});
     } catch (e) {
-      const go = await modal('아직 발표를 시작할 수 없어요', el('p', { class: 'error-text', text: e.message, style: { whiteSpace: 'pre-line' } }), [{ label: onFix ? '편집하러 가기' : '확인', kind: 'primary', value: true }]);
+      const go = await modal('아직 발표를 시작할 수 없어요', el('p', { class: 'error-text', text: e.message, style: { whiteSpace: 'pre-line' } }), [{ label: onFix ? '편집하러 가기' : '확인', kind: 'primary', value: true }], { confirm: true });
       if (go && onFix) onFix();
       return false;
     }
     if (r.live) {
-      const pick = await modal('진행 중인 발표가 있어요', el('p', { class: 'muted', text: `이 자료로 ${fmtAgo(r.live.startedAt)} 시작한 발표가 아직 끝나지 않았습니다. (코드 ${fmtCode(r.live.code)} · 참가 ${r.live.joined}명)\n이어서 진행하면 지금까지 받은 응답이 그대로 남아 있고, 새로 시작하면 그 발표는 종료되고 새 코드가 만들어집니다.`, style: { whiteSpace: 'pre-line' } }),
-        [{ label: '새로 시작', value: 'fresh' }, { label: '이어서 진행', kind: 'primary', value: 'resume', autofocus: true }]);
+      const pick = await modal('진행 중인 발표가 있어요', [
+        el('p', { text: `이 자료로 ${fmtAgo(r.live.startedAt)} 시작한 발표가 아직 끝나지 않았어요.` }),
+        el('p', { class: 'muted', text: `참여 코드 ${fmtCode(r.live.code)} · ${r.live.joined}명 참여\n이어 하면 지금까지 받은 응답이 그대로 남아요. 새로 시작하면 그 발표는 끝나고 새 참여 코드가 만들어져요.`, style: { whiteSpace: 'pre-line' } }),
+      ], [{ label: '새로 시작', value: 'fresh' }, { label: '발표 이어 하기', kind: 'primary', value: 'resume', autofocus: true }], { confirm: true });
       if (pick === 'resume') location.href = '/present?s=' + r.live.id;
       else if (pick === 'fresh') return startPresentation(id, onFix, true);
       return pick === 'resume';
@@ -212,11 +345,17 @@
     return true;
   }
 
-  // 버튼 옆에 뜨는 작은 메뉴. items: [{label, icon, danger, onclick}]
+  // 버튼 옆에 뜨는 작은 메뉴. items: [{label, icon, danger, on, onclick}] (null은 건너뛰고, '-'는 구분선)
   function menu(anchor, items) {
     $$('.menu').forEach((m) => m.remove());
     const r = anchor.getBoundingClientRect();
-    const m = el('div', { class: 'menu', role: 'menu' }, items.filter(Boolean).map((it) => el('button', { class: 'menu-item' + (it.danger ? ' danger' : '') + (it.on ? ' on' : ''), role: 'menuitem', 'aria-current': it.on ? 'true' : null, onclick: () => { m.remove(); it.onclick(); } }, it.icon ? icon(it.icon, 18) : null, el('span', { text: it.label }))));
+    const shut = () => {
+      m.remove();
+      document.removeEventListener('mousedown', off, true);
+      document.removeEventListener('keydown', onKey, true);
+    };
+    const m = el('div', { class: 'menu', role: 'menu' }, items.filter(Boolean).map((it) => (it === '-' ? el('div', { class: 'menu-sep', role: 'separator' }) :
+      el('button', { class: 'menu-item' + (it.danger ? ' danger' : '') + (it.on ? ' on' : ''), type: 'button', role: 'menuitem', 'aria-current': it.on ? 'true' : null, onclick: () => { shut(); it.onclick(); } }, it.icon ? icon(it.icon, 18) : null, el('span', { text: it.label })))));
     document.body.appendChild(m);
     const w = m.offsetWidth;
     m.style.top = Math.max(8, Math.min(window.innerHeight - m.offsetHeight - 8, r.bottom + 6)) + 'px';
@@ -224,12 +363,27 @@
     if (cur) cur.scrollIntoView({ block: 'center' });
     m.style.left = Math.max(8, Math.min(window.innerWidth - w - 8, r.right - w)) + 'px';
     const off = (e) => {
-      if (!m.contains(e.target)) {
-        m.remove();
-        document.removeEventListener('mousedown', off, true);
+      if (!m.contains(e.target)) shut();
+    };
+    const onKey = (e) => {
+      if (!m.isConnected) return shut();
+      const list = $$('.menu-item', m);
+      const at = list.indexOf(document.activeElement);
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        shut();
+        if (anchor.isConnected && anchor.focus) anchor.focus();
+      } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        e.stopPropagation();
+        const next = list[(at + (e.key === 'ArrowDown' ? 1 : -1) + list.length) % list.length] || list[0];
+        if (next) next.focus();
       }
+      return undefined;
     };
     setTimeout(() => document.addEventListener('mousedown', off, true), 0);
+    document.addEventListener('keydown', onKey, true);
+    return m;
   }
 
   const qs = (k) => new URLSearchParams(location.search).get(k);
@@ -248,7 +402,8 @@
     return fmtDate(t).slice(0, 10);
   }
   const fmtCode = (c) => String(c).replace(/^(\d{3})(\d{3})$/, '$1 $2');
-  const fmtNum = (n) => (Number.isInteger(n) ? n.toLocaleString() : (Math.round(n * 100) / 100).toLocaleString());
+  // 숫자에는 늘 천 단위 구분 쉼표를 넣는다.
+  const fmtNum = (n) => (Number.isInteger(n) ? n.toLocaleString('ko-KR') : (Math.round(n * 100) / 100).toLocaleString('ko-KR'));
   async function copyText(text) {
     try {
       await navigator.clipboard.writeText(text);
@@ -257,6 +412,58 @@
       return false;
     }
   }
+
+  // ---------- 살아 있는 숫자 ----------
+  // LINE Seed는 숫자 폭이 제각각이고 tabular-nums가 없다. 그래서 바뀌는 숫자는 폭을 미리 잡은 상자(.numbox)에 넣고,
+  // 구르는 동안에만 숫자마다 같은 폭의 칸(.dg)을 준다. 옆 글자는 움직이지 않는다.
+  const digitsOf = (text) => String(text).replace(/[^0-9]/g, '').length;
+  function numBox(value, digits, cls) {
+    const text = typeof value === 'number' ? fmtNum(value) : String(value === undefined || value === null ? '' : value);
+    const span = el('span', { class: 'numbox' + (cls ? ' ' + cls : ''), text });
+    const n = Math.max(digits || 0, digitsOf(text));
+    const commas = Math.floor((n - 1) / 3);
+    span.style.minWidth = `${(n * 0.67 + commas * 0.3).toFixed(2)}em`;
+    span._num = typeof value === 'number' ? value : Number(text.replace(/[^0-9.-]/g, '')) || 0;
+    return span;
+  }
+  // el의 숫자를 지금 값에서 to까지 굴린다. opts: {from, duration(ms, 기본 --t-data 600), format(n) → 글자, done()}
+  // 구르는 동안 부모에 .is-rolling이 붙고 숫자는 <span class="dg">로 감싸진다. 멈추면 둘 다 사라지고 평범한 글자가 남는다.
+  function rollNumber(node, to, opts) {
+    const o = opts || {};
+    const format = o.format || fmtNum;
+    const host = node.parentElement || node;
+    const from = o.from !== undefined ? o.from : node._num !== undefined ? node._num : Number(String(node.textContent).replace(/[^0-9.-]/g, '')) || 0;
+    cancelAnimationFrame(node._roll || 0);
+    const settle = () => {
+      node._num = to;
+      node._roll = 0;
+      node.textContent = format(to);
+      if (!host.querySelector('.dg')) host.classList.remove('is-rolling');
+      if (o.done) o.done();
+    };
+    const dur = o.duration === undefined ? 600 : o.duration;
+    if (from === to || !dur || reducedMotion() || !node.isConnected) return settle();
+    host.classList.add('is-rolling');
+    const t0 = performance.now();
+    const whole = Number.isInteger(from) && Number.isInteger(to);
+    const paint = (value) => {
+      clear(node);
+      for (const ch of format(value)) node.append(/[0-9]/.test(ch) ? el('span', { class: 'dg', text: ch }) : document.createTextNode(ch));
+    };
+    const step = (now) => {
+      const p = Math.min(1, (now - t0) / dur);
+      const e = 1 - Math.pow(1 - p, 3);
+      const value = from + (to - from) * e;
+      node._num = whole ? Math.round(value) : value;
+      if (p >= 1) return settle();
+      paint(node._num);
+      node._roll = requestAnimationFrame(step);
+      return undefined;
+    };
+    node._roll = requestAnimationFrame(step);
+    return undefined;
+  }
+  const num = { box: numBox, roll: rollNumber, fmt: fmtNum };
 
   // ---------- 유형·테마 정보 ----------
   const TYPES = {
@@ -274,125 +481,177 @@
     content: { name: '내용', help: '제목·글·이미지 보여 주기', icon: 'tContent', tone: 'gray', group: 'content' },
   };
   const TYPE_NAMES = Object.fromEntries(Object.entries(TYPES).map(([k, v]) => [k, v.name]));
-  const THEMES = [
-    { id: 'light', name: '화이트' }, { id: 'cream', name: '크림' }, { id: 'lavender', name: '라벤더' },
-    { id: 'dark', name: '다크' }, { id: 'ocean', name: '오션' }, { id: 'plum', name: '플럼' },
-  ];
-  const typeTile = (type, size) => el('span', { class: `type-tile tone-${(TYPES[type] || TYPES.content).tone}` }, icon((TYPES[type] || TYPES.content).icon, size || 20));
+  // 무대 테마는 세 가지. 클래스는 theme-paper | theme-room | theme-night 로 .stage / .phone 의 조상(보통 body)에 붙인다.
+  const THEMES = [{ id: 'paper', name: '종이' }, { id: 'room', name: '컬러 룸' }, { id: 'night', name: '나이트' }];
+  const OLD_THEMES = { light: 'paper', cream: 'paper', lavender: 'room', ocean: 'room', dark: 'night', plum: 'night' };
+  // 예전 여섯 가지 이름(저장된 자료·템플릿)을 새 이름으로 바꾼다. 모르는 값은 종이.
+  const themeOf = (id) => (THEMES.some((t) => t.id === id) ? id : OLD_THEMES[id] || 'paper');
+  // 슬라이드 유형 → 방 이름. .stage 와 .phone 의 data-room 에 넣는다 (컬러 룸 테마가 방마다 바탕색을 바꾼다).
+  // 유형이 아닌 장면은 'lobby'(대기실), 'rank'(순위표·시상대), 'end'(마무리)를 직접 쓴다.
+  const ROOM_OF = { choice: 'poll', number: 'poll', pin: 'poll', wordcloud: 'cloud', cloud: 'cloud', open: 'open', scale: 'scale', grid: 'scale', ranking: 'rank', points: 'rank', quiz: 'quiz', qna: 'qna', content: 'content' };
+  const roomOf = (type) => ROOM_OF[type] || 'content';
+  const typeTile = (type, size) => el('span', { class: `type-tile tone-${(TYPES[type] || TYPES.content).tone}` + (size && size < 18 ? ' sm' : '') }, icon((TYPES[type] || TYPES.content).icon, size || 18));
 
-  // QR 코드를 SVG로 그린다(외부 서비스 호출 없음).
-  // 슬라이드 축소판: 질문 글과 유형별 작은 그림. 목록·편집 화면에서 어떤 슬라이드인지 한눈에 알아보게 한다.
-  function mini(slide, fallbackTitle) {
-    const NS = 'http://www.w3.org/2000/svg';
-    const S = 'var(--series, var(--brand))';
-    const sv = document.createElementNS(NS, 'svg');
-    sv.setAttribute('viewBox', '0 0 100 44');
-    sv.setAttribute('preserveAspectRatio', 'xMidYMax meet');
-    sv.setAttribute('aria-hidden', 'true');
-    const add = (tag, attrs) => {
-      const n = sv.appendChild(document.createElementNS(NS, tag));
-      for (const k in attrs) n.setAttribute(k, attrs[k]);
-      return n;
+  // ---------- 슬라이드 축소판: 실제 무대 마크업을 작은 --u 로 그린다 ----------
+  // 축소판 상자(.mini-wrap)가 놓인 자리의 너비에 맞춰 안쪽 무대의 크기를 정한다.
+  //  기본: u=5px(889×500)로 짠 뒤 통째로 줄인다 → 글자가 브라우저 최소 크기에 걸리지 않고, 테두리도 함께 가늘어진다.
+  //  direct: --u 를 실제 값(너비/177.78)으로 준다 → 편집 캔버스처럼 큰 자리. 테두리는 정수 픽셀로 맞춘다.
+  function fitMini(wrap, direct) {
+    const stage = wrap.firstElementChild;
+    if (!stage) return () => {};
+    if (direct) wrap.dataset.mini = 'direct';
+    const fit = () => {
+      const W = wrap.clientWidth;
+      if (!W) return;
+      if (wrap.dataset.mini === 'direct') {
+        const u = W / 177.78;
+        stage.style.setProperty('--u', u + 'px');
+        stage.style.setProperty('--st-key-w', (u >= 3.6 ? 2 : 1) + 'px');
+        stage.style.setProperty('--st-lift', (u >= 3.6 ? 2 : 1) + 'px');
+        stage.style.transform = '';
+      } else {
+        stage.style.setProperty('--u', '5px');
+        stage.style.transform = `scale(${W / (177.78 * 5)})`;
+      }
+      if (wrap._draw && !wrap._drawn) {
+        wrap._drawn = true;
+        wrap._draw();
+      }
     };
-    const rect = (x, y, w, h, fill, r, op) => add('rect', { x, y, width: w, height: h, rx: r === undefined ? 1.5 : r, fill: fill || 'currentColor', opacity: op === undefined ? (fill ? 1 : 0.14) : op });
-    const dot = (x, y, r, fill, op) => add('circle', { cx: x, cy: y, r, fill: fill || 'currentColor', opacity: op === undefined ? (fill ? 1 : 0.14) : op });
-    const c = slide.config || {};
-    const t = slide.type;
-    const layout = c.layout;
-    if (t === 'choice' && (layout === 'donut' || layout === 'pie')) {
-      const ring = (from, to, color, op) => {
-        const R = 15, L = 2 * Math.PI * R;
-        add('circle', { cx: 30, cy: 22, r: R, fill: 'none', stroke: color, 'stroke-width': layout === 'pie' ? 15 : 8, 'stroke-dasharray': `${(to - from) * L} ${L}`, 'stroke-dashoffset': -from * L, transform: 'rotate(-90 30 22)', opacity: op });
-      };
-      ring(0, 0.5, S, 1); ring(0.52, 0.8, S, 0.55); ring(0.82, 0.99, S, 0.28);
-      [12, 20, 28].forEach((y, i) => { dot(60, y + 2, 2.2, S, [1, 0.55, 0.28][i]); rect(66, y, [26, 20, 14][i], 4); });
-    } else if (t === 'choice' && layout === 'dots') {
-      [[22, 3], [44, 5], [66, 2], [88, 4]].forEach(([x, n]) => { for (let i = 0; i < n; i++) for (let k = 0; k < 2; k++) dot(x - 8 + k * 6 - 3, 38 - i * 6, 2.3, S); });
-      rect(4, 42, 92, 0.8, null, 0);
-    } else if (['choice', 'number'].includes(t)) {
-      const hs = t === 'number' ? [6, 14, 26, 36, 24, 12, 5] : [18, 36, 12, 26];
-      const w = t === 'number' ? 9 : 14;
-      const gap = (100 - hs.length * w) / (hs.length + 1);
-      hs.forEach((h, i) => rect(gap + i * (w + gap), 42 - h, w, h, S, 2));
-      rect(4, 42, 92, 0.8, null, 0);
-    } else if (t === 'quiz') {
-      if (c.mode === 'type') { rect(14, 12, 72, 16, null, 5); rect(22, 18, 30, 4, S, 2); dot(78, 20, 3, S); }
-      else [[6, 6], [52, 6], [6, 26], [52, 26]].forEach(([x, y], i) => { rect(x, y, 42, 15, null, 4, i === 1 ? 0.3 : 0.12); dot(x + 8, y + 7.5, 3, i === 1 ? S : 'currentColor', i === 1 ? 1 : 0.3); rect(x + 15, y + 5.5, 18, 4, 'currentColor', 2, 0.28); });
-    } else if (t === 'wordcloud') {
-      rect(30, 14, 40, 13, S, 4); rect(8, 8, 22, 6, S, 3, 0.55); rect(72, 9, 20, 6, 'currentColor', 3, 0.3); rect(10, 30, 18, 6, 'currentColor', 3, 0.3);
-      rect(36, 31, 26, 7, S, 3, 0.7); rect(70, 28, 22, 6, S, 3, 0.4); rect(40, 4, 18, 5, 'currentColor', 2.5, 0.2);
-    } else if (t === 'open') {
-      if (layout === 'spotlight') { rect(16, 8, 68, 26, null, 5); rect(26, 15, 48, 4, 'currentColor', 2, 0.3); rect(32, 23, 36, 4, 'currentColor', 2, 0.3); }
-      else [[4, 4, 28], [36, 4, 28], [68, 4, 28], [4, 25, 28], [36, 25, 28]].forEach(([x, y, w]) => { rect(x, y, w, 17, null, 4); rect(x + 4, y + 5, w - 10, 2.6, 'currentColor', 1.3, 0.3); rect(x + 4, y + 10, w - 16, 2.6, 'currentColor', 1.3, 0.3); });
-    } else if (t === 'scale') {
-      if (layout === 'spider') { add('polygon', { points: '50,3 78,17 68,41 32,41 22,17', fill: 'none', stroke: 'currentColor', 'stroke-opacity': 0.2, 'stroke-width': 1 }); add('polygon', { points: '50,10 70,19 60,35 38,33 30,19', fill: S, 'fill-opacity': 0.25, stroke: S, 'stroke-width': 1.6, 'stroke-linejoin': 'round' }); }
-      else [[9, 74], [22, 52], [35, 64]].forEach(([y, x]) => { rect(4, y - 2, 22, 4); rect(32, y - 0.4, 64, 0.8, null, 0, 0.25); dot(x, y, 3.2, S); });
-    } else if (t === 'ranking' || t === 'points') {
-      [[6, 62], [17, 46], [28, 30], [39, 16]].forEach(([y, w], i) => { if (t === 'ranking') dot(8, y + 2.5, 3.4, 'currentColor', 0.16); else rect(4, y, 14, 5); rect(t === 'ranking' ? 16 : 24, y, w, 5, S, 2, 1 - i * 0.18); });
-    } else if (t === 'grid') {
-      rect(28, 2, 44, 40, null, 4); rect(49.6, 2, 0.8, 40, 'currentColor', 0, 0.2); rect(28, 21.6, 44, 0.8, 'currentColor', 0, 0.2);
-      dot(40, 12, 3.4, S); dot(60, 30, 3.4, S); dot(58, 10, 3.4, S, 0.5);
-    } else if (t === 'pin') {
-      rect(22, 2, 56, 40, null, 5); rect(28, 8, 20, 12, 'currentColor', 3, 0.12); rect(52, 8, 20, 12, 'currentColor', 3, 0.12); rect(28, 24, 44, 12, 'currentColor', 3, 0.12);
-      dot(60, 14, 3, S); dot(56, 18, 3, S); dot(38, 30, 3, S);
-    } else if (t === 'qna') {
-      [6, 24].forEach((y, i) => { rect(6, y, 88, 14, null, 4); rect(10, y + 3, 9, 8, i ? 'currentColor' : S, 2.5, i ? 0.25 : 1); rect(24, y + 5, i ? 40 : 56, 3.4, 'currentColor', 1.7, 0.3); });
-    } else if (layout === 'bullets') {
-      [8, 20, 32].forEach((y, i) => { dot(10, y + 2, 2.2, S); rect(17, y, [60, 48, 54][i], 4); });
-    } else if (layout === 'image') {
-      rect(16, 2, 68, 40, null, 5); dot(34, 14, 4.5, S, 0.6); add('path', { d: 'M20 38 L40 22 L52 31 L64 20 L80 34 L80 38 Z', fill: S, opacity: 0.35 });
-    } else if (layout === 'quote') {
-      rect(8, 6, 6, 12, S, 2); rect(17, 6, 6, 12, S, 2); rect(30, 8, 58, 4); rect(30, 17, 44, 4); rect(30, 30, 24, 3, 'currentColor', 1.5, 0.3);
-    } else if (layout === 'number') {
-      rect(20, 6, 60, 20, S, 6); rect(30, 32, 40, 4);
-    } else if (layout === 'join') {
-      rect(8, 4, 34, 34, null, 4); [[13, 9], [29, 9], [13, 25]].forEach(([x, y]) => rect(x, y, 8, 8, 'currentColor', 1.5, 0.45)); rect(27, 23, 4, 4, 'currentColor', 1, 0.45); rect(33, 29, 4, 4, 'currentColor', 1, 0.45);
-      rect(50, 10, 40, 9, S, 3); rect(50, 26, 28, 4);
-    } else {
-      rect(20, 10, 60, 6); rect(28, 24, 44, 4);
+    fit();
+    if (typeof ResizeObserver === 'function') {
+      const ro = new ResizeObserver(fit);
+      ro.observe(wrap);
+      return () => ro.disconnect();
     }
-    const q = slide.question || (t === 'content' ? c.body || '' : '') || fallbackTitle || '';
-    return el('div', { class: 'mini' }, q ? el('div', { class: 'mini-q', text: q }) : null, el('div', { class: 'mini-body' }, sv));
+    g.addEventListener('resize', fit);
+    return () => g.removeEventListener('resize', fit);
+  }
+  const questionTier = (t) => (String(t).length <= 20 ? '' : String(t).length <= 36 ? ' m' : ' l');
+  const SAMPLE_QNA = [
+    { id: 'a', text: '참가자가 올린 질문이 공감 순으로 나타나요', votes: 8, status: 'visible', at: 1 },
+    { id: 'b', text: '다음 일정은 언제인가요?', votes: 5, status: 'visible', at: 2 },
+    { id: 'c', text: '자료는 어디에서 볼 수 있나요?', votes: 3, status: 'visible', at: 3 },
+  ];
+  // mini(slide, fallbackTitle, opts) → <div class="mini-wrap"><div class="stage mini" data-room>질문 + 차트</div></div>
+  //  slide: {id?, type, question, config}. 차트는 viz.js(Viz.draw / Viz.sample / Viz.qna)가 그린다: 무대와 같은 그림이 작게 나온다.
+  //  opts: {theme: 'paper'|'room'|'night'(예전 이름도 됨), tally(없으면 예시 응답), seed, direct, empty(true면 차트 없이 질문만)}
+  //  부모는 position: relative + 16:9 여야 한다(.cover, .deck-thumb). viz.js가 없거나 그리다 실패하면 질문만 보인다.
+  let miniSeq = 0;
+  function mini(slide, fallbackTitle, opts) {
+    const o = opts || {};
+    const s = slide || { type: 'content', question: '', config: {} };
+    const c = s.config || {};
+    const room = o.room || roomOf(s.type);
+    const question = s.question || '';
+    const shown = question || fallbackTitle || '';
+    const stage = el('div', { class: 'stage mini', 'data-room': room });
+    const wrap = el('div', { class: 'mini-wrap' + (o.theme ? ' theme-' + themeOf(o.theme) : ''), 'aria-hidden': 'true' }, stage);
+    // 제목을 차트 쪽이 직접 그리는 슬라이드는 위에 질문을 따로 쓰지 않는다. viz.js가 Viz.ownsTitle(slide)를 내놓으면 그 답을 따른다.
+    const ownTitle = g.Viz && typeof g.Viz.ownsTitle === 'function' ? !!g.Viz.ownsTitle(s) : s.type === 'content' && ['heading', 'quote', 'number', 'join'].includes(c.layout);
+    if (shown && !ownTitle) stage.append(el('h1', { class: 'mini-q disp' + questionTier(shown) + (question ? '' : ' ph'), text: shown }));
+    const box = stage.appendChild(el('div', { class: 'mini-viz' }));
+    wrap._draw = () => {
+      const V = g.Viz;
+      if (o.empty || !V) return;
+      try {
+        const view = Object.assign({}, s, { id: s.id || 'mini' + (++miniSeq), config: c, question: ownTitle ? question || fallbackTitle || '' : question });
+        if (s.type === 'qna') V.qna(box, o.qna || SAMPLE_QNA, view.id + ':qna', { fit: true, mini: true });
+        else V.draw(box, view, o.tally !== undefined ? o.tally : V.sample(view, o.seed || 7), { fit: true, mini: true, reveal: s.type === 'choice' && (c.correct || []).length > 0, join: () => el('div', { class: 'mini-join' }, qrSvg(location.origin + '/')) });
+      } catch (e) {
+        clear(box); // 그림을 못 그려도 쪽은 멈추지 않는다
+      }
+    };
+    fitMini(wrap, !!o.direct);
+    return wrap;
   }
 
-  function qrSvg(text) {
+  // QR 코드를 SVG로 그린다(외부 서비스 호출 없음). 잉크색 점, 늘 밝은 바탕(--fill-paper) 위에.
+  // opts.margin: 둘레의 빈 칸 수(기본 2). 이미 여백이 있는 카드 안에 넣을 때는 0.
+  function qrSvg(text, opts) {
+    const margin = opts && opts.margin !== undefined ? opts.margin : 2;
+    const NS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('class', 'qr-svg');
+    svg.setAttribute('shape-rendering', 'crispEdges');
+    svg.setAttribute('role', 'img');
+    svg.setAttribute('aria-label', 'QR 코드');
+    if (typeof g.qrcode !== 'function') {
+      svg.setAttribute('viewBox', '0 0 1 1');
+      return svg;
+    }
     const qr = g.qrcode(0, 'M');
     qr.addData(text);
     qr.make();
     const n = qr.getModuleCount();
     let d = '';
-    for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (qr.isDark(r, c)) d += `M${c + 2} ${r + 2}h1v1h-1z`;
-    const NS = 'http://www.w3.org/2000/svg';
-    const svg = document.createElementNS(NS, 'svg');
-    svg.setAttribute('viewBox', `0 0 ${n + 4} ${n + 4}`);
-    svg.setAttribute('shape-rendering', 'crispEdges');
+    for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (qr.isDark(r, c)) d += `M${c + margin} ${r + margin}h1v1h-1z`;
+    svg.setAttribute('viewBox', `0 0 ${n + margin * 2} ${n + margin * 2}`);
     const bg = document.createElementNS(NS, 'rect');
     bg.setAttribute('width', '100%');
     bg.setAttribute('height', '100%');
-    bg.setAttribute('fill', '#fff');
+    bg.setAttribute('fill', '#fffdf8');
     const p = document.createElementNS(NS, 'path');
     p.setAttribute('d', d);
-    p.setAttribute('fill', '#16182d');
+    p.setAttribute('fill', '#2b2d3a');
     svg.append(bg, p);
     return svg;
   }
 
-  const brand = (href) => el(href ? 'a' : 'span', { class: 'brand', href }, el('span', { class: 'brand-mark' }, el('i'), el('i'), el('i')), '라이브폴');
-  // 발표자용 화면 머리글
-  function topbar(user, center, right) {
-    return el('header', { class: 'topbar' }, brand('/app'),
+  // ---------- 머리글 ----------
+  // 로고 + 이름. opts.word === false 면 로고만.
+  const brand = (href, opts) => el(href ? 'a' : 'span', { class: 'brand', href, 'aria-label': href ? '라이브폴' : null }, logo(), opts && opts.word === false ? null : el('span', { class: 'brand-word', text: '라이브폴' }));
+  // 계정마다 늘 같은 캐릭터가 나오게 이름에서 코드를 만든다.
+  function userAvatar(user) {
+    const key = String((user && (user.login || user.name || user.id)) || '');
+    let h = 7;
+    for (let i = 0; i < key.length; i++) h = (h * 31 + key.charCodeAt(i)) >>> 0;
+    const A = g.Avatars;
+    if (!A) return el('span', { class: 'user-dot', text: ((user && user.name) || '?').slice(0, 1) });
+    return A.el(`${h % A.count}-${(h >>> 5) % A.bgs}-1`);
+  }
+  // 스튜디오 머리글.
+  //  topbar(user)                 → 로고 · 메뉴(내 발표 자료, 관리) · 참여 코드로 들어가기 · 계정
+  //  topbar(user, center, right)  → 편집 화면처럼 가운데를 직접 채우는 좁은 머리글: 목록으로 · 로고 · center · right · 계정
+  //  opts: {nav: false(메뉴 숨김), door: false(참여 링크 숨김), back: '/app'(돌아갈 곳), compact, account}
+  //  좁은 머리글에는 계정 버튼을 두지 않는다(오른쪽 끝은 그 화면의 가장 중요한 버튼 자리). 꼭 필요하면 opts.account: true.
+  function topbar(user, center, right, opts) {
+    const o = opts || {};
+    const compact = o.compact !== undefined ? !!o.compact : !!center;
+    const path = location.pathname;
+    const links = [{ href: '/app', label: '내 발표 자료', on: path === '/app' || path === '/edit' || path === '/results' }];
+    if (user && user.role === 'admin') links.push({ href: '/admin', label: '관리', on: path === '/admin' });
+    const showAccount = o.account !== undefined ? !!o.account : !compact;
+    const account = user && showAccount ? el('button', { class: 'user-chip', type: 'button', 'aria-label': '계정 메뉴', 'aria-haspopup': 'menu', onclick: (e) => menu(e.currentTarget, [
+      user.role === 'admin' ? { label: '관리', icon: 'sliders', onclick: () => (location.href = '/admin') } : null,
+      { label: '내 발표 자료', icon: 'tContent', onclick: () => (location.href = '/app') },
+      { label: '로그아웃', icon: 'logout', onclick: async () => { await api('POST', '/api/logout', {}); location.href = '/login'; } },
+    ]) }, userAvatar(user), compact ? null : el('span', { class: 'user-name', text: user.name }), icon('down', 16)) : null;
+    const door = o.door === false || compact ? null : el('a', { class: 'btn sm quiet door-link', href: '/', 'aria-label': '참여 코드로 들어가기' }, icon('phone', 16), el('span', { text: '참여 코드로 들어가기' }));
+    return el('header', { class: 'topbar' + (compact ? ' compact' : '') },
+      compact ? el('a', { class: 'btn sm quiet', href: o.back || '/app', 'aria-label': '목록으로' }, icon('back', 18)) : null,
+      brand('/app', { word: !compact }),
+      compact || o.nav === false ? null : el('nav', { class: 'topbar-nav', 'aria-label': '메뉴' }, links.map((l) => el('a', { href: l.href, class: l.on ? 'on' : '', 'aria-current': l.on ? 'page' : null, text: l.label }))),
       el('div', { class: 'topbar-center' }, center || null),
-      el('div', { class: 'topbar-right' }, right || null,
-        user ? el('button', { class: 'user-chip', 'aria-label': '계정 메뉴', onclick: (e) => menu(e.currentTarget, [
-          user.role === 'admin' ? { label: '관리', icon: 'sliders', onclick: () => (location.href = '/admin') } : null,
-          { label: '내 발표 자료', icon: 'tContent', onclick: () => (location.href = '/app') },
-          { label: '로그아웃', icon: 'logout', onclick: async () => { await api('POST', '/api/logout', {}); location.href = '/login'; } },
-        ]) }, el('span', { class: 'user-dot', text: (user.name || '?').slice(0, 1) }), el('span', { class: 'user-name', text: user.name }), icon('down', 16)) : null));
+      el('div', { class: 'topbar-right' }, right || null, door, door && account ? el('span', { class: 'topbar-sep' }) : null, account));
   }
   async function requireUser() {
     const r = await api('GET', '/api/me');
     return r.user;
   }
 
-  g.LP = { $, $$, el, put, clear, api, icon, reactionIcon, REACTIONS, toast, modal, confirmBox, menu, qs, fmtDate, fmtAgo, fmtCode, fmtNum, copyText, TYPES, TYPE_NAMES, THEMES, typeTile, mini, qrSvg, brand, topbar, requireUser, startPresentation };
+  // ---------- 비어 있음 · 불러오는 중 ----------
+  const faceOf = (code) => (g.Avatars ? g.Avatars.face(code) : null);
+  // emptyState({code, title, text, action}) → 홀로 선 캐릭터 + 제목 하나 + 한 줄 + 버튼은 많아야 하나
+  function emptyState(o) {
+    const q = o || {};
+    return el('div', { class: 'empty' }, faceOf(q.code || HOST), q.title ? el('h2', { text: q.title }) : null, q.text ? el('p', { text: q.text }) : null, q.action || null);
+  }
+  // loading(text) → 진행자 별 + 깜빡이는 점 세 개 (돌아가는 바퀴는 쓰지 않는다)
+  function loading(text) {
+    return el('div', { class: 'loading', role: 'status' }, faceOf(HOST), el('div', { class: 'loading-dots', 'aria-hidden': 'true' }, el('i'), el('i'), el('i')), el('p', { text: text || '불러오는 중이에요' }));
+  }
+
+  g.LP = { $, $$, el, put, clear, api, icon, ICONS, logo, crown, HOST, reactionIcon, REACTIONS, toast, modal, confirmBox, sheet, menu, qs, fmtDate, fmtAgo, fmtCode, fmtNum, copyText,
+    num, numBox, rollNumber, TYPES, TYPE_NAMES, THEMES, themeOf, ROOM_OF, roomOf, typeTile, mini, fitMini, questionTier, qrSvg, brand, userAvatar, topbar, requireUser, startPresentation, emptyState, loading, reducedMotion };
 })(window);

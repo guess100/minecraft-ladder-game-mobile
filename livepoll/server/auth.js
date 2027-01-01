@@ -20,7 +20,7 @@ function verifyPassword(pw, stored) {
   return crypto.timingSafeEqual(want, got);
 }
 function checkPasswordRule(pw) {
-  if (typeof pw !== 'string' || pw.length < 8 || pw.length > 100) throw bad('비밀번호는 8자 이상이어야 합니다.');
+  if (typeof pw !== 'string' || pw.length < 8 || pw.length > 100) throw bad('비밀번호는 8자 이상으로 정해 주세요.');
 }
 function checkLogin(login) {
   const v = String(login || '').trim().toLowerCase();
@@ -56,13 +56,13 @@ module.exports = function createAuth(db) {
   function login(loginId, password, ip) {
     const id = String(loginId || '').trim().toLowerCase();
     const key = `${id}|${ip}`;
-    if (!failLimiter.peek(key)) throw new HttpError(429, '로그인 시도가 너무 많습니다. 10분 뒤에 다시 시도해 주세요.');
+    if (!failLimiter.peek(key)) throw new HttpError(429, '로그인 시도가 너무 많아요. 10분 뒤에 다시 해 주세요.');
     const u = db.get('SELECT * FROM users WHERE login=?', id);
     const ok = u && !u.disabled && typeof password === 'string' && verifyPassword(password, u.pw_hash);
     if (!ok) {
       failLimiter.hit(key);
       db.audit(u ? u.id : null, 'login.fail', id.slice(0, 30));
-      throw new HttpError(401, '아이디 또는 비밀번호가 올바르지 않습니다.');
+      throw new HttpError(401, '아이디나 비밀번호를 다시 확인해 주세요.');
     }
     failLimiter.clear(key);
     const token = rid(32);
@@ -78,7 +78,7 @@ module.exports = function createAuth(db) {
     const id = checkLogin(loginId);
     checkPasswordRule(password);
     const nm = cleanText(name, 30) || id;
-    if (db.get('SELECT 1 x FROM users WHERE login=?', id)) throw new HttpError(409, '이미 사용 중인 아이디입니다.');
+    if (db.get('SELECT 1 x FROM users WHERE login=?', id)) throw new HttpError(409, '이미 쓰고 있는 아이디예요. 다른 아이디를 골라 주세요.');
     const uid = rid(9);
     db.run('INSERT INTO users(id, login, name, pw_hash, role, created_at) VALUES(?,?,?,?,?,?)', uid, id, nm, hashPassword(password), role || 'presenter', Date.now());
     return uid;
@@ -91,7 +91,7 @@ module.exports = function createAuth(db) {
   }
   function signup(invite, loginId, name, password) {
     const row = db.get('SELECT * FROM invites WHERE token_hash=?', sha(String(invite || '')));
-    if (!row || row.used_by || row.expires_at < Date.now()) throw new HttpError(403, '초대 링크가 올바르지 않거나 만료되었습니다.');
+    if (!row || row.used_by || row.expires_at < Date.now()) throw new HttpError(403, '초대 링크가 맞지 않거나 기한이 지났어요. 새 링크를 받아 주세요.');
     const uid = createUser(loginId, name, password, 'presenter');
     db.run('UPDATE invites SET used_by=? WHERE token_hash=?', uid, row.token_hash);
     db.audit(uid, 'signup');
@@ -99,7 +99,7 @@ module.exports = function createAuth(db) {
   }
   function changePassword(user, oldPw, newPw) {
     const u = db.get('SELECT * FROM users WHERE id=?', user.id);
-    if (!u || typeof oldPw !== 'string' || !verifyPassword(oldPw, u.pw_hash)) throw new HttpError(403, '현재 비밀번호가 올바르지 않습니다.');
+    if (!u || typeof oldPw !== 'string' || !verifyPassword(oldPw, u.pw_hash)) throw new HttpError(403, '지금 쓰는 비밀번호를 다시 확인해 주세요.');
     checkPasswordRule(newPw);
     db.run('UPDATE users SET pw_hash=? WHERE id=?', hashPassword(newPw), u.id);
     db.run('DELETE FROM auth_sessions WHERE user_id=?', u.id);

@@ -16,15 +16,18 @@ const POLL_ALIVE_MS = 9000;
 const PEOPLE_MAX = 300;
 const MAX_TIMER_MS = 30 * 60 * 1000;
 const REACTIONS = ['heart', 'up', 'down', 'question', 'cat'];
-const THEMES = ['light', 'cream', 'lavender', 'dark', 'ocean', 'plum'];
-// public/js/avatars.js 의 캐릭터·배경·표정 수와 같아야 한다.
-const AVATAR = { kinds: 32, bgs: 8, moods: 4 };
+// 무대 테마는 세 가지(종이·컬러 룸·나이트). 예전 여섯 가지 이름으로 저장된 자료와 진행은 가까운 새 테마로 읽는다.
+const THEMES = ['paper', 'room', 'night'];
+const OLD_THEMES = { light: 'paper', cream: 'paper', lavender: 'room', ocean: 'room', dark: 'night', plum: 'night' };
+const themeOf = (id) => (THEMES.includes(id) ? id : OLD_THEMES[id] || 'paper');
+// public/js/avatars.js 의 캐릭터·배경·표정 수와 같아야 한다. 표정 0~3은 입장할 때 무작위로 뽑히고, 4~6(놀람·아쉬움·환호)은 장면에서 쓴다.
+const AVATAR = { kinds: 32, bgs: 8, moods: 7 };
 
 function cleanSettings(raw) {
   const s = raw && typeof raw === 'object' ? raw : {};
   const reactions = Array.isArray(s.reactions) ? REACTIONS.filter((r) => s.reactions.includes(r)) : REACTIONS.slice();
   return {
-    theme: THEMES.includes(s.theme) ? s.theme : 'light',
+    theme: themeOf(s.theme),
     reactions,
     qna: s.qna === 'all' ? 'all' : 'slide',
     qnaModeration: !!s.qnaModeration,
@@ -195,7 +198,7 @@ class LiveSession {
 
   // ---------- 진행 조작 ----------
   gotoSlide(i) {
-    if (!Number.isInteger(i) || i < 0 || i >= this.slides.length) throw bad('없는 슬라이드입니다.');
+    if (!Number.isInteger(i) || i < 0 || i >= this.slides.length) throw bad('없는 슬라이드예요.');
     const st = this.state;
     clearTimeout(this.revealTimer);
     st.started = true;
@@ -246,7 +249,7 @@ class LiveSession {
   }
 
   command(cmd) {
-    if (this.status !== 'live') throw new HttpError(409, '이미 종료된 진행입니다.');
+    if (this.status !== 'live') throw new HttpError(409, '이미 끝난 발표예요.');
     const st = this.state;
     const slide = this.slide;
     const toggle = (map, want) => {
@@ -356,7 +359,7 @@ class LiveSession {
         if (cmd.action === 'highlight') st.highlight = st.highlight === q.id ? null : q.id;
         else {
           const map = { approve: 'visible', unhide: 'visible', hide: 'hidden', answer: 'answered', unanswer: 'visible' };
-          if (!map[cmd.action]) throw bad('알 수 없는 조작입니다.');
+          if (!map[cmd.action]) throw bad('알 수 없는 조작이에요.');
           q.status = map[cmd.action];
           if (q.status !== 'visible' && st.highlight === q.id) st.highlight = null;
           this.db.run('UPDATE questions SET status=? WHERE id=?', q.status, q.id);
@@ -370,7 +373,7 @@ class LiveSession {
         this.end();
         return;
       default:
-        throw bad('알 수 없는 조작입니다.');
+        throw bad('알 수 없는 조작이에요.');
     }
     this.save();
     this.bump(true);
@@ -393,11 +396,11 @@ class LiveSession {
 
   // ---------- 참가자 ----------
   join(token) {
-    if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{16,64}$/.test(token)) throw bad('기기 정보가 올바르지 않습니다.');
+    if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{16,64}$/.test(token)) throw bad('기기 정보가 맞지 않아요. 화면을 새로 고쳐 주세요.');
     const th = sha(token);
     let pid = this.byToken.get(th);
     if (!pid) {
-      if (this.participants.size >= MAX_PARTICIPANTS) throw new HttpError(429, '참가 인원이 가득 찼습니다.');
+      if (this.participants.size >= MAX_PARTICIPANTS) throw new HttpError(429, '참가 인원이 가득 찼어요.');
       pid = rid(9);
       this.db.run('INSERT INTO participants(id, session_id, token_hash, nickname, joined_at, avatar) VALUES(?,?,?,?,?,?)', pid, this.id, th, null, Date.now(), null);
       this.participants.set(pid, { id: pid, nickname: null, avatar: null, seq: this.participants.size + 1, lastPoll: 0, rxAt: 0 });
@@ -445,11 +448,11 @@ class LiveSession {
   // 이름과 캐릭터를 정하면 입장이 끝난다. 나중에 바꿀 수도 있다.
   setProfile(pid, nickname, avatar) {
     const p = this.participants.get(pid);
-    if (!p) throw bad('참가 정보를 찾을 수 없습니다.');
+    if (!p) throw bad('참가 정보를 찾지 못했어요. 다시 입장해 주세요.');
     const name = cleanText(nickname, 16);
     if (!name) throw bad('이름을 입력해 주세요.');
-    if (this.mgr.isBanned(name)) throw bad('사용할 수 없는 이름입니다.');
-    for (const o of this.participants.values()) if (o.id !== pid && o.nickname === name) throw bad('이미 다른 사람이 쓰는 이름입니다.');
+    if (this.mgr.isBanned(name)) throw bad('쓸 수 없는 이름이에요. 다른 이름을 적어 주세요.');
+    for (const o of this.participants.values()) if (o.id !== pid && o.nickname === name) throw bad('이미 다른 사람이 쓰는 이름이에요.');
     p.nickname = name;
     p.avatar = cleanAvatar(avatar);
     this.db.run('UPDATE participants SET nickname=?, avatar=? WHERE id=?', name, p.avatar, pid);
@@ -460,28 +463,28 @@ class LiveSession {
   }
 
   answer(pid, slideId, value) {
-    if (this.status !== 'live') throw new HttpError(409, '진행이 종료되었습니다.');
+    if (this.status !== 'live') throw new HttpError(409, '발표가 끝났어요.');
     const p = this.participants.get(pid);
-    if (!p) throw bad('참가 정보를 찾을 수 없습니다.');
+    if (!p) throw bad('참가 정보를 찾지 못했어요. 다시 입장해 주세요.');
     if (!p.nickname) throw bad('먼저 이름을 정하고 입장해 주세요.');
     const st = this.state;
     const slide = this.audience ? this.slides.find((s) => s.id === slideId) : this.slide;
-    if (!slide || slide.id !== slideId) throw new HttpError(409, '다른 질문으로 넘어갔습니다.');
-    if (!this.canAnswer(slide)) throw new HttpError(409, '지금은 응답을 받지 않습니다.');
+    if (!slide || slide.id !== slideId) throw new HttpError(409, '다른 질문으로 넘어갔어요.');
+    if (!this.canAnswer(slide)) throw new HttpError(409, '지금은 응답을 받지 않아요.');
     const b = this.bucket(slide.id);
     const prev = b.get(pid);
     const c = slide.config;
     const now = Date.now();
     let v = T.checkAnswer(slide, value);
     if (slide.type === 'quiz') {
-      if (prev) throw new HttpError(409, '이미 응답했습니다.');
-      if (st.deadline && now > st.deadline) throw new HttpError(409, '시간이 끝났습니다.');
+      if (prev) throw new HttpError(409, '이미 응답했어요.');
+      if (st.deadline && now > st.deadline) throw new HttpError(409, '시간이 끝났어요.');
       v = { choice: v, ms: now - st.openedAt };
     } else if (slide.type === 'open') {
       // 금칙어가 들어간 응답은 거절하지 않고 화면에서만 가린다(결과 화면에서는 볼 수 있다).
       const entry = { i: rid(6), t: v, a: now, h: this.mgr.isBanned(v) ? 1 : 0 };
       if (c.multi && prev) {
-        if (prev.value.length >= T.MAX_ENTRIES) throw new HttpError(429, `응답은 ${T.MAX_ENTRIES}개까지 보낼 수 있습니다.`);
+        if (prev.value.length >= T.MAX_ENTRIES) throw new HttpError(429, `응답은 ${T.MAX_ENTRIES}개까지 보낼 수 있어요.`);
         v = [...prev.value, entry];
       } else v = [entry];
     } else if (slide.type === 'wordcloud' && c.multi && prev) {
@@ -540,17 +543,17 @@ class LiveSession {
   }
 
   qnaAction(pid, action, payload) {
-    if (this.status !== 'live') throw new HttpError(409, '진행이 종료되었습니다.');
+    if (this.status !== 'live') throw new HttpError(409, '발표가 끝났어요.');
     const p = this.participants.get(pid);
     if (!p || !p.nickname) throw bad('먼저 이름을 정하고 입장해 주세요.');
-    if (!this.qnaVisible()) throw new HttpError(409, '지금은 질문을 받지 않습니다.');
+    if (!this.qnaVisible()) throw new HttpError(409, '지금은 질문을 받지 않아요.');
     if (action === 'ask') {
-      if (!this.qnaAccepting()) throw new HttpError(409, '지금은 질문을 받지 않습니다.');
+      if (!this.qnaAccepting()) throw new HttpError(409, '지금은 질문을 받지 않아요.');
       const text = cleanText(payload, 150);
       if (!text) throw bad('질문을 입력해 주세요.');
       let mine = 0;
       for (const q of this.questions.values()) if (q.pid === pid) mine++;
-      if (mine >= MAX_QUESTIONS_PER_PERSON) throw new HttpError(429, `질문은 ${MAX_QUESTIONS_PER_PERSON}개까지 올릴 수 있습니다.`);
+      if (mine >= MAX_QUESTIONS_PER_PERSON) throw new HttpError(429, `질문은 ${MAX_QUESTIONS_PER_PERSON}개까지 올릴 수 있어요.`);
       // 금칙어가 들어간 질문은 숨김 상태로 저장한다.
       const status = this.mgr.isBanned(text) ? 'hidden' : this.settings.qnaModeration ? 'pending' : 'visible';
       const q = { id: rid(9), pid, text, status, votes: new Set(), at: Date.now() };
@@ -558,11 +561,11 @@ class LiveSession {
       this.db.run('INSERT INTO questions(id, session_id, participant_id, text, status, votes, created_at) VALUES(?,?,?,?,?,?,?)', q.id, this.id, pid, text, q.status, '[]', q.at);
     } else if (action === 'vote') {
       const q = this.questions.get(payload);
-      if (!q || q.status === 'hidden' || q.status === 'pending') throw bad('질문을 찾을 수 없습니다.');
+      if (!q || q.status === 'hidden' || q.status === 'pending') throw bad('질문을 찾지 못했어요.');
       if (q.votes.has(pid)) q.votes.delete(pid);
       else q.votes.add(pid);
       this.db.run('UPDATE questions SET votes=? WHERE id=?', JSON.stringify([...q.votes]), q.id);
-    } else throw bad('알 수 없는 요청입니다.');
+    } else throw bad('알 수 없는 요청이에요.');
     this.v++;
     this.pushSoon();
   }
@@ -593,12 +596,12 @@ class LiveSession {
 
   // 주관식 응답에 공감을 주거나 거둔다. 한 사람이 줄 수 있는 수는 슬라이드 설정(votes)까지다.
   vote(pid, slideId, entryId) {
-    if (this.status !== 'live') throw new HttpError(409, '진행이 종료되었습니다.');
+    if (this.status !== 'live') throw new HttpError(409, '발표가 끝났어요.');
     const p = this.participants.get(pid);
     if (!p || !p.nickname) throw bad('먼저 이름을 정하고 입장해 주세요.');
     const slide = this.slide;
-    if (!slide || slide.id !== slideId) throw new HttpError(409, '다른 질문으로 넘어갔습니다.');
-    if (this.votingOf(slide) !== 1) throw new HttpError(409, '지금은 공감 투표를 받지 않습니다.');
+    if (!slide || slide.id !== slideId) throw new HttpError(409, '다른 질문으로 넘어갔어요.');
+    if (this.votingOf(slide) !== 1) throw new HttpError(409, '지금은 공감 투표를 받지 않아요.');
     let target = null;
     let owner = null;
     let used = 0;
@@ -611,12 +614,12 @@ class LiveSession {
         }
       }
     }
-    if (!target) throw bad('응답을 찾을 수 없습니다.');
+    if (!target) throw bad('응답을 찾지 못했어요.');
     if (owner.pid === pid) throw bad('내 응답에는 공감할 수 없어요.');
     const list = target.v || [];
     if (list.includes(pid)) target.v = list.filter((x) => x !== pid);
     else {
-      if (used >= slide.config.votes) throw new HttpError(409, `공감은 ${slide.config.votes}개까지 줄 수 있습니다.`);
+      if (used >= slide.config.votes) throw new HttpError(409, `공감은 ${slide.config.votes}개까지 줄 수 있어요.`);
       target.v = [...list, pid];
     }
     this.db.run('UPDATE responses SET value=? WHERE id=?', JSON.stringify(owner.value), owner.id);
@@ -885,7 +888,7 @@ class Manager {
       const code = String(100000 + crypto.randomInt(900000));
       if (!this.byCode.has(code) && !this.ended.has(code)) return code;
     }
-    throw new HttpError(503, '참가 코드를 만들 수 없습니다. 잠시 후 다시 시도해 주세요.');
+    throw new HttpError(503, '참여 코드를 만들지 못했어요. 잠시 뒤에 다시 해 주세요.');
   }
   start(user, pres) {
     const { slides, problems } = T.prepareForStart(JSON.parse(pres.slides));
@@ -936,4 +939,4 @@ class Manager {
   }
 }
 
-module.exports = { Manager, LiveSession, cleanSettings, REACTIONS, THEMES, AVATAR };
+module.exports = { Manager, LiveSession, cleanSettings, themeOf, REACTIONS, THEMES, AVATAR };

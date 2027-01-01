@@ -133,7 +133,7 @@ function summaryCsv(s) {
         break;
       case 'pin':
         if (c.correct) rows.push(['정답 영역 안에 꽂은 수', t.hit]);
-        rows.push(['핀의 위치는 "응답 목록" 파일에 있습니다.']);
+        rows.push(['핀의 위치는 "응답 목록" 파일에 있어요.']);
         break;
       case 'number':
         rows.push(['평균', t.mean], ['중앙값', t.median]);
@@ -147,7 +147,7 @@ function summaryCsv(s) {
           rows.push(['공감을 많이 받은 응답', '공감']);
           for (const it of t.items.filter((x) => x.votes > 0).slice(0, 10)) rows.push([it.text, it.votes]);
         }
-        rows.push(['응답 내용은 "응답 목록" 파일에 있습니다.']);
+        rows.push(['응답 내용은 "응답 목록" 파일에 있어요.']);
         break;
     }
     rows.push([]);

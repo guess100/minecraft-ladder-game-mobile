@@ -19,7 +19,7 @@ body.present { margin: 0; height: 100vh; overflow: hidden; background: var(--sta
 
 /* 가운데: 질문과 결과 */
 .st-body { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 1.2vh 5vw 1vh; gap: 1.6vh; }
-.st-body.enter { animation: st-enter .45s var(--ease); }
+.st-body.enter { animation: st-enter .45s var(--ease-out); }
 @keyframes st-enter { from { opacity: 0; transform: translateY(1.4vh); } }
 .st-q { font-size: 2.05em; font-weight: 800; line-height: 1.22; letter-spacing: -.03em; max-width: 26em; }
 .st-q.long { font-size: 1.55em; }
@@ -51,15 +51,15 @@ body.present { margin: 0; height: 100vh; overflow: hidden; background: var(--sta
 
 /* 아래쪽 */
 .st-bottom { display: flex; align-items: flex-end; gap: 1em; padding: 0 1.6vw 1.4vh; min-height: 7vh; }
-.st-tools { display: flex; align-items: center; gap: 4px; background: var(--surface); color: var(--ink); border-radius: 16px; padding: 6px; box-shadow: var(--shadow-2); border: 1px solid var(--line); transition: opacity .3s, transform .3s var(--ease); font-size: 14px; flex-wrap: wrap; max-width: 76vw; }
+.st-tools { display: flex; align-items: center; gap: 4px; background: var(--card); color: var(--ink); border-radius: 16px; padding: 6px; box-shadow: var(--shadow-pop); border: 1px solid var(--line); transition: opacity .3s, transform .3s var(--ease-out); font-size: 14px; flex-wrap: wrap; max-width: 76vw; }
 .st.idle .st-tools:not(:hover):not(:focus-within) { opacity: 0; transform: translateY(12px); pointer-events: none; }
 .st-tools .btn { min-height: 38px; }
 .st-tools .sep { width: 1px; height: 24px; background: var(--line); margin: 0 4px; }
-.tool { display: inline-flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; min-width: 52px; height: 46px; padding: 0 8px; border: 0; border-radius: 11px; background: transparent; color: var(--ink-2); font-size: 10.5px; font-weight: 700; line-height: 1.2; white-space: nowrap; }
-.tool:hover { background: var(--surface-2); color: var(--ink); }
-.tool.on { background: var(--brand-soft); color: var(--brand-strong); }
+.tool { display: inline-flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; min-width: 52px; height: 46px; padding: 0 8px; border: 0; border-radius: 11px; background: transparent; color: var(--text-2); font-size: 10.5px; font-weight: 700; line-height: 1.2; white-space: nowrap; }
+.tool:hover { background: var(--sunken); color: var(--ink); }
+.tool.on { background: var(--primary-soft); color: var(--ink); }
 .tool:disabled { opacity: .3; cursor: not-allowed; }
-.tool.danger { color: var(--bad); }
+.tool.danger { color: var(--bad-text); }
 .st-pos { flex: 1; text-align: center; font-size: .52em; color: var(--stage-ink2); font-weight: 600; padding-bottom: .8em; white-space: nowrap; }
 .st-side { display: flex; align-items: center; gap: .6em; font-size: .72em; }
 .st-count { display: inline-flex; align-items: center; gap: .5em; background: var(--stage-card); border-radius: 999px; padding: .3em .9em .3em .4em; font-weight: 800; }
@@ -70,7 +70,7 @@ body.present { margin: 0; height: 100vh; overflow: hidden; background: var(--sta
 .st-qbtn { position: relative; display: inline-flex; align-items: center; gap: .4em; background: var(--stage-card); color: var(--stage-ink); border: 0; border-radius: 999px; padding: .42em .9em; font-weight: 800; font-size: 1em; }
 .st-qbtn .ic svg { width: 1.15em; height: 1.15em; }
 .st-qbtn.new { box-shadow: 0 0 0 2px var(--series); }
-.st-progress { position: absolute; left: 0; bottom: 0; height: 4px; background: var(--series); transition: width .5s var(--ease); z-index: 4; opacity: .9; }
+.st-progress { position: absolute; left: 0; bottom: 0; height: 4px; background: var(--series); transition: width .5s var(--ease-out); z-index: 4; opacity: .9; }
 
 /* 반응이 떠오르는 자리 */
 .st-rx { position: absolute; right: 1.6vw; bottom: 8vh; width: 14vw; height: 60vh; pointer-events: none; z-index: 6; overflow: hidden; }
@@ -84,7 +84,7 @@ body.present { margin: 0; height: 100vh; overflow: hidden; background: var(--sta
 .lobby > * { position: relative; }
 .lobby-join { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2.2vh; padding: 4vh 3vw; text-align: center; }
 .lobby-join h1 { font-size: 1.5em; font-weight: 800; letter-spacing: -.03em; }
-.lobby-qr { width: min(38vh, 26vw); height: min(38vh, 26vw); background: #fff; border-radius: 1.2em; padding: .8em; box-shadow: var(--shadow-2); }
+.lobby-qr { width: min(38vh, 26vw); height: min(38vh, 26vw); background: #fff; border-radius: 1.2em; padding: .8em; box-shadow: var(--shadow-pop); }
 .lobby-qr svg { width: 100%; height: 100%; display: block; }
 .lobby-steps { display: flex; flex-direction: column; gap: .3em; font-size: .95em; color: var(--stage-ink2); font-weight: 500; }
 .lobby-steps b { color: var(--stage-ink); font-weight: 800; }
@@ -107,7 +107,7 @@ body.present { margin: 0; height: 100vh; overflow: hidden; background: var(--sta
 .lobby-close { position: absolute; top: 2vh; right: 1.6vw; z-index: 2; }
 
 /* Q&A 패널 */
-.qpanel { position: absolute; top: 0; right: 0; bottom: 0; width: min(42vw, 720px); z-index: 18; background: var(--stage-bg); box-shadow: -20px 0 60px rgba(0, 0, 0, .18); display: flex; flex-direction: column; padding: 2.4vh 1.8vw; gap: 1.6vh; animation: qpanel-in .3s var(--ease); font-size: .78em; }
+.qpanel { position: absolute; top: 0; right: 0; bottom: 0; width: min(42vw, 720px); z-index: 18; background: var(--stage-bg); box-shadow: -20px 0 60px rgba(0, 0, 0, .18); display: flex; flex-direction: column; padding: 2.4vh 1.8vw; gap: 1.6vh; animation: qpanel-in .3s var(--ease-out); font-size: .78em; }
 @keyframes qpanel-in { from { transform: translateX(8%); opacity: 0; } }
 .qpanel-head { display: flex; align-items: center; gap: .8em; }
 .qpanel-head h2 { flex: 1; font-size: 1.35em; font-weight: 800; }
@@ -117,12 +117,12 @@ body.present { margin: 0; height: 100vh; overflow: hidden; background: var(--sta
 
 /* 단축키·빈 화면 */
 .keys-back { position: absolute; inset: 0; z-index: 30; background: rgba(10, 11, 20, .55); backdrop-filter: blur(4px); display: flex; align-items: center; justify-content: center; animation: fade-in .2s; }
-.keys { background: var(--surface); color: var(--ink); border-radius: 24px; padding: 28px 32px; width: min(760px, 92vw); max-height: 88vh; overflow: auto; font-size: 15px; box-shadow: var(--shadow-3); }
+.keys { background: var(--card); color: var(--ink); border-radius: 24px; padding: 28px 32px; width: min(760px, 92vw); max-height: 88vh; overflow: auto; font-size: 15px; box-shadow: var(--shadow-pop); }
 .keys h2 { font-size: 1.25rem; margin-bottom: 16px; }
 .keys-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 28px; }
 .keys-row { display: flex; align-items: center; gap: 12px; padding: 5px 0; }
-.keys-row span { flex: 1; color: var(--ink-2); font-weight: 500; }
-.keys kbd { background: var(--surface-2); color: var(--ink); box-shadow: inset 0 -2px 0 var(--line-2); min-width: 2em; text-align: center; display: inline-block; }
+.keys-row span { flex: 1; color: var(--text-2); font-weight: 500; }
+.keys kbd { background: var(--sunken); color: var(--ink); box-shadow: inset 0 -2px 0 var(--outline); min-width: 2em; text-align: center; display: inline-block; }
 .blank { position: absolute; inset: 0; z-index: 40; background: #000; cursor: pointer; }
 @media (max-width: 820px) {
   .lobby { grid-template-columns: 1fr; overflow: auto; }
@@ -146,7 +146,7 @@ body.present { margin: 0; height: 100vh; overflow: hidden; background: var(--sta
 .theme-dark .st-tools .btn.ghost, .theme-ocean .st-tools .btn.ghost, .theme-plum .st-tools .btn.ghost { color: var(--stage-ink); }
 .theme-dark .st-tools .btn.ghost:hover, .theme-ocean .st-tools .btn.ghost:hover, .theme-plum .st-tools .btn.ghost:hover { background: var(--stage-track); }
 
-.phone-tip { position: fixed; left: 12px; right: 12px; top: 56px; z-index: 60; display: flex; align-items: center; gap: 10px; background: var(--surface); color: var(--ink); border-radius: 16px; padding: 10px 10px 10px 16px; box-shadow: var(--shadow-2); font-size: 14px; font-weight: 700; }
+.phone-tip { position: fixed; left: 12px; right: 12px; top: 56px; z-index: 60; display: flex; align-items: center; gap: 10px; background: var(--card); color: var(--ink); border-radius: 16px; padding: 10px 10px 10px 16px; box-shadow: var(--shadow-pop); font-size: 14px; font-weight: 700; }
 .phone-tip span { flex: 1; }
 
 /* 휴대폰 리모컨 연결 창 */
