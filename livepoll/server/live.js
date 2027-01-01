@@ -39,7 +39,7 @@ function cleanAvatar(v) {
   if (!m || Number(m[1]) >= AVATAR.kinds || Number(m[2]) >= AVATAR.bgs || Number(m[3]) >= AVATAR.moods) throw bad('캐릭터를 다시 골라 주세요.');
   return `${Number(m[1])}-${m[2]}-${m[3]}`;
 }
-const newState = () => ({ started: false, index: 0, phase: 'open', closed: {}, hidden: {}, shown: {}, revealed: [], hiddenWords: {}, deadline: 0, openedAt: 0, timerMs: 0, highlight: null, qnaClosed: false });
+const newState = () => ({ started: false, index: 0, phase: 'open', closed: {}, hidden: {}, shown: {}, seen: {}, revealed: [], hiddenWords: {}, deadline: 0, openedAt: 0, timerMs: 0, highlight: null, qnaClosed: false });
 
 class LiveSession {
   constructor(mgr, row) {
@@ -48,6 +48,7 @@ class LiveSession {
     this.id = row.id;
     this.code = row.code;
     this.ownerId = row.owner_id;
+    this.presentationId = row.presentation_id;
     this.title = row.title;
     this.status = row.status;
     this.startedAt = row.started_at;
@@ -194,6 +195,13 @@ class LiveSession {
     st.deadline = 0;
     st.timerMs = 0;
     st.phase = this.entryPhase(this.slides[i]);
+    // 처음 들어가는 슬라이드가 "결과를 숨긴 채 시작"이면 숨겨 둔다. 발표자가 한 번 보이게 한 뒤에는 다시 숨기지 않는다.
+    const sl = this.slides[i];
+    st.seen = st.seen || {};
+    if (!st.seen[sl.id]) {
+      st.seen[sl.id] = 1;
+      if (sl.config.hideStart) st.hidden[sl.id] = true;
+    }
     this.armTimer();
   }
   startQuiz() {
@@ -291,6 +299,7 @@ class LiveSession {
         delete st.hiddenWords[slide.id];
         delete st.closed[slide.id];
         delete st.shown[slide.id];
+        if (slide.config.hideStart) st.hidden[slide.id] = true;
         st.deadline = 0;
         st.timerMs = 0;
         if (st.started) st.phase = this.entryPhase(slide);
@@ -780,6 +789,10 @@ class Manager {
     this.live.set(id, s);
     this.byCode.set(code, s);
     return s;
+  }
+  // 같은 발표 자료로 아직 진행 중인 회차들
+  liveOf(presId) {
+    return [...this.live.values()].filter((s) => s.presentationId === presId && s.status === 'live');
   }
   forget(s) {
     this.live.delete(s.id);

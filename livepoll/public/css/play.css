@@ -21,7 +21,7 @@ body.play { background: radial-gradient(700px 380px at 10% -5%, #ebe9ff 0, trans
 .pl-kicker .type-tile { width: 26px; height: 26px; border-radius: 8px; }
 .pl-q { font-size: 1.5rem; font-weight: 800; line-height: 1.32; letter-spacing: -.025em; }
 .pl-help { font-size: .9rem; color: var(--ink-3); margin-top: -6px; }
-.pl-foot { position: sticky; bottom: 0; padding: 12px 0 max(16px, env(safe-area-inset-bottom)); background: linear-gradient(transparent, var(--bg) 26%); margin-top: auto; display: flex; flex-direction: column; gap: 10px; z-index: 5; }
+.pl-foot { position: sticky; bottom: 0; padding: 12px 0 max(16px, env(safe-area-inset-bottom)); background: linear-gradient(transparent, var(--bg) 18px); margin-top: auto; display: flex; flex-direction: column; gap: 10px; z-index: 5; }
 
 /* 입장 */
 .join { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; padding: 24px 0; text-align: center; }
@@ -146,8 +146,9 @@ input[type=range]::-moz-range-thumb { width: 22px; height: 22px; border-radius: 
 .stars button { border: 0; background: transparent; color: var(--line-2); padding: 4px; transition: transform .1s, color .15s; }
 .stars button.on { color: #f2a600; }
 .stars button:active { transform: scale(1.2); }
-.pace-nav { display: flex; gap: 10px; }
-.pace-nav .btn { flex: 1; }
+.pace-nav { display: inline-flex; gap: 6px; }
+.pace-nav .icon-btn { background: var(--surface); box-shadow: var(--shadow-1); }
+.pace-nav .icon-btn:disabled { opacity: .35; box-shadow: none; }
 .confetti { position: fixed; inset: 0; pointer-events: none; z-index: 70; overflow: hidden; }
 .confetti i { position: absolute; top: -12px; width: 9px; height: 14px; border-radius: 2px; animation: confetti 2.6s linear forwards; }
 @keyframes confetti { to { transform: translate(var(--dx, 0), 105vh) rotate(var(--r, 540deg)); } }

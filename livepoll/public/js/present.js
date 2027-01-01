@@ -91,6 +91,10 @@
     busy = false;
   }
 
+  // 위쪽의 참가 주소·코드 줄을 보일지. 발표자가 끄면 이 기기에 기억해 둔다.
+  let joinBar = true;
+  try { joinBar = localStorage.getItem('lp-joinbar') !== '0'; } catch (e) { /* 기본값 사용 */ }
+
   // ----- 조작 도구 -----
   function nextLabel(v) {
     if (!v.started) return '시작하기';
@@ -99,7 +103,7 @@
       if (v.phase === 'open') return '정답 공개';
       if (v.boardNext) return '순위 보기';
     }
-    return v.atEnd ? '마지막 슬라이드' : '다음';
+    return v.atEnd ? '발표 마치기' : '다음';
   }
   const tool = (ic, label, fn, o) => el('button', Object.assign({ class: 'tool' + (o && o.on ? ' on' : '') + (o && o.danger ? ' danger' : ''), title: o && o.title, disabled: o && o.disabled, onclick: (e) => { e.currentTarget.blur(); fn(e); } }), icon(ic, 19), el('span', { text: label }));
   function renderTools(v) {
@@ -108,7 +112,7 @@
     clear(tools);
     put(tools,
       el('button', { class: 'btn ghost', disabled: !live || v.index === 0, title: '이전 슬라이드 (←)', onclick: (e) => { e.currentTarget.blur(); command('prev'); } }, icon('arrowLeft', 18)),
-      el('button', { class: 'btn primary', id: 'next-btn', disabled: v.atEnd, title: 'Space 또는 →', onclick: (e) => { e.currentTarget.blur(); next(); } }, nextLabel(v), icon('arrowRight', 18)),
+      el('button', { class: 'btn primary', id: 'next-btn', title: v.atEnd ? '발표를 종료하고 결과를 봅니다' : 'Space 또는 →', data: { end: v.atEnd ? '1' : '' }, onclick: (e) => { e.currentTarget.blur(); if (v.atEnd) endSession(); else next(); } }, nextLabel(v), icon(v.atEnd ? 'check' : 'arrowRight', 18)),
       el('span', { class: 'sep' }),
       tool(v.hidden ? 'eye' : 'eyeOff', v.hidden ? '결과 보이기' : '결과 숨김', () => command('hide'), { disabled: !live || !isPoll, on: v.hidden, title: 'H' }),
       tool(v.closed ? 'unlock' : 'lock', v.closed ? '응답 열기' : '응답 닫기', () => command('close'), { disabled: !live || !(isPoll || v.slide.type === 'qna'), on: v.closed, title: 'C' }),
@@ -125,6 +129,11 @@
         { label: testMode ? '시험 응답 끄기 (T)' : '시험 응답 보기 (T)', icon: 'flask', onclick: toggleTest },
         { label: '이 슬라이드 응답 초기화', icon: 'reset', onclick: resetSlide },
         { label: '빈 화면 (B)', icon: 'blank', onclick: () => toggleBlank() },
+        { label: joinBar ? '위쪽 참가 안내 줄 숨기기' : '위쪽 참가 안내 줄 보이기', icon: 'qr', onclick: () => {
+          joinBar = !joinBar;
+          try { localStorage.setItem('lp-joinbar', joinBar ? '1' : '0'); } catch (e) { /* 저장 못 해도 이번 화면에는 적용된다 */ }
+          render();
+        } },
         { label: '단축키 보기 (K)', icon: 'keyboard', onclick: () => toggleKeys() },
         { label: '휴대폰 리모컨 열기', icon: 'phone', onclick: () => window.open('/remote?s=' + encodeURIComponent(sid), '_blank', 'noopener') },
         { label: '발표 종료', icon: 'x', danger: true, onclick: endSession },
@@ -143,6 +152,7 @@
     document.title = `${v.title} - 라이브폴`;
     document.body.className = 'present theme-' + v.settings.theme;
     title.textContent = v.title;
+    joinBtn.classList.toggle('hidden', !joinBar);
     if (joinBtn.dataset.code !== v.code) {
       joinBtn.dataset.code = v.code;
       put(clear(joinBtn), el('span', null, '참가 ', el('b', { text: location.host })), el('span', { class: 'sep' }), el('span', null, '코드 ', el('b', { class: 'code', text: fmtCode(v.code) })), el('span', { class: 'qr' }, icon('qr', 18)));
@@ -288,9 +298,7 @@
   }
   function qnaButtons(box, q) {
     const act = (label, action, kind) => el('button', { class: 'btn sm ' + (kind || ''), text: label, onclick: (e) => { e.stopPropagation(); command('qna', { id: q.id, action }); } });
-    if (q.status === 'pending') box.append(act('승인', 'approve', 'primary'), act('숨김', 'hide'));
-    else if (q.status === 'hidden') box.append(act('보이기', 'unhide'));
-    else box.append(act(view.highlight === q.id ? '강조 해제' : '크게 보기', 'highlight', 'soft'), act(q.status === 'answered' ? '답변 취소' : '답변 완료', q.status === 'answered' ? 'unanswer' : 'answer'), act('숨김', 'hide'));
+    box.append(act(view.highlight === q.id ? '강조 해제' : '크게 보기', 'highlight', 'soft'), act(q.status === 'answered' ? '답변 취소' : '답변 완료', q.status === 'answered' ? 'unanswer' : 'answer'), act('숨김', 'hide'));
   }
 
   // ----- 반응 -----
@@ -355,7 +363,10 @@
     if (!qpanelEl) {
       const list = el('div', { class: 'vz' });
       const toggle = el('button', { class: 'btn sm' });
-      qpanelEl = el('div', { class: 'qpanel' }, el('div', { class: 'qpanel-head' }, el('h2', { text: '청중 질문' }), toggle, el('button', { class: 'icon-btn', 'aria-label': '닫기', onclick: () => toggleQ(false) }, icon('x'))), el('div', { class: 'qpanel-body' }, list));
+      // 승인 전 질문은 모두가 보는 이 화면에 띄우지 않는다. 몇 개가 기다리는지만 알리고 리모컨에서 승인하게 한다.
+      const wait = el('div', { class: 'qpanel-wait hidden' }, el('span'), el('a', { class: 'btn sm soft', href: '/remote?s=' + encodeURIComponent(sid), target: '_blank', rel: 'noopener', text: '리모컨에서 승인하기' }));
+      qpanelEl = el('div', { class: 'qpanel' }, el('div', { class: 'qpanel-head' }, el('h2', { text: '청중 질문' }), toggle, el('button', { class: 'icon-btn', 'aria-label': '닫기', onclick: () => toggleQ(false) }, icon('x'))), el('div', { class: 'qpanel-body' }, wait, list));
+      qpanelEl._wait = wait;
       qpanelEl._list = list;
       qpanelEl._toggle = toggle;
       toggle.onclick = () => command('qnaClose');
@@ -363,6 +374,8 @@
     }
     qpanelEl._toggle.textContent = v.qnaOpen ? '질문 받기 닫기' : '질문 다시 받기';
     qpanelEl._toggle.classList.toggle('hidden', v.settings.qna !== 'all');
+    qpanelEl._wait.classList.toggle('hidden', !v.pending);
+    qpanelEl._wait.firstChild.textContent = `승인을 기다리는 질문 ${v.pending}개`;
     Viz.qna(qpanelEl._list, v.qna || [], 'qpanel', { highlight: v.highlight, onItem: qnaButtons, empty: v.settings.qna === 'all' ? '질문이 올라오면 여기에 나타납니다.' : 'Q&A 슬라이드를 띄우거나, 설정에서 "모든 슬라이드에서 질문 받기"를 켜면 질문을 받을 수 있어요.' });
   }
   function toggleQ(on) {
@@ -417,12 +430,18 @@
   function next() {
     if (!view) return;
     if (view.started && lobbyOpen) return toggleLobby(false);
-    if (!view.atEnd) command('next');
+    if (!view.atEnd) return command('next');
+    if (Date.now() - lastEndHint > 4000) {
+      lastEndHint = Date.now();
+      toast("마지막 슬라이드예요. 마치려면 '발표 마치기'를 누르세요.");
+    }
+    return undefined;
   }
+  let lastEndHint = 0;
   document.addEventListener('keydown', (e) => {
     if (e.ctrlKey || e.metaKey || e.altKey || !view) return;
     const tag = (e.target.tagName || '').toLowerCase();
-    if (tag === 'input' || tag === 'textarea' || document.querySelector('.modal-back')) return;
+    if (tag === 'input' || tag === 'textarea' || document.querySelector('.modal-back:not(.out)')) return; // 닫히는 중인 창은 막지 않는다
     const k = e.key;
     if (blank) {
       e.preventDefault();

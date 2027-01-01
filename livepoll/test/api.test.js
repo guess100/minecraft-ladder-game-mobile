@@ -588,6 +588,58 @@ test('참가자 기기에 결과 보이기', async () => {
   closeAll(a, b);
 });
 
+test('결과를 숨긴 채 시작하는 슬라이드', async () => {
+  const s = await makeSession([
+    { type: 'choice', question: '숨긴 채 시작', config: { options: ['가', '나'], hideStart: true } },
+    { type: 'choice', question: '바로 보임', config: { options: ['가', '나'] } },
+  ], { deviceResults: true });
+  const a = await player(s.code, 801, '숨김하나');
+  assert.equal((await a.answer([0])).type, 'ack');
+  let v = (await view(s.id)).json;
+  assert.equal(v.hidden, true);
+  assert.equal(v.tally, null, '숨긴 동안에는 발표 화면에도 집계를 보내지 않는다');
+  assert.equal(v.answered, 1);
+  assert.equal(a.state.slide.tally, undefined, '참가자 기기에도 보이지 않는다');
+  v = (await cmd(s.id, { type: 'hide' })).json; // 발표자가 공개
+  assert.equal(v.hidden, false);
+  assert.deepEqual(v.tally.counts, [1, 0]);
+  // 다른 슬라이드에 다녀와도 다시 숨기지 않는다
+  await cmd(s.id, { type: 'next' });
+  assert.equal((await view(s.id)).json.hidden, false, '옵션이 없는 슬라이드는 바로 보인다');
+  v = (await cmd(s.id, { type: 'prev' })).json;
+  assert.equal(v.hidden, false);
+  // 응답을 초기화하면 처음 상태(숨김)로 돌아간다
+  v = (await cmd(s.id, { type: 'reset' })).json;
+  assert.equal(v.hidden, true);
+  assert.equal(v.answered, 0);
+  a.ws.close();
+  await cmd(s.id, { type: 'end' });
+});
+
+test('같은 자료로 진행 중인 발표가 있으면 이어서 할지 새로 할지 고른다', async () => {
+  const s = await makeSession([{ type: 'choice', question: '이어하기', config: { options: ['가', '나'] } }]);
+  const a = await player(s.code, 811, '이어하나');
+  await a.answer([1]);
+  // 다시 시작을 누르면 새로 만들지 않고 진행 중인 회차를 알려 준다
+  const again = await api('POST', `/api/presentations/${s.presId}/sessions`, {});
+  assert.equal(again.status, 200);
+  assert.equal(again.json.id, undefined);
+  assert.deepEqual([again.json.live.id, again.json.live.code, again.json.live.joined], [s.id, s.code, 1]);
+  assert.equal((await view(s.id)).json.answered, 1, '진행 중인 회차는 그대로다');
+  // 새로 시작을 고르면 앞선 회차는 종료되고 새 코드가 나온다
+  const fresh = await api('POST', `/api/presentations/${s.presId}/sessions`, { fresh: true });
+  assert.equal(fresh.status, 200);
+  assert.notEqual(fresh.json.id, s.id);
+  assert.notEqual(fresh.json.code, s.code);
+  assert.equal((await view(s.id)).json.status, 'ended');
+  assert.equal((await a.next((m) => m.type === 'state' && m.status === 'ended')).status, 'ended');
+  assert.equal((await api('GET', `/api/play/${fresh.json.code}`, undefined, { cookie: false })).status, 200);
+  const list = (await api('GET', '/api/presentations')).json.sessions.filter((x) => x.presentationId === s.presId);
+  assert.deepEqual(list.map((x) => x.status).sort(), ['ended', 'live']);
+  a.ws.close();
+  await cmd(fresh.json.id, { type: 'end' });
+});
+
 test('다른 사람의 자료와 결과는 볼 수 없다', async () => {
   const s = await makeSession([{ type: 'choice', question: '하나', config: { options: ['a', 'b'] } }]);
   const inv = await api('POST', '/api/admin/invites', {});

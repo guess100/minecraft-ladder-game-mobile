@@ -459,7 +459,10 @@ const deck = (imageId) => [
     await remote.waitForSelector('text=마무리 인사 후 종료'); // 발표자 메모
     await a.waitForSelector('text=큰 화면을 봐 주세요');
     await shot(host, '43-content', 600);
-    assert.ok(await host.locator('#next-btn').isDisabled(), '마지막 슬라이드에서는 다음 버튼이 꺼진다');
+    assert.match(await host.textContent('#next-btn'), /발표 마치기/, '마지막 슬라이드에서는 다음 버튼이 발표 마치기로 바뀐다');
+    await host.keyboard.press('Space'); // 키로는 끝나지 않고 안내만 나온다
+    await host.waitForSelector('.toast');
+    assert.equal(await host.evaluate(() => location.pathname), '/present');
     // 참가 안내 다시 띄우기
     await host.keyboard.press('i');
     await host.waitForSelector('.lobby .lobby-code');
@@ -469,9 +472,12 @@ const deck = (imageId) => [
 
     // ================= 종료, 별점, 결과 =================
     step = '종료와 결과';
+    // 참가자가 새로 고쳐도 이름을 다시 묻지 않고 같은 자리로 돌아온다
+    await b.reload();
+    await b.waitForSelector('text=큰 화면을 봐 주세요');
+    assert.equal((await b.textContent('.pl-me')).trim(), '이두리');
     await host.mouse.move(300, 780);
-    await host.click('.tool:has-text("더 보기")');
-    await host.click('.menu-item.danger');
+    await host.click('#next-btn'); // 발표 마치기
     await host.click('.modal .btn.danger');
     await host.waitForURL(/\/results\?s=/);
     await host.waitForSelector('.res-card');
@@ -495,6 +501,126 @@ const deck = (imageId) => [
     assert.match(csv, /참가자 평점,4\.5 \/ 5 \(2명\)/);
     const raw = await host.evaluate((id) => fetch(`/api/sessions/${id}/export?kind=raw&protect=0`).then((r) => r.text()), sid);
     assert.doesNotMatch(raw, /이두리/, '익명 발표의 응답 목록에는 이름이 없다');
+
+    // ================= 두 번째 발표: 청중 속도(설문), 다크 테마, 이름 기록, 질문 승인 =================
+    step = '설문 모드';
+    const made = await hostApi('POST', '/api/presentations', {
+      title: '행사 만족도 조사',
+      settings: { theme: 'dark', pace: 'audience', deviceResults: true, names: true, qna: 'all', qnaModeration: true, reactions: ['heart', 'up'] },
+      slides: [
+        { type: 'choice', question: '오늘 행사는 어땠나요?', config: { options: ['아주 좋았다', '좋았다', '보통', '아쉬웠다'], layout: 'donut', hideStart: true } },
+        { type: 'scale', question: '항목별로 평가해 주세요', config: { items: ['내용', '진행', '장소', '시간', '간식'], max: 5, layout: 'spider' } },
+        { type: 'open', question: '한마디 남겨 주세요', config: { layout: 'spotlight' } },
+        { type: 'content', question: '고맙습니다', config: { layout: 'heading', body: '결과는 메일로 공유하겠습니다' } },
+      ],
+    });
+    await host.goto(base + '/app');
+    await host.click('.deck:has-text("행사 만족도 조사") .btn.primary');
+    await host.waitForURL(/\/present\?s=/);
+    const sid2 = new URL(host.url()).searchParams.get('s');
+    await host.waitForSelector('.lobby-code');
+    const code2 = (await host.textContent('.lobby-code')).replace(/\D/g, '');
+    assert.ok(await host.evaluate(() => document.body.classList.contains('theme-dark')));
+    // 같은 자료로 다시 시작하려 하면 이어서 할지 묻는다
+    const again = await hostCtx.newPage();
+    await again.goto(base + '/app');
+    await again.waitForSelector('text=지금 진행 중');
+    await again.click('.deck:has-text("행사 만족도 조사") .btn.primary');
+    await again.waitForSelector('text=진행 중인 발표가 있어요');
+    await shot(again, '52-resume-dialog');
+    await again.click('.modal .btn.primary'); // 이어서 진행
+    await again.waitForURL(/\/present\?s=/);
+    assert.equal(new URL(again.url()).searchParams.get('s'), sid2, '같은 회차로 돌아간다');
+    await again.close();
+
+    const crew = [];
+    for (const nm of ['김하나', '최두나']) {
+      const ctx = await browser.newContext({ viewport: { width: 390, height: 800 }, deviceScaleFactor: SCALE });
+      const p = await ctx.newPage();
+      watch(p, 'crew-' + nm);
+      await p.goto(`${base}/j/${code2}`);
+      await p.waitForSelector('.join-ava');
+      assert.match(await p.textContent('.join-note'), /이름이 기록됩니다/);
+      await p.fill('.name-row input', nm);
+      await p.click('.join-form button[type=submit]');
+      await p.waitForSelector('text=환영해요');
+      crew.push(p);
+    }
+    const [k1, k2] = crew;
+    await shot(host, '53-dark-lobby', 700);
+    await host.click('#start-btn');
+    await host.waitForSelector('.lobby', { state: 'detached' });
+    await k1.waitForSelector('.opt');
+    assert.equal(await k1.locator('.rx-btn').count(), 2, '고른 반응만 보인다');
+    // 결과를 숨긴 채 시작한 슬라이드
+    await k1.locator('.opt').nth(0).click(); await submit(k1);
+    await k1.waitForSelector('text=제출했어요');
+    assert.equal(await k1.locator('.result-card').count(), 0, '결과가 숨겨져 있을 때는 휴대폰에도 안 보인다');
+    await host.waitForFunction(() => document.querySelector('.st-hero b') && document.querySelector('.st-hero b').textContent === '1');
+    await shot(host, '54-dark-hidden');
+    await key('h'); // 결과 보이기
+    await host.waitForSelector('.vz-donut');
+    await k1.waitForSelector('.result-card .vz-donut, .result-card .vz-rows, .result-card .vz-cols');
+    await shot(k1, '55-player-device-results', 700);
+    // 각자 속도로 넘어간다: k1은 다음 질문으로, k2는 아직 첫 질문
+    await k1.click('.pace-go');
+    await k1.waitForFunction(() => document.querySelector('.pl-kicker').textContent.includes('척도'));
+    for (let i = 0; i < 5; i++) await k1.locator('.rate').nth(i).locator('.rate-btns button').nth([4, 3, 3, 2, 4][i]).click();
+    await submit(k1);
+    await k1.click('.pace-go');
+    await k1.waitForFunction(() => document.querySelector('.pl-kicker').textContent.includes('주관식'));
+    await k1.fill('textarea', '점심이 정말 맛있었어요');
+    await submit(k1);
+    await k1.click('.pace-go');
+    await k1.waitForSelector('text=마지막 질문이에요');
+    assert.match(await k2.textContent('.pl-kicker'), /객관식/, '다른 참가자는 자기 속도 그대로');
+    await k2.locator('.opt').nth(1).click(); await submit(k2);
+    await k2.click('.pace-go');
+    for (let i = 0; i < 5; i++) await k2.locator('.rate').nth(i).locator('.rate-btns button').nth([3, 4, 2, 3, 1][i]).click();
+    await submit(k2);
+    await shot(k2, '56-player-pace', 500);
+    // 질문은 승인해야 보인다
+    await k2.click('.qna-fab');
+    await k2.fill('.sheet textarea', '다음 행사는 언제인가요?');
+    await k2.click('.sheet .q-form .btn');
+    await k2.waitForSelector('.sheet .q-item .badge.warn'); // 승인 대기
+    await k2.click('.sheet .icon-btn');
+    await host.keyboard.press('q');
+    await host.waitForSelector('.qpanel-wait:not(.hidden)'); // 모두가 보는 화면에는 개수만 나온다
+    assert.equal(await host.locator('.qpanel .vz-qrow').count(), 0, '승인 전 질문은 큰 화면에 나오지 않는다');
+    assert.equal(await k1.evaluate(() => (document.querySelector('.qna-fab') || {}).textContent), '질문하기', '승인 전에는 다른 참가자에게 보이지 않는다');
+    await shot(host, '56b-dark-qpanel-pending');
+    const rm2 = await hostCtx.newPage();
+    watch(rm2, 'remote2');
+    await rm2.setViewportSize({ width: 390, height: 800 });
+    await rm2.goto(`${base}/remote?s=${sid2}`);
+    await rm2.click('.mod-row .btn.primary'); // 리모컨에서 승인
+    await host.waitForSelector('.qpanel .vz-qrow');
+    await k1.waitForFunction(() => /질문하기 · 1/.test(document.querySelector('.qna-fab').textContent));
+    await shot(rm2, '56c-remote-moderation');
+    await rm2.close();
+    await host.keyboard.press('Escape');
+    // 발표자 화면에서 넘겨 보기: 거미줄, 하나씩 보기(응답 숨기기)
+    await key('Space');
+    await host.waitForSelector('.vz-spider');
+    await shot(host, '57-dark-spider', 900);
+    await key('Space');
+    await host.waitForSelector('.vz-spot-text');
+    await shot(host, '58-dark-spotlight', 500);
+    await host.click('.vz-spot-text');
+    await host.click('.modal .btn.primary'); // 숨기기
+    await host.waitForFunction(() => /응답이 들어오면/.test(document.querySelector('.vz-spot-text').textContent));
+    await key('Space');
+    await shot(host, '59-dark-heading', 500);
+    await host.mouse.move(300, 780);
+    await host.click('#next-btn');
+    await host.click('.modal .btn.danger');
+    await host.waitForURL(/\/results\?s=/);
+    await host.waitForSelector('.res-card');
+    const raw2 = await host.evaluate((id) => fetch(`/api/sessions/${id}/export?kind=raw&protect=0`).then((r) => r.text()), sid2);
+    assert.match(raw2, /김하나/, '이름 기록을 켠 발표는 응답 목록에 이름이 나온다');
+    assert.match(raw2, /점심이 정말 맛있었어요/);
+    for (const p of crew) await p.context().close();
 
     // ================= 목록, 템플릿, 관리, 접속 시험 =================
     step = '목록·템플릿';

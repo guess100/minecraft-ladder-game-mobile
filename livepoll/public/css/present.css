@@ -134,3 +134,14 @@ body.present { margin: 0; height: 100vh; overflow: hidden; background: var(--sta
 .st-viz .vz-qextra { opacity: 0; transition: opacity .15s; }
 .st-viz .vz-qrow:hover .vz-qextra, .st-viz .vz-qrow:focus-within .vz-qextra { opacity: 1; }
 .st-viz .vz-qextra .btn, .qpanel .vz-qextra .btn { font-size: 13px; min-height: 32px; }
+
+.qpanel-wait { display: flex; align-items: center; gap: 10px; justify-content: space-between; background: var(--stage-card); border-radius: 14px; padding: 10px 12px 10px 16px; font-size: 14px; font-weight: 700; margin-bottom: 12px; }
+
+/* 어두운 테마: 도구 모음과 옆 패널도 무대 색에 맞춘다 */
+.theme-dark .st-tools, .theme-ocean .st-tools, .theme-plum .st-tools { background: var(--stage-card); color: var(--stage-ink); border-color: var(--stage-line); box-shadow: 0 10px 30px rgba(0, 0, 0, .45); }
+.theme-dark .st-tools .sep, .theme-ocean .st-tools .sep, .theme-plum .st-tools .sep { background: var(--stage-line); }
+.theme-dark .tool, .theme-ocean .tool, .theme-plum .tool { color: var(--stage-ink2); }
+.theme-dark .tool:hover, .theme-ocean .tool:hover, .theme-plum .tool:hover { background: var(--stage-track); color: var(--stage-ink); }
+.theme-dark .tool.on, .theme-ocean .tool.on, .theme-plum .tool.on { background: color-mix(in srgb, var(--series) 26%, transparent); color: var(--stage-ink); }
+.theme-dark .st-tools .btn.ghost, .theme-ocean .st-tools .btn.ghost, .theme-plum .st-tools .btn.ghost { color: var(--stage-ink); }
+.theme-dark .st-tools .btn.ghost:hover, .theme-ocean .st-tools .btn.ghost:hover, .theme-plum .st-tools .btn.ghost:hover { background: var(--stage-track); }

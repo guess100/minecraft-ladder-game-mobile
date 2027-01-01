@@ -162,6 +162,9 @@
       const o = opts || {};
       const close = (v) => {
         document.removeEventListener('keydown', onKey, true);
+        // 사라지는 동안 안쪽 버튼이 키 입력을 가로채지 않게 초점을 풀어 둔다.
+        if (back.contains(document.activeElement)) document.activeElement.blur();
+        back.style.pointerEvents = 'none';
         back.classList.add('out');
         setTimeout(() => back.remove(), 160);
         resolve(v);
@@ -186,6 +189,28 @@
   }
   const confirmBox = (title, text, okLabel, danger) => modal(title, el('p', { class: 'muted', text, style: { whiteSpace: 'pre-line' } }),
     [{ label: '취소', value: false }, { label: okLabel || '확인', kind: danger ? 'danger solid' : 'primary', value: true, autofocus: true }]).then((v) => !!v);
+
+  // 발표 시작. 같은 자료로 진행 중인 발표가 있으면 이어서 할지 새로 시작할지 묻는다.
+  // 시작할 수 없는 자료면 이유를 보여 주고, onFix가 있으면 "편집하러 가기"를 함께 보인다.
+  async function startPresentation(id, onFix, fresh) {
+    let r;
+    try {
+      r = await api('POST', `/api/presentations/${id}/sessions`, fresh ? { fresh: true } : {});
+    } catch (e) {
+      const go = await modal('아직 발표를 시작할 수 없어요', el('p', { class: 'error-text', text: e.message, style: { whiteSpace: 'pre-line' } }), [{ label: onFix ? '편집하러 가기' : '확인', kind: 'primary', value: true }]);
+      if (go && onFix) onFix();
+      return false;
+    }
+    if (r.live) {
+      const pick = await modal('진행 중인 발표가 있어요', el('p', { class: 'muted', text: `이 자료로 ${fmtAgo(r.live.startedAt)} 시작한 발표가 아직 끝나지 않았습니다. (코드 ${fmtCode(r.live.code)} · 참가 ${r.live.joined}명)\n이어서 진행하면 지금까지 받은 응답이 그대로 남아 있고, 새로 시작하면 그 발표는 종료되고 새 코드가 만들어집니다.`, style: { whiteSpace: 'pre-line' } }),
+        [{ label: '새로 시작', value: 'fresh' }, { label: '이어서 진행', kind: 'primary', value: 'resume', autofocus: true }]);
+      if (pick === 'resume') location.href = '/present?s=' + r.live.id;
+      else if (pick === 'fresh') return startPresentation(id, onFix, true);
+      return pick === 'resume';
+    }
+    location.href = '/present?s=' + r.id;
+    return true;
+  }
 
   // 버튼 옆에 뜨는 작은 메뉴. items: [{label, icon, danger, onclick}]
   function menu(anchor, items) {
@@ -367,5 +392,5 @@
     return r.user;
   }
 
-  g.LP = { $, $$, el, put, clear, api, icon, reactionIcon, REACTIONS, toast, modal, confirmBox, menu, qs, fmtDate, fmtAgo, fmtCode, fmtNum, copyText, TYPES, TYPE_NAMES, THEMES, typeTile, mini, qrSvg, brand, topbar, requireUser };
+  g.LP = { $, $$, el, put, clear, api, icon, reactionIcon, REACTIONS, toast, modal, confirmBox, menu, qs, fmtDate, fmtAgo, fmtCode, fmtNum, copyText, TYPES, TYPE_NAMES, THEMES, typeTile, mini, qrSvg, brand, topbar, requireUser, startPresentation };
 })(window);

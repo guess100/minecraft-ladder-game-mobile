@@ -85,14 +85,8 @@
   });
   async function start() {
     startBtn.disabled = true;
-    try {
-      await save();
-      const r = await api('POST', `/api/presentations/${id}/sessions`, {});
-      location.href = '/present?s=' + r.id;
-    } catch (e) {
-      startBtn.disabled = false;
-      modal('아직 발표를 시작할 수 없어요', el('p', { class: 'error-text', text: e.message }), [{ label: '확인', kind: 'primary', value: true }]);
-    }
+    await save();
+    if (!(await LP.startPresentation(id))) startBtn.disabled = false;
   }
 
   // ----- 유형 고르기 -----
@@ -377,10 +371,12 @@
     if (!s) return;
     const info = TYPES[s.type];
     const qInput = el('input', { id: 'q-input', type: 'text', maxlength: '200', value: s.question, placeholder: s.type === 'content' ? '제목' : '질문을 입력하세요', oninput: (e) => { s.question = e.target.value; changed(); } });
+    const POLLS = ['choice', 'wordcloud', 'open', 'scale', 'ranking', 'points', 'grid', 'pin', 'number'];
     put(panel,
       sec('슬라이드 유형', el('button', { class: 'type-pick', onclick: () => pickType(changeType, '어떤 유형으로 바꿀까요?') }, typeTile(s.type), el('span', { class: 'grow' }, info.name, el('small', { text: info.help })), icon('down', 18))),
       s.type === 'content' && ['quote', 'number', 'join'].includes(s.config.layout) ? null : sec(s.type === 'content' ? '제목' : '질문', qInput),
-      typeFields(s));
+      typeFields(s),
+      POLLS.includes(s.type) ? sec('발표할 때', sw('결과를 숨긴 채 시작', '응답을 다 받은 뒤 H 키나 "결과 보이기"로 공개합니다. 먼저 나온 결과에 휩쓸리는 것을 막아 줍니다.', !!s.config.hideStart, (v) => { s.config.hideStart = v; })) : null);
   }
 
   function renderStage() {

@@ -143,7 +143,7 @@
   let busy = false;
   let lastKey = null;
   let at = 0; // 청중 속도일 때 내가 보고 있는 슬라이드
-  let follow = true; // 발표자 화면을 따라가는 중인지
+  let placed = false; // 청중 속도에서 처음 볼 슬라이드를 정했는지
   let profileDraft = null; // {avatar, name}
   let profileOpen = false;
   let qnaSheet = null;
@@ -156,10 +156,15 @@
   function onMsg(msg) {
     if (msg.type === 'state') {
       const prevSlide = state && state.started && state.status === 'live' ? cur() : null;
-      const wasIndex = state ? state.index : null;
       state = msg;
       if (msg.now) skew = msg.now - Date.now();
-      if (state.deck && (follow || wasIndex === null)) at = state.index || 0;
+      if (state.deck && state.started && !placed) {
+        // 청중 속도에서는 발표자 화면을 따라가지 않는다. 처음이면 맨 앞부터, 다시 들어왔으면 아직 답하지 않은 질문부터 본다.
+        placed = true;
+        const done = (x) => x.mine !== null && x.mine !== undefined;
+        const i = state.deck.findIndex((x) => x.type !== 'content' && x.type !== 'qna' && !done(x));
+        at = state.deck.some(done) ? (i < 0 ? state.deck.length - 1 : i) : 0;
+      }
       const nowSlide = state.started && state.status === 'live' ? cur() : null;
       if (!prevSlide || !nowSlide || prevSlide.id !== nowSlide.id) {
         draft = null;
@@ -602,12 +607,6 @@
       foot.append(submitBtn);
       refreshSubmit();
     }
-    if (s.started && s.deck) {
-      foot.append(el('div', { class: 'pace-nav' },
-        el('button', { class: 'btn', disabled: at <= 0, onclick: () => move(-1) }, icon('left', 18), '이전'),
-        at !== s.index ? el('button', { class: 'btn soft', onclick: () => { follow = true; at = s.index; draft = null; editing = false; render(true); } }, '발표 화면으로') : null,
-        el('button', { class: 'btn', disabled: at >= s.deck.length - 1, onclick: () => move(1) }, '다음', icon('right', 18))));
-    }
     const rx = s.started && s.reactions && s.reactions.length ? el('div', { class: 'rx-bar' }, s.reactions.map((k) => el('button', { class: 'rx-btn', 'aria-label': REACTIONS[k].label, title: REACTIONS[k].label, onclick: (e) => {
       send({ t: 'react', k });
       const fly = e.currentTarget.appendChild(el('span', { class: 'rx-fly' }, reactionIcon(k, 28)));
@@ -618,8 +617,12 @@
     if (s.started && s.qna && cur().type !== 'qna') foot.append(el('button', { class: 'btn qna-fab', onclick: openQna }, icon('chat', 18), `질문하기${s.qna.length ? ' · ' + s.qna.length : ''}`));
     foot.classList.toggle('hidden', !foot.children.length);
   }
+  // 청중 속도(설문처럼 각자 넘기는 방식): 응답한 뒤 바로 다음 질문으로 갈 수 있게 한다.
+  function paceNext() {
+    if (at < state.deck.length - 1) return el('button', { class: 'btn primary big block pace-go', onclick: () => move(1) }, '다음 질문', icon('arrowRight', 18));
+    return el('p', { class: 'pl-help center', text: '마지막 질문이에요. 참여해 주셔서 고마워요!' });
+  }
   function move(d) {
-    follow = false;
     at = Math.max(0, Math.min(state.deck.length - 1, at + d));
     draft = null;
     editing = false;
@@ -637,7 +640,7 @@
     const sl = live && s.started && s.me ? cur() : null;
     progress.classList.toggle('hidden', !sl);
     if (sl) progress.firstChild.style.width = (((s.deck ? at : s.index) + 1) / s.total) * 100 + '%';
-    const key = [s.status, s.started, s.me ? 1 : 0, sl ? sl.id : '', sl ? sl.phase : '', sl ? sl.open : '', sl ? JSON.stringify(sl.mine) : '', editing, s.quiz ? `${s.quiz.got}/${s.quiz.rank}/${s.quiz.final}` : '', at, s.rated || 0].join('|');
+    const key = [s.status, s.started, s.me ? 1 : 0, sl ? sl.id : '', sl ? sl.phase : '', sl ? sl.open : '', sl ? JSON.stringify(sl.mine) : '', sl && sl.tally ? 1 : 0, editing, s.quiz ? `${s.quiz.got}/${s.quiz.rank}/${s.quiz.final}` : '', at, s.rated || 0].join('|');
     if (!force && key === lastKey) {
       // 같은 화면이면 바뀌는 부분만 고친다.
       if (qnaListEl) fillQna();
@@ -684,7 +687,11 @@
       return;
     }
     const info = TYPES[sl.type];
-    const kicker = el('div', { class: 'pl-kicker' }, typeTile(sl.type, 16), el('span', { text: `${(s.deck ? at : s.index) + 1} / ${s.total} · ${info.name}` }));
+    const kicker = el('div', { class: 'pl-kicker' }, typeTile(sl.type, 16), el('span', { class: 'grow', text: `${(s.deck ? at : s.index) + 1} / ${s.total} · ${info.name}` }),
+      // 청중 속도에서는 각자 앞뒤로 넘길 수 있다.
+      s.deck ? el('span', { class: 'pace-nav' },
+        el('button', { class: 'icon-btn sm', disabled: at <= 0, 'aria-label': '이전 질문', onclick: () => move(-1) }, icon('left', 18)),
+        el('button', { class: 'icon-btn sm', disabled: at >= s.deck.length - 1, 'aria-label': '다음 질문', onclick: () => move(1) }, icon('right', 18))) : null);
     const q = sl.question ? el('div', { class: 'pl-q', text: sl.question }) : null;
     const answered = sl.mine !== null && sl.mine !== undefined;
     let showSubmit = false;
@@ -692,7 +699,7 @@
     if (sl.type === 'content') {
       const c = sl.config;
       put(main, kicker, q, c.body && c.layout !== 'number' ? el('div', { class: 'mine', text: c.body }) : null,
-        el('div', { class: 'note' }, Avatars.el(s.me.avatar, 'bob'), el('h2', { text: '큰 화면을 봐 주세요' }), el('p', { text: '다음 질문이 나오면 여기에 바로 나타나요.' })));
+        s.deck ? paceNext() : el('div', { class: 'note' }, Avatars.el(s.me.avatar, 'bob'), el('h2', { text: '큰 화면을 봐 주세요' }), el('p', { text: '다음 질문이 나오면 여기에 바로 나타나요.' })));
     } else if (sl.type === 'qna') {
       put(main, kicker, q, qnaBody());
     } else if (sl.type === 'quiz' && sl.phase === 'wait') {
@@ -724,7 +731,8 @@
       const multi = sl.open && (sl.type === 'open' || sl.type === 'wordcloud') && sl.config.multi;
       const canEdit = sl.open && sl.type !== 'quiz' && !multi;
       put(main, kicker, q,
-        note(mark(), sl.open || sl.type === 'quiz' ? '제출했어요!' : '응답이 마감됐어요', sl.type === 'quiz' ? '결과를 기다려 주세요.' : sl.tally ? '지금까지의 결과예요.' : '큰 화면에서 결과를 확인하세요.'),
+        note(mark(), sl.open || sl.type === 'quiz' ? '제출했어요!' : '응답이 마감됐어요', sl.type === 'quiz' ? '결과를 기다려 주세요.' : sl.tally ? '지금까지의 결과예요.' : s.deck ? '응답이 저장됐어요.' : '큰 화면에서 결과를 확인하세요.'),
+        s.deck ? paceNext() : null,
         sl.tally ? el('div', { class: 'result-card' }) : null,
         el('div', { class: 'mine' }, el('small', { text: '내 응답' }), mineText(sl)),
         multi ? el('button', { class: 'btn block', onclick: () => { editing = true; draft = null; render(true); } }, icon('plus', 18), '하나 더 보내기') : null,

@@ -23,14 +23,7 @@
       el('div', { class: 'tiles' }, t.slides.map((s) => typeTile(s.type, 15))), el('b', { text: t.name }), el('p', { text: t.desc }), el('span', { class: 'tiny muted', text: `슬라이드 ${t.slides.length}장` }))));
     modal('템플릿으로 시작하기', [el('p', { class: 'muted', text: '고르면 같은 내용의 새 발표 자료가 만들어집니다. 질문과 보기는 자유롭게 고칠 수 있어요.' }), grid], [], { wide: true });
   }
-  async function start(id) {
-    try {
-      const r = await api('POST', `/api/presentations/${id}/sessions`, {});
-      location.href = '/present?s=' + r.id;
-    } catch (e) {
-      modal('아직 발표를 시작할 수 없어요', el('p', { class: 'error-text', text: e.message }), [{ label: '편집하러 가기', kind: 'primary', value: true }]).then((go) => go && (location.href = '/edit?id=' + id));
-    }
-  }
+  const start = (id) => LP.startPresentation(id, () => (location.href = '/edit?id=' + id));
 
   async function load() {
     const data = await api('GET', '/api/presentations');

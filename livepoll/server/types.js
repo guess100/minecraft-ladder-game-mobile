@@ -108,6 +108,7 @@ function cleanSlide(raw) {
       s.config = {};
       break;
   }
+  if (POLL_TYPES.includes(s.type)) s.config.hideStart = !!c.hideStart; // 발표자가 보이기 전까지 결과를 숨긴 채 시작
   return s;
 }
 
