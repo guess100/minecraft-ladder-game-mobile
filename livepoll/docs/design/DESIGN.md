@@ -4,7 +4,7 @@ This is the implementation spec for the rebuild. The golden mocks in this folder
 question of spacing, size and colour that this text leaves open: when text and mock disagree, the mock wins and
 the text gets fixed.
 
-- Tokens: `css/tokens.css` (copy into `public/css/tokens.css` unchanged).
+- Tokens: `css/tokens.css`, shipped as `public/css/tokens.css` (values unchanged; the 나이트 chrome block also covers `.st-chrome`).
 - Component CSS the mocks are drawn with: `css/mock.css` (section comments say which production file each part belongs in).
 - Fonts, sliced and ready: `fonts/` (copy to `public/fonts/`, delete the 92 Pretendard slices).
 - Mocks: `s1…s13.html` (stage), `p1…p12.html` (phone), `t1…t6.html` (studio); shots in `shots/`, contact sheets in `sheets/`.
@@ -449,7 +449,7 @@ Three themes: `paper` (종이, default), `room` (컬러 룸), `night` (나이트
 | Tracks, bubbles | sunken | white card | sunken |
 | What never changes | layout, sizes, option hue per index, `--on-fill`, QR card (always light), status meanings | | |
 
-**Phone**: 종이 and 컬러 룸 keep paper chrome; only `--room` (the header block on question screens) takes the room colour. 나이트 re-points the chrome tokens inside `.phone` (dark page, card, cream ink, lighter outline) so a phone in a dim room does not glare; scene fields keep the character's pastel with ink text. The studio is never themed.
+**Phone**: 종이 and 컬러 룸 keep paper chrome; only `--room` (the header block on question screens) takes the room colour. 나이트 re-points the chrome tokens inside `.phone` — and inside `.st-chrome`, the presenter's own tools on the stage (toolbar, panels, dialogs) — (dark page, card, cream ink, lighter outline) so a phone in a dim room does not glare; scene fields keep the character's pastel with ink text. The studio is never themed.
 
 ---
 

@@ -88,7 +88,6 @@
     chat: '<path d="M4 6.5A2.5 2.5 0 016.5 4h11A2.5 2.5 0 0120 6.5v7a2.5 2.5 0 01-2.5 2.5H11l-4.5 4v-4A2.5 2.5 0 014 13.5z"/>',
     dice: '<rect x="4" y="4" width="16" height="16" rx="4"/><circle cx="9" cy="9" r="1.1" fill="currentColor"/><circle cx="15" cy="15" r="1.1" fill="currentColor"/><circle cx="15" cy="9" r="1.1" fill="currentColor"/><circle cx="9" cy="15" r="1.1" fill="currentColor"/>',
     x: '<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>',
-    pencil: '<path d="M4.5 19.5l1-4L16 5a2.1 2.1 0 013 3L8.5 18.5z"/>',
     edit: '<path d="M4.5 19.5l1-4L16 5a2.1 2.1 0 013 3L8.5 18.5z"/>',
     tpl: '<rect x="4" y="4" width="7" height="7" rx="2"/><rect x="13" y="4" width="7" height="7" rx="2"/><rect x="4" y="13" width="7" height="7" rx="2"/><path d="M16.5 13.5v6M13.5 16.5h6"/>',
     cloudOk: '<path d="M7 18.5a4.5 4.5 0 01-.6-8.960A6 6 0 0118 10.5a4 4 0 01-.5 8z"/><path d="M9.5 13.5l2 2 3.5-3.5"/>',
@@ -106,6 +105,9 @@
     phone: '<rect x="7" y="3.5" width="10" height="17" rx="2.5"/><path d="M11 17.5h2"/>',
     // 그 밖의 아이콘
     arrowLeft: '<path d="M19 12H5M11 6l-6 6 6 6"/>',
+    undo: '<path d="M8.5 5.5L4 10l4.5 4.5"/><path d="M4.5 10H14a5 5 0 010 10h-3.5"/>',
+    redo: '<path d="M15.5 5.5L20 10l-4.5 4.5"/><path d="M19.5 10H10a5 5 0 000 10h3.5"/>',
+    search: '<circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/>',
     arrowRight: '<path d="M5 12h14M13 6l6 6-6 6"/>',
     lock: '<rect x="5" y="11" width="14" height="9.5" rx="2.5"/><path d="M8 11V8a4 4 0 018 0v3"/>',
     unlock: '<rect x="5" y="11" width="14" height="9.5" rx="2.5"/><path d="M8 11V8a4 4 0 017.6-1.7"/>',
@@ -143,15 +145,13 @@
     tQna: '<path d="M3.5 5h11a1 1 0 011 1v6.5a1 1 0 01-1 1H8l-3.5 2.8V13.5h-1a1 1 0 01-1-1V6a1 1 0 011-1zM18 9.5h2.5a1 1 0 011 1V17a1 1 0 01-1 1h-1v2.5L16.5 18H12"/>',
     tContent: '<path d="M5 6h14M5 11h14M5 16h9"/>',
   };
-  // 예전 이름·시안 이름 어느 쪽으로 불러도 같은 그림이 나온다
-  const ICON_ALIAS = { eyeoff: 'eyeOff', cloudok: 'cloudOk', dl: 'download', arrowup: 'arrowUp', arrowdn: 'arrowDown', close: 'x', settings: 'gear', menu: 'more' };
   const SVG_HEAD = 'fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"';
   function icon(name, size) {
     const span = document.createElement('span');
     span.className = 'ic';
     const s = size || 20;
     // 아이콘 그림은 위 상수로만 만들어지므로 innerHTML을 써도 안전하다.
-    span.innerHTML = `<svg viewBox="0 0 24 24" width="${s}" height="${s}" ${SVG_HEAD}>${ICONS[name] || ICONS[ICON_ALIAS[name]] || ''}</svg>`;
+    span.innerHTML = `<svg viewBox="0 0 24 24" width="${s}" height="${s}" ${SVG_HEAD}>${ICONS[name] || ''}</svg>`;
     return span;
   }
   // 상수로만 된 SVG 문자열을 요소로 바꾼다.
@@ -205,15 +205,20 @@
   // ---------- 알림: 한 번에 하나 ----------
   let toastWrap;
   let toastTimer = 0;
-  function toast(msg, bad) {
+  // toast(msg)  ·  toast(msg, true)(잘못 알림)  ·  toast(msg, {bad, ms, action: {label, onclick}})
+  // action을 주면 알림 끝에 버튼 하나가 붙고(지운 것 되돌리기) 6초 동안 떠 있는다.
+  function toast(msg, opt) {
+    const o = opt && typeof opt === 'object' ? opt : { bad: !!opt };
+    const bad = !!o.bad;
     if (!toastWrap || !toastWrap.isConnected) toastWrap = document.body.appendChild(el('div', { class: 'toast-wrap', role: 'status', 'aria-live': 'polite' }));
     clearTimeout(toastTimer);
     clear(toastWrap);
-    const t = toastWrap.appendChild(el('div', { class: 'toast' + (bad ? ' bad' : '') }, icon(bad ? 'alert' : 'check', 18), el('span', { text: msg })));
+    const t = toastWrap.appendChild(el('div', { class: 'toast' + (bad ? ' bad' : '') + (o.action ? ' has-act' : '') }, icon(bad ? 'alert' : 'check', 18), el('span', { text: msg }),
+      o.action ? el('button', { class: 'toast-act', type: 'button', text: o.action.label, onclick: () => { t.remove(); o.action.onclick(); } }) : null));
     toastTimer = setTimeout(() => {
       t.classList.add('out');
       setTimeout(() => t.remove(), 200);
-    }, bad ? 4000 : 2400);
+    }, o.ms || (o.action ? 6000 : bad ? 4000 : 2400));
     return t;
   }
 
@@ -483,9 +488,8 @@
   const TYPE_NAMES = Object.fromEntries(Object.entries(TYPES).map(([k, v]) => [k, v.name]));
   // 무대 테마는 세 가지. 클래스는 theme-paper | theme-room | theme-night 로 .stage / .phone 의 조상(보통 body)에 붙인다.
   const THEMES = [{ id: 'paper', name: '종이' }, { id: 'room', name: '컬러 룸' }, { id: 'night', name: '나이트' }];
-  const OLD_THEMES = { light: 'paper', cream: 'paper', lavender: 'room', ocean: 'room', dark: 'night', plum: 'night' };
-  // 예전 여섯 가지 이름(저장된 자료·템플릿)을 새 이름으로 바꾼다. 모르는 값은 종이.
-  const themeOf = (id) => (THEMES.some((t) => t.id === id) ? id : OLD_THEMES[id] || 'paper');
+  // 모르는 값은 종이. (예전 여섯 가지 이름으로 저장된 자료는 서버가 읽을 때 새 이름으로 바꿔 준다.)
+  const themeOf = (id) => (THEMES.some((t) => t.id === id) ? id : 'paper');
   // 슬라이드 유형 → 방 이름. .stage 와 .phone 의 data-room 에 넣는다 (컬러 룸 테마가 방마다 바탕색을 바꾼다).
   // 유형이 아닌 장면은 'lobby'(대기실), 'rank'(순위표·시상대), 'end'(마무리)를 직접 쓴다.
   const ROOM_OF = { choice: 'poll', number: 'poll', pin: 'poll', wordcloud: 'cloud', cloud: 'cloud', open: 'open', scale: 'scale', grid: 'scale', ranking: 'rank', points: 'rank', quiz: 'quiz', qna: 'qna', content: 'content' };
@@ -619,19 +623,28 @@
     const o = opts || {};
     const compact = o.compact !== undefined ? !!o.compact : !!center;
     const path = location.pathname;
-    const links = [{ href: '/app', label: '내 발표 자료', on: path === '/app' || path === '/edit' || path === '/results' }];
+    // 보기 메뉴는 어느 쪽에서나 같다: 내 발표 자료 · 템플릿 · 지난 결과 (· 관리). 템플릿과 지난 결과는 홈(/app)의 보기다.
+    const view = path === '/app' ? location.hash.replace(/^#/, '').split('=')[0] : '';
+    const links = [
+      { href: '/app', label: '내 발표 자료', on: (path === '/app' && view !== 'templates' && view !== 'runs') || path === '/edit' },
+      { href: '/app#templates', label: '템플릿', on: view === 'templates', extra: true },
+      { href: '/app#runs', label: '지난 결과', on: view === 'runs' || path === '/results', extra: true },
+    ];
     if (user && user.role === 'admin') links.push({ href: '/admin', label: '관리', on: path === '/admin' });
     const showAccount = o.account !== undefined ? !!o.account : !compact;
     const account = user && showAccount ? el('button', { class: 'user-chip', type: 'button', 'aria-label': '계정 메뉴', 'aria-haspopup': 'menu', onclick: (e) => menu(e.currentTarget, [
       user.role === 'admin' ? { label: '관리', icon: 'sliders', onclick: () => (location.href = '/admin') } : null,
       { label: '내 발표 자료', icon: 'tContent', onclick: () => (location.href = '/app') },
+      { label: '비밀번호 바꾸기', icon: 'lock', onclick: () => (location.href = '/app#account') },
+      { label: '접속 시험', icon: 'flask', onclick: () => (location.href = '/check') },
+      '-',
       { label: '로그아웃', icon: 'logout', onclick: async () => { await api('POST', '/api/logout', {}); location.href = '/login'; } },
     ]) }, userAvatar(user), compact ? null : el('span', { class: 'user-name', text: user.name }), icon('down', 16)) : null;
     const door = o.door === false || compact ? null : el('a', { class: 'btn sm quiet door-link', href: '/', 'aria-label': '참여 코드로 들어가기' }, icon('phone', 16), el('span', { text: '참여 코드로 들어가기' }));
     return el('header', { class: 'topbar' + (compact ? ' compact' : '') },
       compact ? el('a', { class: 'btn sm quiet', href: o.back || '/app', 'aria-label': '목록으로' }, icon('back', 18)) : null,
       brand('/app', { word: !compact }),
-      compact || o.nav === false ? null : el('nav', { class: 'topbar-nav', 'aria-label': '메뉴' }, links.map((l) => el('a', { href: l.href, class: l.on ? 'on' : '', 'aria-current': l.on ? 'page' : null, text: l.label }))),
+      compact || o.nav === false ? null : el('nav', { class: 'topbar-nav', 'aria-label': '메뉴' }, links.map((l) => el('a', { href: l.href, class: (l.extra ? 'nav-x' : '') + (l.on ? ' on' : ''), 'aria-current': l.on ? 'page' : null, text: l.label }))),
       el('div', { class: 'topbar-center' }, center || null),
       el('div', { class: 'topbar-right' }, right || null, door, door && account ? el('span', { class: 'topbar-sep' }) : null, account));
   }
@@ -652,6 +665,6 @@
     return el('div', { class: 'loading', role: 'status' }, faceOf(HOST), el('div', { class: 'loading-dots', 'aria-hidden': 'true' }, el('i'), el('i'), el('i')), el('p', { text: text || '불러오는 중이에요' }));
   }
 
-  g.LP = { $, $$, el, put, clear, api, icon, ICONS, logo, crown, HOST, reactionIcon, REACTIONS, toast, modal, confirmBox, sheet, menu, qs, fmtDate, fmtAgo, fmtCode, fmtNum, copyText,
-    num, numBox, rollNumber, TYPES, TYPE_NAMES, THEMES, themeOf, ROOM_OF, roomOf, typeTile, mini, fitMini, questionTier, qrSvg, brand, userAvatar, topbar, requireUser, startPresentation, emptyState, loading, reducedMotion };
+  g.LP = { $, $$, el, put, clear, api, icon, logo, crown, HOST, reactionIcon, REACTIONS, toast, modal, confirmBox, sheet, menu, qs, fmtDate, fmtAgo, fmtCode, fmtNum, copyText,
+    num, rollNumber, TYPES, TYPE_NAMES, THEMES, themeOf, roomOf, typeTile, mini, fitMini, questionTier, qrSvg, brand, userAvatar, topbar, requireUser, startPresentation, emptyState, loading, reducedMotion };
 })(window);

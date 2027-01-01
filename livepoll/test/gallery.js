@@ -11,8 +11,7 @@ const { chromium } = require('playwright');
 const { createApp } = require('../server/index.js');
 
 const OUT = process.env.SHOTS_DIR || path.join(__dirname, 'shots');
-const OLD = { light: 'paper', cream: 'paper', lavender: 'room', ocean: 'room', dark: 'night', plum: 'night' };
-const themes = (process.argv.slice(2).length ? process.argv.slice(2) : ['paper', 'room', 'night']).map((t) => OLD[t] || t);
+const themes = process.argv.slice(2).length ? process.argv.slice(2) : ['paper', 'room', 'night'];
 const sets = (process.env.GALLERY_SETS || 'base,extremes,solo').split(',').map((x) => x.trim()).filter(Boolean);
 const COLS = Number(process.env.GALLERY_COLS) || 2;
 const WIDTH = Number(process.env.GALLERY_WIDTH) || 1500;

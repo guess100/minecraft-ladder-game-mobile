@@ -1,94 +1,428 @@
 'use strict';
-// 내 발표 자료 목록, 진행 중인 발표, 지난 결과.
+// 홈(/app). 주소의 # 뒤가 보기다:
+//   (없음)            내 발표 자료 — 표지는 실제 슬라이드 축소판, 진행 중인 자료는 맨 앞에 '지금 진행 중'
+//   #templates        템플릿 — 고르면 같은 내용의 새 자료가 만들어진다
+//   #runs[=자료 id]    지난 결과 — 끝난 발표(와 아직 진행 중인 발표)의 목록
+//   #account          비밀번호 바꾸기 대화창을 연다(계정 메뉴에서 온다)
+// 화면에서 가장 중요한 버튼(.btn.primary)은 늘 하나다: 새 발표 자료(#new-deck).
 (async function () {
-  const { $, el, put, clear, api, toast, fmtDate, fmtAgo, fmtCode, topbar, icon, modal, confirmBox, menu, typeTile, TYPES } = LP;
-  const user = await LP.requireUser();
+  const { $, $$, el, put, clear, api, toast, fmtAgo, fmtCode, fmtNum, topbar, icon, modal, confirmBox, menu, TYPE_NAMES } = LP;
+  const TEMPLATES = window.LP_TEMPLATES || [];
+  const PAGE = 12; // 자료가 많을 때 처음 보이는 장수
   const root = $('#root');
-  const page = el('main', { class: 'page' });
-  root.append(topbar(user), page);
+  const page = el('main', { class: 'page home is-loading' }, LP.loading('발표 자료를 불러오는 중이에요'));
+  // ---------- 머리글 (LP.topbar): 보기 메뉴는 어느 쪽에서나 같고, 여기서는 지금 보기만 켠다 ----------
+  // 지금 보기에 맞는 메뉴 항목을 켠다
+  function syncNav() {
+    const name = location.hash.replace(/^#/, '').split('=')[0];
+    const key = name === 'templates' || name === 'runs' ? name : '';
+    for (const a of $$('.topbar-nav a[href^="/app"]')) {
+      const on = (a.getAttribute('href').split('#')[1] || '') === key;
+      a.classList.toggle('on', on);
+      if (on) a.setAttribute('aria-current', 'page');
+      else a.removeAttribute('aria-current');
+    }
+    return key;
+  }
+  // 계정을 확인하는 동안에도 머리글은 제자리에 있다(확인되면 계정 버튼이 붙은 것으로 바꾼다).
+  let bar = root.appendChild(topbar(null));
+  root.append(page);
+  const user = await LP.requireUser();
+  bar.replaceWith((bar = topbar(user)));
 
-  // 카드에 보이는 작은 미리보기: 첫 슬라이드의 질문과 유형별 그림
-  const thumb = (p) => (p.first ? LP.mini(p.first, p.title) : el('div', { class: 'mini' }));
+  const glass = () => icon('search', 18);
 
-  async function create(body) {
+  // ---------- 자료 ----------
+  let data = { presentations: [], sessions: [] };
+  const ui = { q: '', sort: 'recent', all: false, runQ: '' };
+  const runsOf = (id) => data.sessions.filter((s) => s.presentationId === id);
+  const liveOf = (id) => data.sessions.find((s) => s.presentationId === id && s.status === 'live');
+  async function reload() {
+    data = await api('GET', '/api/presentations');
+    render();
+  }
+  const fail = (e) => toast(e.message === 'Failed to fetch' ? '서버에 연결하지 못했어요. 잠시 뒤에 다시 해 주세요.' : e.message, true);
+
+  // ---------- 표지: 실제 슬라이드를 그 자료의 테마로 작게 그린다 ----------
+  // 퀴즈는 정답을 공개하기 전의 문제 화면(색 타일)을 보여 준다.
+  function cover(slide, title, theme) {
+    const s = slide;
+    const c = (s && s.config) || {};
+    if (s && s.type === 'quiz' && c.mode !== 'type' && (c.options || []).length && window.Viz) {
+      const q = s.question || title || '';
+      const stage = el('div', { class: 'stage mini', 'data-room': 'quiz' }, q ? el('h1', { class: 'mini-q disp' + LP.questionTier(q), text: q }) : null);
+      const box = stage.appendChild(el('div', { class: 'mini-viz' }));
+      const wrap = el('div', { class: 'mini-wrap theme-' + LP.themeOf(theme), 'aria-hidden': 'true' }, stage);
+      wrap._draw = () => {
+        try {
+          window.Viz.options(box, Object.assign({}, s, { id: s.id || 'cover', config: c }), { fit: true, mini: true });
+        } catch (e) {
+          clear(box);
+        }
+      };
+      LP.fitMini(wrap);
+      return wrap;
+    }
+    return LP.mini(s, title, { theme });
+  }
+  // 표지는 화면 가까이 왔을 때에만 그린다(자료가 40개여도 처음 그리는 것은 몇 장뿐).
+  const lazy = typeof IntersectionObserver === 'function' ? new IntersectionObserver((list) => {
+    for (const it of list) {
+      if (!it.isIntersecting) continue;
+      lazy.unobserve(it.target);
+      it.target.append(it.target._make());
+    }
+  }, { rootMargin: '400px 0px' }) : null;
+  function frame(tag, attrs, make) {
+    const f = el(tag, attrs);
+    if (lazy) {
+      f._make = make;
+      lazy.observe(f);
+    } else f.append(make());
+    return f;
+  }
+
+  // ---------- 만들기 · 시작 · 고치기 ----------
+  let creating = false;
+  async function create(body, from) {
+    if (creating) return;
+    creating = true;
+    if (from) from.disabled = true;
     try {
       const r = await api('POST', '/api/presentations', body || { title: '' });
       location.href = '/edit?id=' + r.id;
     } catch (e) {
-      toast(e.message, true);
+      creating = false;
+      if (from) from.disabled = false;
+      fail(e);
     }
   }
-  function pickTemplate() {
-    const grid = el('div', { class: 'tpl-grid' }, window.LP_TEMPLATES.map((t) => el('button', { class: 'tpl', onclick: () => create({ title: t.name, settings: t.settings, slides: t.slides }) },
-      el('div', { class: 'tiles' }, t.slides.map((s) => typeTile(s.type, 15))), el('b', { text: t.name }), el('p', { text: t.desc }), el('span', { class: 'tiny muted', text: `슬라이드 ${t.slides.length}장` }))));
-    modal('템플릿으로 시작하기', [el('p', { class: 'muted', text: '고르면 같은 내용의 새 발표 자료가 만들어집니다. 질문과 보기는 자유롭게 고칠 수 있어요.' }), grid], [], { wide: true });
-  }
-  const start = (id) => LP.startPresentation(id, () => (location.href = '/edit?id=' + id));
+  const start = (p) => LP.startPresentation(p.id, () => (location.href = '/edit?id=' + p.id));
 
-  async function load() {
-    const data = await api('GET', '/api/presentations');
-    clear(page);
-    const live = data.sessions.filter((s) => s.status === 'live');
-    const ended = data.sessions.filter((s) => s.status !== 'live');
-
-    if (live.length) {
-      put(page, el('div', { class: 'section-title', style: { marginTop: '0' } }, '지금 진행 중'), el('div', { class: 'list' }, live.map((s) => el('div', { class: 'item' },
-        el('span', { class: 'badge live', text: '진행 중' }),
-        el('div', { class: 'grow' }, el('div', { class: 'title', text: s.title }), el('div', { class: 'muted small', text: `코드 ${fmtCode(s.code)} · ${fmtAgo(s.startedAt)} 시작 · 참가 ${s.joined}명` })),
-        el('a', { class: 'btn primary', href: '/present?s=' + s.id }, icon('play', 16), '발표 화면 열기'),
-        el('a', { class: 'btn', href: '/remote?s=' + s.id }, icon('phone', 16), '리모컨')))),
-      el('div', { style: { height: '28px' } }));
-    }
-
-    put(page, el('div', { class: 'page-head' }, el('h1', { text: '내 발표 자료' }),
-      el('button', { class: 'btn', onclick: pickTemplate }, icon('sparkle', 18), '템플릿으로 시작'),
-      el('button', { class: 'btn primary', id: 'new-deck', onclick: () => create() }, icon('plus', 18), '새 발표 자료')));
-
-    const grid = el('div', { class: 'deck-grid' });
-    grid.append(el('button', { class: 'deck new', onclick: () => create() }, el('span', { class: 'plus' }, icon('plus', 26)), '새 발표 자료 만들기'));
-    for (const p of data.presentations) {
-      const runs = data.sessions.filter((s) => s.presentationId === p.id).length;
-      grid.append(el('div', { class: 'deck' },
-        el('a', { class: 'deck-thumb theme-' + (p.theme || 'light'), href: '/edit?id=' + p.id, style: { background: 'var(--stage-bg)', color: 'var(--stage-ink)' }, 'aria-label': p.title + ' 편집' }, thumb(p)),
-        el('div', { class: 'deck-body' }, el('a', { class: 'deck-title', href: '/edit?id=' + p.id, text: p.title }),
-          el('div', { class: 'muted tiny', text: `슬라이드 ${p.slideCount}장 · ${fmtAgo(p.updatedAt)} 수정${runs ? ` · 진행 ${runs}회` : ''}` })),
-        el('div', { class: 'deck-actions' },
-          el('button', { class: 'btn primary sm grow', onclick: () => start(p.id) }, icon('play', 14), '발표 시작'),
-          el('a', { class: 'btn sm', href: '/edit?id=' + p.id, text: '편집' }),
-          el('button', { class: 'icon-btn sm', 'aria-label': '더 보기', onclick: (e) => menu(e.currentTarget, [
-            { label: '복제', icon: 'copy', onclick: async () => { await api('POST', `/api/presentations/${p.id}/duplicate`, {}); load(); } },
-            { label: '삭제', icon: 'trash', danger: true, onclick: async () => {
-              if (!(await confirmBox('발표 자료를 삭제할까요?', `"${p.title}" 자료를 삭제합니다. 지난 진행 결과는 남습니다.`, '삭제', true))) return;
-              await api('DELETE', '/api/presentations/' + p.id);
-              load();
-            } },
-          ]) }, icon('more', 18)))));
-    }
-    page.append(grid);
-
-    page.append(el('div', { class: 'section-title' }, '지난 진행 결과'));
-    if (!ended.length) page.append(el('div', { class: 'card empty' }, Avatars.el('13-4-1'), el('b', { text: '아직 끝난 발표가 없어요' }), el('span', { text: '발표를 마치면 결과가 여기에 쌓입니다.' })));
-    else {
-      page.append(el('div', { class: 'table-scroll' }, el('table', { class: 'simple' },
-        el('thead', null, el('tr', null, ['제목', '진행한 날', '참가', ''].map((h) => el('th', { text: h })))),
-        el('tbody', null, ended.map((s) => el('tr', null,
-          el('td', null, el('b', { text: s.title })), el('td', { class: 'nowrap muted', text: fmtDate(s.startedAt) }), el('td', { text: s.joined + '명' }),
-          el('td', { class: 'nowrap', style: { textAlign: 'right' } }, el('a', { class: 'btn sm', href: '/results?s=' + s.id, text: '결과 보기' }))))))));
-    }
-
-    // 계정
-    const oldPw = el('input', { type: 'password', autocomplete: 'current-password', placeholder: '현재 비밀번호' });
-    const newPw = el('input', { type: 'password', autocomplete: 'new-password', placeholder: '새 비밀번호 (8자 이상)' });
-    page.append(el('div', { class: 'section-title' }, '계정'), el('form', { class: 'card row wrap', onsubmit: async (e) => {
+  // 폼이 들어 있는 대화창: 잘못이 있으면 닫히지 않고 칸 아래에 이유를 보여 준다.
+  function formDialog(title, fields, okLabel, onSubmit) {
+    const err = el('p', { class: 'error-text hidden', role: 'alert' });
+    const ok = el('button', { class: 'btn primary', type: 'submit', text: okLabel });
+    let close = () => {};
+    const form = el('form', { class: 'modal-form', novalidate: true }, fields, err,
+      el('div', { class: 'modal-foot' }, el('button', { class: 'btn quiet', type: 'button', text: '취소', onclick: () => close(null) }), ok));
+    form.addEventListener('submit', async (e) => {
       e.preventDefault();
+      if (ok.disabled) return;
+      ok.disabled = true;
+      err.classList.add('hidden');
+      $$('[aria-invalid]', form).forEach((i) => i.removeAttribute('aria-invalid'));
+      try {
+        await onSubmit();
+        close(true);
+      } catch (ex) {
+        ok.disabled = false;
+        err.textContent = ex.message === 'Failed to fetch' ? '서버에 연결하지 못했어요. 잠시 뒤에 다시 해 주세요.' : ex.message;
+        err.classList.remove('hidden');
+        if (ex.field) {
+          ex.field.setAttribute('aria-invalid', 'true');
+          ex.field.focus();
+        }
+      }
+    });
+    return modal(title, form, [], { confirm: true, onOpen: (c) => (close = c) });
+  }
+  const wrong = (message, field) => Object.assign(new Error(message), { field });
+
+  async function rename(p) {
+    const input = el('input', { class: 'input', type: 'text', maxlength: '80', value: p.title, autocomplete: 'off' });
+    setTimeout(() => input.select(), 0);
+    const done = await formDialog('이름 바꾸기', el('label', { class: 'field' }, el('span', { text: '발표 자료 이름' }), input), '저장', async () => {
+      const title = input.value.trim();
+      if (!title) throw wrong('이름을 적어 주세요.', input);
+      if (title === p.title) return;
+      const full = await api('GET', '/api/presentations/' + p.id);
+      await api('PUT', '/api/presentations/' + p.id, { title, settings: full.settings, slides: full.slides });
+    });
+    if (done) {
+      await reload().catch(fail);
+      toast('이름을 바꿨어요');
+    }
+  }
+  async function duplicate(p) {
+    try {
+      await api('POST', `/api/presentations/${p.id}/duplicate`, {});
+      ui.sort = 'recent';
+      await reload();
+      toast('복사본을 만들었어요');
+    } catch (e) {
+      fail(e);
+    }
+  }
+  async function remove(p) {
+    const live = liveOf(p.id);
+    const text = `"${p.title}" 자료가 사라지고 되돌릴 수 없어요.\n지난 진행 결과는 그대로 남아요.` + (live ? '\n지금 진행 중인 발표는 끝낼 때까지 이어져요.' : '');
+    if (!(await confirmBox('발표 자료를 지울까요?', text, '삭제', true))) return;
+    try {
+      await api('DELETE', '/api/presentations/' + p.id);
+      await reload();
+      toast('발표 자료를 지웠어요');
+    } catch (e) {
+      fail(e);
+    }
+  }
+  function changePassword() {
+    const oldPw = el('input', { class: 'input', type: 'password', autocomplete: 'current-password' });
+    const newPw = el('input', { class: 'input', type: 'password', autocomplete: 'new-password' });
+    formDialog('비밀번호 바꾸기', [
+      el('label', { class: 'field' }, el('span', { text: '지금 비밀번호' }), oldPw),
+      el('label', { class: 'field' }, el('span', { text: '새 비밀번호' }), newPw, el('small', { text: '8자 이상으로 정해 주세요. 바꾸면 모든 기기에서 다시 로그인해야 해요.' })),
+    ], '바꾸기', async () => {
+      if (!oldPw.value) throw wrong('지금 쓰는 비밀번호를 넣어 주세요.', oldPw);
+      if (newPw.value.length < 8) throw wrong('새 비밀번호는 8자 이상으로 정해 주세요.', newPw);
       try {
         await api('POST', '/api/password', { old: oldPw.value, new: newPw.value });
-        toast('비밀번호를 바꿨습니다. 다시 로그인해 주세요.');
-        setTimeout(() => (location.href = '/login'), 1200);
-      } catch (err) {
-        toast(err.message, true);
+      } catch (e) {
+        throw wrong(e.message, e.status === 403 ? oldPw : newPw);
       }
-    } }, el('div', { class: 'grow', style: { minWidth: '180px' } }, oldPw), el('div', { class: 'grow', style: { minWidth: '180px' } }, newPw), el('button', { class: 'btn', type: 'submit', text: '비밀번호 변경' })));
+    }).then((done) => {
+      if (!done) return;
+      toast('비밀번호를 바꿨어요. 새 비밀번호로 다시 로그인해 주세요.');
+      setTimeout(() => (location.href = '/login'), 1400);
+    });
   }
-  load().catch((e) => toast(e.message, true));
+
+  // ---------- 날짜 · 진행 한 줄 ----------
+  const pad = (n) => String(n).padStart(2, '0');
+  function whenText(t) {
+    const d = new Date(t);
+    const now = new Date();
+    const day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+    const gap = Math.round((day(now) - day(d)) / 86400000);
+    const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    if (gap === 0) return '오늘 ' + hm;
+    if (gap === 1) return '어제 ' + hm;
+    return (d.getFullYear() === now.getFullYear() ? '' : d.getFullYear() + '년 ') + `${d.getMonth() + 1}월 ${d.getDate()}일 ${hm}`;
+  }
+  function spanText(s) {
+    if (!s.endedAt || s.endedAt <= s.startedAt) return '';
+    const m = Math.max(1, Math.round((s.endedAt - s.startedAt) / 60000));
+    return m < 60 ? `${m}분` : `${Math.floor(m / 60)}시간${m % 60 ? ' ' + (m % 60) + '분' : ''}`;
+  }
+  function runRow(s) {
+    const d = new Date(s.startedAt);
+    const isLive = s.status === 'live';
+    const meta = isLive ? `참여 코드 ${fmtCode(s.code)} · ${fmtNum(s.joined)}명 참여 · ${fmtAgo(s.startedAt)} 시작` : [whenText(s.startedAt), `${fmtNum(s.joined)}명 참여`, spanText(s)].filter(Boolean).join(' · ');
+    return el('a', { class: 'run', href: isLive ? '/present?s=' + s.id : '/results?s=' + s.id },
+      el('div', { class: 'run-date', 'aria-hidden': 'true' }, el('div', null, `${d.getMonth() + 1}월`, el('b', { text: String(d.getDate()) }))),
+      el('div', { class: 'run-body' }, el('b', null, el('i', { text: s.title }), isLive ? el('span', { class: 'badge live', text: '지금 진행 중' }) : null), el('span', { class: 'm', text: meta })),
+      el('span', { class: 'run-go' }, isLive ? '발표 이어 하기' : '결과', icon('right', 16)));
+  }
+
+  // ---------- 템플릿 카드 ----------
+  function tplCard(t, big) {
+    const first = t.slides.find((s) => s.type !== 'content') || t.slides[0];
+    const kinds = [...new Set(t.slides.filter((s) => s.type !== 'content').map((s) => TYPE_NAMES[s.type]))].slice(0, big ? 3 : 2);
+    return el('button', { class: 'tpl', type: 'button', title: big ? null : t.desc, onclick: (e) => create({ title: t.name, settings: t.settings, slides: t.slides }, e.currentTarget) },
+      frame('div', { class: 'cover' }, () => cover(first, t.name, t.settings.theme)),
+      el('b', { text: t.name }), big ? el('p', { text: t.desc }) : null,
+      el('span', { text: `${t.slides.length}장 · ${kinds.join(', ')}` }));
+  }
+
+  // ---------- 발표 자료 카드 ----------
+  function deckCard(p) {
+    const runs = runsOf(p.id);
+    const live = runs.find((s) => s.status === 'live');
+    const ended = runs.filter((s) => s.status !== 'live');
+    const edit = '/edit?id=' + p.id;
+    const meta = el('p', { class: 'deck-meta' });
+    if (live) meta.textContent = `참여 코드 ${fmtCode(live.code)} · ${fmtNum(live.joined)}명 참여 · ${fmtAgo(live.startedAt)} 시작`;
+    else put(meta, `슬라이드 ${p.slideCount}장 · ${fmtAgo(p.updatedAt)} 수정`, ended.length ? [' · ', el('a', { href: ended.length === 1 ? '/results?s=' + ended[0].id : '#runs=' + p.id, text: `진행 ${ended.length}회`, title: '지난 결과 보기' })] : null);
+    const more = el('button', { class: 'btn sm quiet deck-more', type: 'button', 'aria-label': `${p.title} 더 보기`, 'aria-haspopup': 'menu', onclick: (e) => menu(e.currentTarget, [
+      live ? { label: '리모컨 열기', icon: 'phone', onclick: () => (location.href = '/remote?s=' + live.id) } : null,
+      live ? { label: '새로 시작', icon: 'reset', onclick: () => start(p) } : null,
+      ended.length ? { label: '지난 결과 보기', icon: 'table', onclick: () => (location.href = ended.length === 1 && !live ? '/results?s=' + ended[0].id : '/app#runs=' + p.id) } : null,
+      live || ended.length ? '-' : null,
+      { label: '이름 바꾸기', icon: 'edit', onclick: () => rename(p) },
+      { label: '복제', icon: 'copy', onclick: () => duplicate(p) },
+      { label: '삭제', icon: 'trash', danger: true, onclick: () => remove(p) },
+    ]) }, icon('more', 18));
+    return el('article', { class: 'deck' + (live ? ' is-live' : '') },
+      frame('a', { class: 'deck-thumb cover', href: edit, tabindex: '-1', 'aria-hidden': 'true' }, () => cover(p.cover || p.first, p.title, p.theme)),
+      el('div', { class: 'deck-body' },
+        el('h3', { class: 'deck-head' }, el('a', { class: 'deck-title', href: edit, text: p.title, title: p.title }), live ? el('span', { class: 'badge live', text: '지금 진행 중' }) : null),
+        meta),
+      el('div', { class: 'deck-actions' },
+        live ? el('a', { class: 'btn sm deck-start', href: '/present?s=' + live.id }, icon('play', 16), '발표 이어 하기')
+          : el('button', { class: 'btn sm deck-start', type: 'button', onclick: () => start(p) }, icon('play', 16), '발표 시작'),
+        el('a', { class: 'btn sm quiet', href: edit }, icon('edit', 16), '편집'),
+        more));
+  }
+
+  // ---------- 보기: 내 발표 자료 ----------
+  function newDeckBtn(label) {
+    return el('button', { class: 'btn primary', id: 'new-deck', type: 'button', onclick: (e) => create(null, e.currentTarget) }, icon('plus', 18), label);
+  }
+  const footLinks = () => el('div', { class: 'foot-links' },
+    el('a', { href: '/check', text: '접속 시험' }),
+    el('button', { type: 'button', text: '비밀번호 바꾸기', onclick: changePassword }),
+    el('a', { href: '/', text: '참여 코드로 들어가기' }));
+
+  function renderFirstRun() {
+    put(page,
+      el('div', { class: 'first-run' }, Avatars.face(LP.HOST),
+        el('h1', { text: '첫 발표 자료를 만들어 볼까요?' }),
+        el('p', null, el('span', { text: '질문을 적고 발표를 시작하면 참여 코드가 나와요. ' }), el('span', { text: '참가자는 휴대폰으로 바로 답해요.' })),
+        newDeckBtn('새 발표 자료 만들기')),
+      el('section', null,
+        el('div', { class: 'sec-h' }, el('h2', { text: '템플릿으로 빨리 시작하기' })),
+        el('div', { class: 'tpls big' }, TEMPLATES.map((t) => tplCard(t, true)))),
+      footLinks());
+  }
+
+  function sortedDecks() {
+    const q = ui.q.trim().toLowerCase();
+    let list = data.presentations.filter((p) => !q || p.title.toLowerCase().includes(q));
+    const lastRun = (p) => Math.max(0, ...runsOf(p.id).map((s) => s.startedAt));
+    if (ui.sort === 'name') list = [...list].sort((a, b) => a.title.localeCompare(b.title, 'ko'));
+    else if (ui.sort === 'run') list = [...list].sort((a, b) => lastRun(b) - lastRun(a) || b.updatedAt - a.updatedAt);
+    // 진행 중인 자료는 늘 맨 앞에
+    return [...list.filter((p) => liveOf(p.id)), ...list.filter((p) => !liveOf(p.id))];
+  }
+  function renderHome() {
+    const decks = data.presentations;
+    if (!decks.length) return renderFirstRun();
+    const ended = data.sessions.filter((s) => s.status !== 'live');
+    const liveN = data.sessions.length - ended.length;
+    put(page, el('div', { class: 'hd' },
+      el('div', null, el('h1', { text: '내 발표 자료' }), el('p', { text: [`발표 자료 ${fmtNum(decks.length)}개`, ended.length ? `지난 진행 ${fmtNum(ended.length)}회` : '', liveN ? `지금 ${liveN}개 진행 중` : ''].filter(Boolean).join(' · ') })),
+      el('div', { class: 'hd-acts' }, el('a', { class: 'btn quiet', href: '#templates' }, icon('tpl', 18), '템플릿으로 시작'), newDeckBtn('새 발표 자료'))));
+
+    const grid = el('div', { class: 'deck-grid' });
+    const tail = el('div');
+    const count = el('span', { class: 'count', role: 'status' });
+    const draw = () => {
+      const list = sortedDecks();
+      const shown = ui.all || ui.q ? list : list.slice(0, PAGE);
+      clear(grid);
+      clear(tail);
+      for (const p of shown) grid.append(deckCard(p));
+      count.textContent = ui.q ? `${fmtNum(decks.length)}개 중 ${fmtNum(list.length)}개` : '';
+      if (!list.length) tail.append(el('div', { class: 'no-match' }, el('b', { text: '찾는 자료가 없어요' }), '다른 낱말로 찾아보거나 찾기 칸을 비워 주세요.'));
+      else if (shown.length < list.length) tail.append(el('div', { class: 'more-row' }, el('button', { class: 'btn', type: 'button', text: `발표 자료 ${fmtNum(list.length - shown.length)}개 더 보기`, onclick: () => { ui.all = true; draw(); } })));
+    };
+    // 자료가 여러 줄을 넘기면 찾기와 줄 세우기를 내놓는다
+    if (decks.length > 6) {
+      const input = el('input', { class: 'input', type: 'search', placeholder: '이름으로 찾기', 'aria-label': '발표 자료를 이름으로 찾기', value: ui.q, autocomplete: 'off', oninput: (e) => { ui.q = e.target.value; draw(); } });
+      const seg = el('div', { class: 'seg', role: 'group', 'aria-label': '줄 세우기' }, [['recent', '최근 수정'], ['run', '최근 진행'], ['name', '이름']].map(([id, label]) =>
+        el('button', { type: 'button', 'aria-pressed': String(ui.sort === id), text: label, onclick: (e) => { ui.sort = id; $$('button', seg).forEach((b) => b.setAttribute('aria-pressed', String(b === e.currentTarget))); draw(); } })));
+      put(page, el('div', { class: 'tools' }, el('div', { class: 'search' }, glass(), input), count, seg));
+    }
+    draw();
+    put(page, grid, tail,
+      el('div', { class: 'cols' },
+        el('section', null,
+          el('div', { class: 'sec-h' }, el('h2', { text: '템플릿으로 빨리 시작하기' }), el('a', { href: '#templates', text: '모두 보기' })),
+          el('div', { class: 'tpls' }, TEMPLATES.slice(0, 4).map((t) => tplCard(t)))),
+        el('section', null,
+          el('div', { class: 'sec-h' }, el('h2', { text: '지난 진행' }), ended.length > 3 ? el('a', { href: '#runs', text: '모두 보기' }) : null),
+          ended.length ? el('div', { class: 'runs' }, ended.slice(0, 3).map(runRow))
+            : el('p', { class: 'runs-empty', text: '아직 끝난 발표가 없어요. 발표를 마치면 참여한 사람 수와 결과가 여기에 쌓여요.' }))),
+      footLinks());
+    return undefined;
+  }
+
+  // ---------- 보기: 템플릿 ----------
+  function renderTemplates() {
+    put(page, el('div', { class: 'hd' },
+      el('div', null, el('h1', { text: '템플릿' }), el('p', { text: '고르면 같은 내용의 새 발표 자료가 만들어져요. 질문과 보기는 자유롭게 고칠 수 있어요.' })),
+      el('div', { class: 'hd-acts' }, newDeckBtn('빈 자료로 시작'))),
+      el('div', { class: 'tpls big', style: { marginTop: '26px' } }, TEMPLATES.map((t) => tplCard(t, true))));
+  }
+
+  // ---------- 보기: 지난 결과 ----------
+  function renderRuns(deckId) {
+    const deck = deckId ? data.presentations.find((p) => p.id === deckId) : null;
+    const all = data.sessions.filter((s) => !deckId || s.presentationId === deckId);
+    const ended = all.filter((s) => s.status !== 'live');
+    put(page, el('div', { class: 'hd' },
+      el('div', null, el('h1', { text: '지난 결과' }), el('p', { text: all.length ? `끝난 발표 ${fmtNum(ended.length)}개` + (all.length > ended.length ? ` · 진행 중 ${all.length - ended.length}개` : '') : '발표를 마치면 결과가 여기에 쌓여요.' }))));
+    const box = el('div');
+    const draw = () => {
+      const q = ui.runQ.trim().toLowerCase();
+      const list = all.filter((s) => !q || s.title.toLowerCase().includes(q));
+      clear(box);
+      if (list.length) box.append(el('div', { class: 'runs full' }, list.map(runRow)));
+      else if (q) box.append(el('div', { class: 'no-match' }, el('b', { text: '찾는 발표가 없어요' }), '다른 낱말로 찾아보거나 찾기 칸을 비워 주세요.'));
+    };
+    const tools = el('div', { class: 'tools' });
+    if (all.length > 6) tools.append(el('div', { class: 'search' }, glass(), el('input', { class: 'input', type: 'search', placeholder: '이름으로 찾기', 'aria-label': '지난 발표를 이름으로 찾기', value: ui.runQ, autocomplete: 'off', oninput: (e) => { ui.runQ = e.target.value; draw(); } })));
+    if (deckId) tools.append(el('span', { class: 'filter-chip' }, `${deck ? deck.title : '지운 자료'}의 진행만 보는 중`, el('a', { class: 'icon-btn', href: '#runs', 'aria-label': '모든 발표 보기' }, icon('x', 16))));
+    if (tools.firstChild) page.append(tools);
+    if (!all.length) {
+      page.append(LP.emptyState({ code: '13-4-1', title: '아직 끝난 발표가 없어요', text: '발표를 마치면 참여한 사람 수와 질문별 결과가 여기에 쌓여요.', action: el('a', { class: 'btn', href: '/app', text: '내 발표 자료로 가기' }) }));
+      return;
+    }
+    draw();
+    page.append(box);
+  }
+
+  // ---------- 보기 고르기 ----------
+  const viewOf = () => {
+    const h = location.hash.replace(/^#/, '');
+    const [name, arg] = h.split('=');
+    return { name: ['templates', 'runs', 'account'].includes(name) ? name : '', arg: arg ? decodeURIComponent(arg) : '' };
+  };
+  function render() {
+    const v = viewOf();
+    $$('.menu').forEach((m) => m.remove());
+    page.classList.remove('is-loading');
+    clear(page);
+    const key = syncNav();
+    document.title = '라이브폴 - ' + (key === 'templates' ? '템플릿' : key === 'runs' ? '지난 결과' : '내 발표 자료');
+    if (key === 'templates') renderTemplates();
+    else if (key === 'runs') renderRuns(v.arg);
+    else renderHome();
+    if (v.name === 'account') {
+      history.replaceState(null, '', '/app');
+      changePassword();
+    }
+  }
+  let lastHash = location.hash;
+  const onRoute = () => {
+    if (location.hash === '#account') { // 계정 메뉴의 '비밀번호 바꾸기': 보기는 그대로 두고 대화창만 연다
+      history.replaceState(null, '', '/app' + lastHash);
+      changePassword();
+      return;
+    }
+    if (location.hash === lastHash) return;
+    lastHash = location.hash;
+    render();
+    window.scrollTo(0, 0);
+  };
+  window.addEventListener('hashchange', onRoute);
+  window.addEventListener('popstate', onRoute);
+  // 같은 쪽 안에서 '내 발표 자료'(/app)로 갈 때는 새로 읽지 않고 보기만 바꾼다
+  document.addEventListener('click', (e) => {
+    const a = e.target.closest && e.target.closest('a[href="/app"]');
+    if (!a || e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey) return;
+    e.preventDefault();
+    if (location.hash) history.pushState(null, '', '/app');
+    onRoute();
+  });
+  // 다른 탭에서 발표를 시작하거나 끝내고 돌아오면 목록을 새로 읽는다
+  let loadedAt = Date.now();
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible' || Date.now() - loadedAt < 5000 || $('.modal') || $('.menu') || ui.q || ui.runQ) return;
+    loadedAt = Date.now();
+    api('GET', '/api/presentations').then((d) => {
+      if (JSON.stringify(d) === JSON.stringify(data) || $('.modal') || $('.menu')) return;
+      data = d;
+      render();
+    }).catch(() => {});
+  });
+
+  try {
+    data = await api('GET', '/api/presentations');
+    render();
+  } catch (e) {
+    page.classList.remove('is-loading');
+    clear(page);
+    page.append(LP.emptyState({ code: '19-3-5', title: '발표 자료를 불러오지 못했어요', text: '서버에 연결하지 못했어요. 잠시 뒤에 다시 해 주세요.', action: el('button', { class: 'btn', type: 'button', text: '다시 불러오기', onclick: () => location.reload() }) }));
+  }
 })();

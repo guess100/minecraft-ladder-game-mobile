@@ -177,7 +177,8 @@
 .theme-room .phone[data-room="rank"]  { --room: #ffe28f; }
 .theme-room .phone[data-room="quiz"]  { --room: #ffcdb4; }
 .theme-room .phone[data-room="qna"]   { --room: #d6ee9f; }
-.theme-night .phone {
+/* night chrome: the phone, and the presenter's own tools on the stage (.st-chrome: toolbar, panels, dialogs) */
+.theme-night .phone, .theme-night .st-chrome {
   --ink: #fbf6ec; --key-c: #0d0c13; --paper: #1e1c2a; --card: #2a2838; --sunken: #171520; --line: #45425a;
   --outline: #8a84a0; --text-2: #b7b1c4; --text-3: #a39bb5; --focus: #fbf6ec;
   --primary: #ffa04d; --primary-soft: #4a3424; --good-soft: #1f3d2c; --good-text: #7fe0a4; --bad-soft: #4a2426; --bad-text: #ff9c94; --gold-soft: #4a3f1c;

@@ -12,8 +12,6 @@
 .vz .ic { display: inline-flex; flex: none; }
 .vz .ic svg { width: 1.15em; height: 1.15em; }
 .theme-night .stage .vz b { letter-spacing: var(--track-night); }
-.vz-disp { font-family: var(--font-display); font-weight: 700; letter-spacing: var(--track-display); }
-.theme-night .stage .vz .vz-disp, .theme-night .stage .vz .vz-disp b { letter-spacing: 0; }
 .vz-still *, .vz-still *::before, .vz-still *::after { transition: none !important; animation: none !important; }
 .vz-measure { align-content: start !important; justify-content: flex-start !important; align-items: flex-start !important; } /* viz.js가 넘침을 잴 때만 잠깐 붙인다 */
 
@@ -360,7 +358,6 @@
 .vz-brow.is-first .vz-bava { width: calc(var(--u) * 11); height: calc(var(--u) * 11); box-shadow: 0 0 0 var(--st-key-w) var(--st-key); }
 .vz-brow.is-first .vz-bname { font-weight: 700; font-size: var(--st-h); }
 .vz-brow.is-first .vz-bgain, .vz-brow.is-first .vz-bmove { color: var(--st-on-fill); }
-.vz-board-more { text-align: right; font-size: var(--st-small); color: var(--st-ink-2); }
 
 /* ---------- 시상대: 바닥에 선 블록 세 개, 그 위에 캐릭터. 점수를 얻은 사람만 오른다 ---------- */
 .vz-final { flex: 1 1 auto; min-height: 0; width: 100%; display: flex; flex-direction: column; position: relative; }
@@ -387,7 +384,7 @@
 .vz-final.is-play .crown { animation: vz-crown 460ms var(--ease-spring) both; animation-delay: calc(var(--d, 0ms) + 900ms); }
 .vz-final.is-play .vz-runners { animation: vz-fade var(--t-base) both; animation-delay: 2700ms; }
 @keyframes vz-fade { from { opacity: 0; } to { opacity: 1; } }
-.vz-runners { flex: none; display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: calc(var(--u) * .6) calc(var(--u) * 4); min-height: calc(var(--u) * 7); font-size: var(--st-body); }
+.vz-runners { flex: none; position: relative; display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: calc(var(--u) * .6) calc(var(--u) * 4); min-height: calc(var(--u) * 7); font-size: var(--st-body); }
 .vz-runner { display: flex; align-items: center; gap: calc(var(--u) * 1.2); white-space: nowrap; }
 .vz-runner em { font-style: normal; color: var(--st-ink-2); }
 .vz-runner b { font-weight: 400; color: var(--st-ink-2); }
@@ -396,9 +393,9 @@
 /* 색종이: 납작한 조각. 하늘(빈 곳)에만 */
 .vz-confetti { position: absolute; left: calc(var(--u) * -8); right: calc(var(--u) * -8); bottom: 0; top: calc(var(--u) * -36); pointer-events: none; overflow: hidden; z-index: 0; }
 .vz-confetti i { position: absolute; left: var(--x); top: var(--y); width: calc(var(--u) * var(--s, 1.8)); height: calc(var(--u) * var(--s, 1.8) * var(--ar, 1)); border-radius: var(--br, 20%); background: var(--c); transform: rotate(var(--rot, 0deg)); }
-@keyframes vz-fall { 0% { top: -6%; opacity: 1; transform: translateX(0) rotate(var(--rot, 0deg)); } 80% { opacity: 1; } 100% { top: 104%; opacity: 0; transform: translateX(calc(var(--u) * var(--dx, 0))) rotate(calc(var(--rot, 0deg) + 540deg)); } }
-@keyframes vz-drift { 0% { top: -6%; transform: translateX(0) rotate(var(--rot, 0deg)); } 50% { transform: translateX(calc(var(--u) * var(--dx, 2))) rotate(calc(var(--rot, 0deg) + 200deg)); } 100% { top: 104%; transform: translateX(0) rotate(calc(var(--rot, 0deg) + 400deg)); } }
-.vz-confetti.is-play i { top: -6%; animation: vz-fall var(--dur, 3s) var(--ease-in) both; animation-delay: var(--dl, 0s); }
+@keyframes vz-fall { 0% { top: var(--y0, -6%); opacity: 0; transform: translateX(0) rotate(var(--rot, 0deg)); } 8%, 80% { opacity: 1; } 100% { top: 104%; opacity: 0; transform: translateX(calc(var(--u) * var(--dx, 0))) rotate(calc(var(--rot, 0deg) + 540deg)); } }
+@keyframes vz-drift { 0% { top: var(--y0, -6%); opacity: 0; transform: translateX(0) rotate(var(--rot, 0deg)); } 5% { opacity: 1; } 50% { transform: translateX(calc(var(--u) * var(--dx, 2))) rotate(calc(var(--rot, 0deg) + 200deg)); } 100% { top: 104%; transform: translateX(0) rotate(calc(var(--rot, 0deg) + 400deg)); } }
+.vz-confetti.is-play i { top: var(--y0, -6%); animation: vz-fall var(--dur, 3s) var(--ease-in) both; animation-delay: var(--dl, 0s); }
 .vz-confetti.is-play i.is-drift { animation: vz-drift var(--dur, 9s) linear infinite backwards; animation-delay: var(--dl, 0s); }
 
 /* =====================================================================
@@ -494,6 +491,7 @@
 .vz-crowd[data-tier="a"] .vz-person > span:not(.ava) { font-size: var(--st-body); }
 .vz-crowd[data-tier="b"] { --cols: 6; --ava: 12.4; }
 .vz-crowd[data-tier="b"] .vz-person:nth-child(even) { top: calc(var(--u) * 1.6); }
+.vz-crowd[data-tier="b"] .vz-crowd-grid { padding-bottom: calc(var(--u) * 1.6); box-sizing: border-box; } /* 엇갈려 내려온 칸이 넘침으로 잡혀 전체가 줄어들지 않게 그만큼 자리를 둔다 */
 .vz-crowd[data-tier="c"] { --cols: 10; --ava: 8; }
 .vz-crowd[data-tier="c"] .vz-crowd-grid { row-gap: calc(var(--u) * .4); }
 .vz-crowd[data-tier="c"] .vz-person { padding-bottom: calc(var(--u) * 3.6); }
@@ -505,7 +503,11 @@
 /* 방금 온 사람: 조금 크게, 잉크 고리, 귤색 이름표. 다음 사람이 올 때까지 */
 .vz-person.is-new .ava { width: calc(var(--u) * (var(--ava, 12.4) + 1.4)); height: calc(var(--u) * (var(--ava, 12.4) + 1.4)); margin-top: calc(var(--u) * -1.4); box-shadow: 0 0 0 var(--st-key-w) var(--st-key); }
 .vz-person.is-new > span:not(.ava) { max-width: none; overflow: visible; padding: calc(var(--u) * .3) calc(var(--u) * 1.6); background: var(--st-primary); color: var(--on-fill); font-weight: 700; border-color: var(--st-key); z-index: 1; }
-.vz-crowd[data-tier="c"] .vz-person.is-new > span:not(.ava) { top: calc(var(--u) * 9); }
+/* 10칸 단계의 방금 온 사람: 이름표는 칸보다 넓어도 되지만 그림 밖으로 나가지 않고(끝 칸은 안쪽으로 붙인다), 바로 앞사람 이름과 겹치지 않는다 */
+.vz-crowd[data-tier="c"] .vz-person.is-new > span:not(.ava) { top: calc(var(--u) * 9); max-width: 260%; overflow: hidden; }
+.vz-crowd[data-tier="c"] .vz-person.is-new:nth-child(10n) > span:not(.ava) { left: auto; right: 0; transform: none; }
+.vz-crowd[data-tier="c"] .vz-person.is-new:nth-child(10n+1) > span:not(.ava) { left: 0; transform: none; }
+.vz-crowd[data-tier="c"] .vz-person.is-named:has(+ .is-new) > span:not(.ava) { visibility: hidden; }
 .vz-crowd-top { flex: none; display: flex; justify-content: center; align-items: flex-start; gap: calc(var(--u) * 7); padding: calc(var(--u) * 2) 0 calc(var(--u) * 2.4); }
 .vz-crowd-top:empty { display: none; }
 .vz-crowd-top .vz-person { width: auto; --ava: 12.4; }
@@ -651,13 +653,4 @@
 /* 움직임을 줄여 달라는 설정: ui.css가 길이를 1ms로 줄인다. 여기서는 남는 장식(색종이)을 끈다 */
 @media (prefers-reduced-motion: reduce) {
   .vz-confetti { display: none; }
-}
-
-/* ---------------------------------------------------------------------
-   임시 다리: 아직 새로 짓지 않은 화면(옛 present.css · edit.css · studio.css)이 쓰던 옛 무대 색 이름.
-   그 파일들이 tokens.css만 쓰게 되면 이 묶음은 지운다.
-   --------------------------------------------------------------------- */
-:root {
-  --stage-bg: var(--paper); --stage-ink: var(--ink); --stage-ink2: var(--text-2); --stage-card: var(--card); --stage-line: var(--line); --stage-track: var(--sunken); --stage-glow: transparent;
-  --series: var(--c1); --series-strong: var(--c1-text); --on-series: var(--on-fill); --ok: var(--good); --ok-ink: var(--good-text); --no: var(--bad); --dim: var(--sunken);
 }

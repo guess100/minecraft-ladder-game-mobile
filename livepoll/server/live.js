@@ -581,8 +581,8 @@ class LiveSession {
   }
   pairRemote(key) {
     const r = this.state.remote;
-    if (this.status !== 'live' || !r || !r.pair || !key || sha(String(key)) !== r.pair) throw new HttpError(403, '연결 코드가 맞지 않거나 이미 사용됐어요. 발표 화면에서 QR을 다시 만들어 주세요.');
-    if (Date.now() - r.at > 10 * 60 * 1000) throw new HttpError(403, '연결 코드의 시간이 지났어요. 발표 화면에서 QR을 다시 만들어 주세요.');
+    if (this.status !== 'live' || !r || !r.pair || !key || sha(String(key)) !== r.pair) throw new HttpError(403, '연결 코드가 맞지 않거나 이미 사용됐어요. 큰 화면에서 QR을 다시 만들어 주세요.');
+    if (Date.now() - r.at > 10 * 60 * 1000) throw new HttpError(403, '연결 코드의 시간이 지났어요. 큰 화면에서 QR을 다시 만들어 주세요.');
     const token = rid(32);
     this.state.remote = { pair: null, token: sha(token), at: Date.now() };
     this.save();
@@ -738,6 +738,7 @@ class LiveSession {
     if (!st.started) {
       out.phase = 'lobby';
       out.joined = this.lastOnline;
+      out.faces = this.lobbyFaces(pid); // 대기실의 "함께하고 있어요" 줄: 먼저 온 다른 사람 몇 명의 캐릭터(이름은 넣지 않는다)
       return out;
     }
     const slide = this.slide;
@@ -756,7 +757,9 @@ class LiveSession {
         answered: !!r, right: r ? T.quizRight(slide, r.value) : false, got: r ? T.quizScore(slide, r.value) : 0,
         total: me ? me.score : 0, rank: me ? me.rank : null, players: this.leaderboard().rows.length,
         final: st.phase === 'board' && st.index === this.lastQuiz,
+        ms: r ? Number(r.value.ms) || 0 : 0, // 이 문제에 답하기까지 걸린 시간
       };
+      if (out.quiz.final) Object.assign(out.quiz, this.quizRecap(pid));
     }
     if (this.qnaVisible()) {
       out.qna = this.qnaList(pid, false);
@@ -784,6 +787,53 @@ class LiveSession {
     return list.slice(-PEOPLE_MAX);
   }
 
+  // 대기실에서 휴대폰에 보여 줄 캐릭터: 가장 먼저 이름을 정한 사람부터 다섯(보는 사람 자신은 뺀다).
+  // 참가자마다 목록 전체를 훑지 않게, 앞의 여섯 명만 한 번 골라 두고 누가 이름·캐릭터를 정할 때만 다시 고른다.
+  lobbyFaces(pid) {
+    if (!this._faces || this._faces.v !== this.peopleV) {
+      const list = [];
+      for (const [id, p] of this.participants) {
+        if (p.nickname) list.push([id, p.avatar]);
+        if (list.length >= 6) break;
+      }
+      this._faces = { v: this.peopleV, list };
+    }
+    return this._faces.list.filter((x) => x[0] !== pid).slice(0, 5).map((x) => x[1]);
+  }
+  // 마지막 순위 화면에 붙이는 내 퀴즈 요약: 맞힌 문제 수 / 문제 수, 맞힌 문제의 평균 시간, 한 문제에서 얻은 가장 높은 점수
+  quizRecap(pid) {
+    let quizzes = 0, rights = 0, ms = 0, best = 0;
+    for (const sl of this.slides) {
+      if (sl.type !== 'quiz') continue;
+      quizzes++;
+      const r = this.bucket(sl.id).get(pid);
+      if (!r || !T.quizRight(sl, r.value)) continue;
+      rights++;
+      ms += Number(r.value.ms) || 0;
+      best = Math.max(best, T.quizScore(sl, r.value));
+    }
+    return { quizzes, rights, avgMs: rights ? Math.round(ms / rights) : 0, best };
+  }
+
+  // 방금 답한 사람들의 캐릭터(최대 3, 가장 최근이 마지막). 이름과 답은 넣지 않는다.
+  // 답한 사람이 셋이 되기 전에는 비워 둔다(한두 명일 때 결과를 공개하면 누구의 답인지 드러난다).
+  recentFaces(b) {
+    if (b.size < 3) return [];
+    const last = [...b.values()].sort((x, y) => y.at - x.at).slice(0, 3).reverse();
+    return last.map((r) => (this.participants.get(r.pid) || {}).avatar).filter(Boolean);
+  }
+  // 퀴즈 정답 공개 화면의 "맞힌 사람" 줄: 빨리 맞힌 순서의 캐릭터(최대 14), 맞힌 사람 수, 가장 빨랐던 사람.
+  // 퀴즈는 순위표에 이름과 점수가 나오는 놀이라서 맞힌 사람을 보여 준다. 틀린 사람과 고른 답은 넣지 않는다.
+  quizWinners(slide, b) {
+    const right = [];
+    for (const r of b.values()) {
+      const p = this.participants.get(r.pid);
+      if (p && p.nickname && T.quizRight(slide, r.value)) right.push({ name: p.nickname, avatar: p.avatar, ms: Number(r.value.ms) || 0 });
+    }
+    right.sort((x, y) => x.ms - y.ms || x.name.localeCompare(y.name));
+    return { n: right.length, faces: right.slice(0, 14).map((x) => x.avatar), fast: right[0] || null };
+  }
+
   // 발표 화면(폴링)용 상태. peek=true면 숨긴 결과와 발표자 메모도 준다(리모컨용).
   // pk는 화면이 이미 가진 입장자 목록 버전. 다르면 목록을 다시 보낸다.
   hostView(peek, pk) {
@@ -808,6 +858,10 @@ class LiveSession {
       rx: this.rx, settings: this.settings, pk: this.peopleV,
     };
     if (String(pk) !== String(this.peopleV)) out.people = this.people();
+    // 큰 화면의 "방금 답했어요" 줄에 쓰는 캐릭터. 집계가 화면에 보이지 않을 때만 준다:
+    // 막대가 자라는 순간에 캐릭터가 함께 나타나면 누가 무엇을 골랐는지 이어 볼 수 있기 때문이다.
+    if (st.started && !showTally && (this.isPoll(slide) || (isQuiz && st.phase === 'open'))) out.recent = this.recentFaces(b);
+    if (isQuiz && st.phase === 'result') out.winners = this.quizWinners(slide, b);
     if (isQuiz && st.phase === 'board') {
       out.board = this.leaderboard().rows.slice(0, 10).map((r) => ({ name: r.name, avatar: r.avatar, score: r.score, rank: r.rank, gain: r.gain }));
       out.final = st.index === this.lastQuiz;

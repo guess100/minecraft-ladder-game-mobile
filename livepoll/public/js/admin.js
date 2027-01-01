@@ -1,77 +1,184 @@
 'use strict';
-// 관리자 화면: 사용자, 초대 링크, 진행 중인 회차, 보존 기간, 금칙어, 사용 기록.
+// 관리(/admin): 발표자 계정과 초대 링크 · 진행 중인 발표 · 설정(보존 기간, 금칙어) · 사용 기록.
+// 한 번에 한 묶음만 보인다(주소의 # 뒤: users | live | settings | log). 가장 중요한 버튼은 묶음마다 하나다.
+// 되돌릴 수 없거나 남에게 영향을 주는 일(계정 중지, 역할 바꾸기, 발표 끝내기)은 늘 한 번 더 묻는다.
 (async function () {
-  const { $, el, put, clear, api, toast, fmtDate, fmtCode, topbar, icon, confirmBox, copyText, modal } = LP;
+  const { $, $$, el, put, clear, api, toast, fmtDate, fmtCode, fmtNum, topbar, icon, confirmBox, copyText, modal, menu } = LP;
+  const page = el('main', { class: 'page is-loading' }, LP.loading('불러오는 중이에요'));
+  let bar = $('#root').appendChild(topbar(null));
+  $('#root').append(page);
   const user = await LP.requireUser();
-  const page = el('main', { class: 'page' });
-  $('#root').append(topbar(user), page);
+  bar.replaceWith((bar = topbar(user)));
+
+  const done = () => {
+    page.classList.remove('is-loading');
+    clear(page);
+  };
   if (user.role !== 'admin') {
-    put(page, el('div', { class: 'card empty' }, el('b', { text: '관리자만 볼 수 있습니다.' }), el('a', { class: 'btn', href: '/app', text: '내 발표 자료로' })));
+    done();
+    put(page, LP.emptyState({ code: '19-3-5', title: '관리자만 볼 수 있어요', text: '계정이나 설정을 바꿔야 하면 관리자에게 부탁해 주세요.', action: el('a', { class: 'btn primary', href: '/app', text: '내 발표 자료로 가기' }) }));
     return;
   }
   const ACTIONS = {
-    login: '로그인', 'login.fail': '로그인 실패', signup: '가입', 'invite.create': '초대 링크 발급', 'password.change': '비밀번호 변경',
-    'session.start': '발표 시작', 'session.end': '발표 종료', 'session.end.admin': '관리자가 발표 종료', 'session.autoend': '방치된 발표 자동 종료',
-    'session.export': '결과 내보내기', 'session.delete': '결과 삭제', 'presentation.delete': '발표 자료 삭제', 'retention.delete': '보존 기간 지난 결과 삭제',
-    'user.update': '사용자 변경', 'settings.update': '설정 변경',
+    login: '로그인', 'login.fail': '로그인 실패', signup: '가입', 'invite.create': '초대 링크 만들기', 'password.change': '비밀번호 바꾸기',
+    'session.start': '발표 시작', 'session.end': '발표 끝', 'session.end.admin': '관리자가 발표를 끝냄', 'session.autoend': '오래 둔 발표가 자동으로 끝남',
+    'session.export': '결과 내려받기', 'session.delete': '결과 삭제', 'presentation.delete': '발표 자료 삭제', 'retention.delete': '보존 기간이 지난 결과 삭제',
+    'user.update': '계정 바꾸기', 'settings.update': '설정 바꾸기',
   };
-
-  async function load() {
-    const d = await api('GET', '/api/admin/overview');
-    clear(page);
-    put(page, el('div', { class: 'page-head' }, el('a', { class: 'icon-btn', href: '/app', 'aria-label': '목록으로' }, icon('arrowLeft')), el('h1', { text: '관리' })));
-
-    // 진행 중
-    put(page, el('div', { class: 'section-title', style: { marginTop: '8px' } }, '진행 중인 발표', el('span', { class: 'badge gray', text: `${d.live.length}건` })));
-    if (!d.live.length) page.append(el('p', { class: 'muted', text: '지금 진행 중인 발표가 없습니다.' }));
-    else page.append(el('div', { class: 'list' }, d.live.map((s) => el('div', { class: 'item' }, el('span', { class: 'badge live', text: '진행 중' }),
-      el('div', { class: 'grow' }, el('div', { class: 'title', text: s.title }), el('div', { class: 'muted small', text: `${s.owner} · 코드 ${fmtCode(s.code)} · 접속 ${s.participants}명 · ${fmtDate(s.startedAt)} 시작` })),
-      el('button', { class: 'btn sm danger', text: '종료시키기', onclick: async () => {
-        if (!(await confirmBox('발표를 종료시킬까요?', `"${s.title}" 발표가 바로 끝납니다.`, '종료', true))) return;
-        await api('POST', `/api/admin/sessions/${s.id}/end`, {});
-        load();
-      } })))));
-
-    // 사용자
-    put(page, el('div', { class: 'section-title' }, el('span', { class: 'grow' }, '발표자 계정 ', el('span', { class: 'badge gray', text: `${d.users.length}명` })),
-      el('button', { class: 'btn primary', id: 'invite-btn', onclick: async () => {
-        const r = await api('POST', '/api/admin/invites', {});
-        const url = `${location.origin}/signup?invite=${r.token}`;
-        const copied = await copyText(url);
-        const input = el('input', { type: 'text', readonly: true, value: url, id: 'invite-url', onclick: (e) => e.target.select() });
-        modal('초대 링크를 만들었습니다', [el('p', { class: 'muted', text: `${copied ? '주소를 복사했습니다. ' : ''}이 링크로 한 사람만 가입할 수 있고, 7일 뒤에는 쓸 수 없습니다.` }), input], [{ label: '닫기', kind: 'primary', value: true }]);
-      } }, icon('link', 17), '초대 링크 만들기')));
-    page.append(el('div', { class: 'table-scroll' }, el('table', { class: 'simple' },
-      el('thead', null, el('tr', null, ['아이디', '이름', '역할', '가입', '상태', ''].map((h) => el('th', { text: h })))),
-      el('tbody', null, d.users.map((u) => el('tr', null,
-        el('td', null, el('b', { text: u.login })), el('td', { text: u.name }), el('td', { text: u.role === 'admin' ? '관리자' : '발표자' }), el('td', { class: 'nowrap muted', text: fmtDate(u.createdAt) }),
-        el('td', null, u.disabled ? el('span', { class: 'badge gray', text: '사용 중지' }) : el('span', { class: 'badge', text: '사용 중' })),
-        el('td', { class: 'nowrap', style: { textAlign: 'right' } }, u.id === user.id ? el('span', { class: 'muted small', text: '나' }) : [
-          el('button', { class: 'btn sm', text: u.disabled ? '다시 허용' : '사용 중지', onclick: async () => { await api('PUT', '/api/admin/users/' + u.id, { disabled: !u.disabled }); load(); } }), ' ',
-          el('button', { class: 'btn sm', text: u.role === 'admin' ? '발표자로' : '관리자로', onclick: async () => { await api('PUT', '/api/admin/users/' + u.id, { role: u.role === 'admin' ? 'presenter' : 'admin' }); load(); } })])))))));
-
-    // 설정
-    const days = el('input', { type: 'number', min: '1', max: '3650', value: String(d.settings.retentionDays) });
-    const words = el('textarea', { placeholder: '한 줄에 하나씩' });
-    words.value = (d.settings.bannedWords || []).join('\n');
-    put(page, el('div', { class: 'section-title' }, '설정'), el('form', { class: 'card settings-form', onsubmit: async (e) => {
-      e.preventDefault();
-      try {
-        await api('PUT', '/api/admin/settings', { retentionDays: Number(days.value), bannedWords: words.value.split('\n').map((w) => w.trim()).filter(Boolean) });
-        toast('설정을 저장했습니다.');
-        load();
-      } catch (err) {
-        toast(err.message, true);
-      }
-    } },
-      el('label', { class: 'field' }, '결과 보존 기간 (일)', days, el('small', { text: '종료된 발표의 응답과 결과는 이 기간이 지나면 자동으로 지워집니다.' })),
-      el('label', { class: 'field' }, '금칙어', words, el('small', { text: '이 표현이 들어간 응답과 질문은 화면에서 자동으로 가려지고(결과 화면에서는 볼 수 있음), 이름으로는 쓸 수 없습니다. 띄어쓰기는 무시하고 비교합니다.' })),
-      el('div', null, el('button', { class: 'btn primary', type: 'submit', text: '설정 저장' }))));
-
-    // 기록
-    put(page, el('div', { class: 'section-title' }, '사용 기록', el('span', { class: 'badge gray', text: '최근 200건' })), el('div', { class: 'table-scroll' }, el('table', { class: 'simple' },
-      el('thead', null, el('tr', null, ['시각', '누가', '무엇을', '내용'].map((h) => el('th', { text: h })))),
-      el('tbody', null, d.audit.map((a) => el('tr', null, el('td', { class: 'nowrap muted', text: fmtDate(a.at) }), el('td', { text: a.login || '–' }), el('td', { text: ACTIONS[a.action] || a.action }), el('td', { class: 'muted', text: a.detail || '' })))))));
+  const TABS = [['users', '발표자 계정'], ['live', '진행 중'], ['settings', '설정'], ['log', '사용 기록']];
+  const tabOf = () => (TABS.some(([id]) => id === location.hash.slice(1)) ? location.hash.slice(1) : 'users');
+  const fail = (e) => toast(e.message === 'Failed to fetch' ? '서버에 연결하지 못했어요. 잠시 뒤에 다시 해 주세요.' : e.message, true);
+  let d = null;
+  let logQ = '';
+  // 기록의 '내용'을 사람이 읽는 말로: 계정 바꾸기는 "아이디 {"role":"admin"}" 꼴로 남는다
+  function detailText(a) {
+    const m = a.action === 'user.update' && /^(\S+) (\{.*\})$/.exec(a.detail || '');
+    if (!m) return a.detail || '';
+    try {
+      const j = JSON.parse(m[2]);
+      const what = [j.role === 'admin' ? '관리자로 바꿈' : j.role === 'presenter' ? '발표자로 바꿈' : '', j.disabled === true ? '사용 중지' : j.disabled === false ? '다시 쓰게 함' : ''].filter(Boolean).join(', ');
+      return m[1] + (what ? ' · ' + what : '');
+    } catch (e) {
+      return a.detail;
+    }
   }
-  load().catch((e) => toast(e.message, true));
+
+  async function invite(btn) {
+    btn.disabled = true;
+    try {
+      const r = await api('POST', '/api/admin/invites', {});
+      const url = `${location.origin}/signup?invite=${r.token}`;
+      const copied = await copyText(url);
+      const input = el('input', { class: 'input', type: 'text', readonly: true, value: url, id: 'invite-url', 'aria-label': '초대 링크', onclick: (e) => e.target.select() });
+      const copy = el('button', { class: 'btn', type: 'button', onclick: async () => toast((await copyText(url)) ? '초대 링크를 복사했어요' : '복사하지 못했어요. 주소를 직접 골라 복사해 주세요.') }, icon('copy', 18), '링크 복사');
+      modal('초대 링크를 만들었어요', [
+        el('p', { text: (copied ? '링크를 복사해 뒀어요. ' : '') + '가입할 분에게 이 주소를 보내 주세요.' }),
+        el('div', { class: 'invite-row' }, input, copy),
+        el('p', { class: 'hint', text: '이 링크로는 한 사람만 가입할 수 있고, 7일이 지나면 쓸 수 없어요. 가입한 분은 발표자 계정으로 시작해요.' }),
+      ], [{ label: '닫기', value: true }]);
+      setTimeout(() => input.select(), 0);
+    } catch (e) {
+      fail(e);
+    }
+    btn.disabled = false;
+  }
+  async function setUser(u, patch, title, text, okLabel, okToast) {
+    if (!(await confirmBox(title, text, okLabel, true))) return;
+    try {
+      await api('PUT', '/api/admin/users/' + u.id, patch);
+      await load();
+      toast(okToast);
+    } catch (e) {
+      fail(e);
+    }
+  }
+  const userMenu = (u) => (e) => menu(e.currentTarget, [
+    u.role === 'admin'
+      ? { label: '발표자로 바꾸기', icon: 'user', onclick: () => setUser(u, { role: 'presenter' }, `${u.name} 님을 발표자로 바꿀까요?`, '이 화면(관리)에 들어올 수 없게 돼요. 만든 발표 자료와 결과는 그대로예요.', '발표자로 바꾸기', '발표자로 바꿨어요') }
+      : { label: '관리자로 바꾸기', icon: 'sliders', onclick: () => setUser(u, { role: 'admin' }, `${u.name} 님을 관리자로 바꿀까요?`, '계정을 초대·중지하고, 설정과 사용 기록을 볼 수 있게 돼요.', '관리자로 바꾸기', '관리자로 바꿨어요') },
+    u.disabled
+      ? { label: '다시 쓰게 하기', icon: 'unlock', onclick: () => setUser(u, { disabled: false }, `${u.name} 님이 다시 쓸 수 있게 할까요?`, '바로 로그인할 수 있게 돼요.', '다시 쓰게 하기', '다시 쓸 수 있게 했어요') }
+      : { label: '사용 중지', icon: 'lock', danger: true, onclick: () => setUser(u, { disabled: true }, `${u.name} 님의 계정을 중지할까요?`, '지금 바로 로그아웃되고 다시 로그인할 수 없어요. 만든 발표 자료와 결과는 지워지지 않아요.', '사용 중지', '계정을 중지했어요') },
+  ]);
+
+  function usersTab(sec) {
+    put(sec, el('div', { class: 'sec-h' },
+      el('div', null, el('h2', { text: `발표자 계정 ${fmtNum(d.users.length)}명` }), el('p', { text: '가입은 초대 링크로만 할 수 있어요.' })),
+      el('button', { class: 'btn primary', id: 'invite-btn', type: 'button', onclick: (e) => invite(e.currentTarget) }, icon('link', 18), '초대 링크 만들기')),
+      el('div', { class: 'rows people' }, d.users.map((u) => el('div', { class: 'rowx' + (u.disabled ? ' off' : '') },
+        LP.userAvatar(u),
+        el('div', { class: 'who' }, el('b', null, el('i', { text: u.name })), el('span', { text: u.login })),
+        el('div', { class: 'col', text: u.role === 'admin' ? '관리자' : '발표자' }),
+        el('div', { class: 'col date', text: fmtDate(u.createdAt).slice(0, 10) + ' 가입' }),
+        el('div', { class: 'col state' }, u.disabled ? el('span', { class: 'badge bad', text: '사용 중지' }) : el('span', { class: 'badge good is-ok', text: '사용 중' })),
+        el('div', { class: 'end' }, u.id === user.id ? '나' : el('button', { class: 'icon-btn', type: 'button', 'aria-label': `${u.name} 계정 더 보기`, 'aria-haspopup': 'menu', onclick: userMenu(u) }, icon('more', 18)))))));
+  }
+  function liveTab(sec) {
+    put(sec, el('div', { class: 'sec-h' }, el('div', null, el('h2', { text: `진행 중인 발표 ${fmtNum(d.live.length)}개` }), el('p', { text: '발표자가 끝내지 않은 발표예요. 오래 둔 발표는 자동으로 끝나요.' }))));
+    if (!d.live.length) return sec.append(LP.emptyState({ code: '13-4-1', title: '지금 진행 중인 발표가 없어요', text: '누군가 발표를 시작하면 여기에 나타나요.' }));
+    return sec.append(el('div', { class: 'rows' }, d.live.map((s) => el('div', { class: 'rowx' },
+      el('div', { class: 'who' }, el('b', null, el('i', { text: s.title }), el('span', { class: 'badge live', text: '진행 중' })), el('span', { text: `${s.owner || '알 수 없음'} · 참여 코드 ${fmtCode(s.code)} · 접속 ${fmtNum(s.participants)}명 · ${fmtDate(s.startedAt)} 시작` })),
+      el('div', { class: 'end' }, el('button', { class: 'btn sm quiet danger', type: 'button', text: '발표 끝내기', onclick: async () => {
+        if (!(await confirmBox('이 발표를 끝낼까요?', `"${s.title}" 발표가 바로 끝나요. 접속한 ${fmtNum(s.participants)}명의 화면도 함께 끝나고, 되돌릴 수 없어요.`, '발표 끝내기', true))) return;
+        try {
+          await api('POST', `/api/admin/sessions/${s.id}/end`, {});
+          await load();
+          toast('발표를 끝냈어요');
+        } catch (e) {
+          fail(e);
+        }
+      } }))))));
+  }
+  function settingsTab(sec) {
+    const days = el('input', { class: 'input', type: 'number', min: '1', max: '3650', inputmode: 'numeric', value: String(d.settings.retentionDays), 'aria-label': '결과 보존 기간(일)' });
+    const words = el('textarea', { class: 'input', rows: '6', placeholder: '한 줄에 하나씩 적어 주세요' });
+    words.value = (d.settings.bannedWords || []).join('\n');
+    const err = el('p', { class: 'error-text hidden', role: 'alert' });
+    const save = el('button', { class: 'btn primary', type: 'submit', text: '저장' });
+    put(sec, el('div', { class: 'sec-h' }, el('div', null, el('h2', { text: '설정' }), el('p', { text: '모든 발표자에게 똑같이 적용돼요.' }))),
+      el('form', { class: 'adm-form', novalidate: true, onsubmit: async (e) => {
+        e.preventDefault();
+        const n = Number(days.value);
+        err.classList.add('hidden');
+        days.removeAttribute('aria-invalid');
+        if (!Number.isFinite(n) || n < 1 || n > 3650) {
+          days.setAttribute('aria-invalid', 'true');
+          err.textContent = '보존 기간은 1일에서 3,650일 사이로 적어 주세요.';
+          err.classList.remove('hidden');
+          return days.focus();
+        }
+        save.disabled = true;
+        try {
+          await api('PUT', '/api/admin/settings', { retentionDays: n, bannedWords: words.value.split('\n').map((w) => w.trim()).filter(Boolean) });
+          d = await api('GET', '/api/admin/overview');
+          toast('설정을 저장했어요');
+        } catch (ex) {
+          err.textContent = ex.message;
+          err.classList.remove('hidden');
+        }
+        save.disabled = false;
+        return undefined;
+      } },
+        el('div', { class: 'field' }, el('span', { text: '결과 보존 기간' }), el('div', { class: 'unit' }, days, '일'), el('small', { text: '끝난 발표의 응답과 결과는 이 기간이 지나면 자동으로 지워져요.' })),
+        el('label', { class: 'field' }, el('span', { text: '금칙어' }), words, el('small', { text: '이 표현이 들어간 응답과 질문은 큰 화면에서 자동으로 가려져요(결과 화면에서는 볼 수 있어요). 참가자 이름으로도 쓸 수 없어요. 띄어쓰기는 무시하고 비교해요.' })),
+        err, save));
+  }
+  function logTab(sec) {
+    const body = el('tbody');
+    const none = el('div', { class: 'no-match hidden' }, el('b', { text: '찾는 기록이 없어요' }), '다른 낱말로 찾아보거나 찾기 칸을 비워 주세요.');
+    const draw = () => {
+      const q = logQ.trim().toLowerCase();
+      const rows = d.audit.filter((a) => !q || [a.login, ACTIONS[a.action] || a.action, detailText(a)].some((t) => String(t || '').toLowerCase().includes(q)));
+      clear(body);
+      for (const a of rows) body.append(el('tr', null, el('td', { class: 't', text: fmtDate(a.at) }), el('td', { class: 'w', text: a.login || '–' }), el('td', { class: 'a', text: ACTIONS[a.action] || a.action }), el('td', { class: 'd', text: detailText(a) })));
+      none.classList.toggle('hidden', rows.length > 0);
+    };
+    const glass = icon('search', 18);
+    put(sec, el('div', { class: 'sec-h' }, el('div', null, el('h2', { text: '사용 기록' }), el('p', { text: '최근 200건까지 보여요. 누가 언제 무엇을 했는지 남아요.' })),
+      el('div', { class: 'search' }, glass, el('input', { class: 'input', type: 'search', placeholder: '아이디나 내용으로 찾기', 'aria-label': '사용 기록 찾기', value: logQ, autocomplete: 'off', oninput: (e) => { logQ = e.target.value; draw(); } }))),
+      el('table', { class: 'log' }, el('thead', null, el('tr', null, ['시각', '누가', '무엇을', '내용'].map((h) => el('th', { scope: 'col', text: h })))), body), none);
+    draw();
+  }
+
+  function render() {
+    const tab = tabOf();
+    $$('.menu').forEach((m) => m.remove());
+    done();
+    const sec = el('section', { class: 'adm-sec' });
+    put(page,
+      el('div', { class: 'hd' }, el('div', null, el('h1', { text: '관리' }), el('p', { text: `발표자 ${fmtNum(d.users.length)}명 · 진행 중인 발표 ${fmtNum(d.live.length)}개 · 결과 보존 ${fmtNum(d.settings.retentionDays)}일` }))),
+      el('div', { class: 'seg adm-tabs', role: 'tablist', 'aria-label': '관리 메뉴' }, TABS.map(([id, label]) =>
+        el('a', { href: '#' + id, role: 'tab', 'aria-selected': String(id === tab), class: id === tab ? 'on' : '' }, label, id === 'live' && d.live.length ? el('span', { class: 'n', text: String(d.live.length) }) : null))),
+      sec);
+    ({ users: usersTab, live: liveTab, settings: settingsTab, log: logTab })[tab](sec);
+  }
+  async function load() {
+    d = await api('GET', '/api/admin/overview');
+    render();
+  }
+  window.addEventListener('hashchange', () => d && render());
+  load().catch((e) => {
+    done();
+    put(page, LP.emptyState({ code: '19-3-5', title: '불러오지 못했어요', text: e.message === 'Failed to fetch' ? '서버에 연결하지 못했어요. 잠시 뒤에 다시 해 주세요.' : e.message, action: el('button', { class: 'btn', type: 'button', text: '다시 불러오기', onclick: () => location.reload() }) }));
+  });
 })();

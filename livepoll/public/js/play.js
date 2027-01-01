@@ -1337,6 +1337,7 @@
       default: return null;
     }
   }
+  const secText = (ms) => (Math.round(ms / 100) / 10).toFixed(1); // 1234ms → '1.2'
   const statsRow = (list) => el('div', { class: 'p-stats' }, list.filter(Boolean).map(([big, small]) => el('div', {}, el('b', { text: big }), small)));
   function resultCard(sl) {
     if (!sl.tally) return null;
@@ -1474,7 +1475,7 @@
     root.dataset.room = 'lobby';
     scene({ id: 'lobby', h: 50, hero: 228, mood: 1, bubble: '들어왔어요!' });
     mount(copy(heading(`환영해요, ${s.me.name} 님`), para('곧 시작해요. 앞의 큰 화면에서 내 캐릭터를 찾아보세요.'),
-      el('div', { class: 'crowd-s' }, Avatars.el(s.me.avatar), el('span', { class: 'lobby-count' })),
+      el('div', { class: 'crowd-s' }, el('span', { class: 'ava-stack lobby-faces' }), el('span', { class: 'lobby-count' })),
       s.names ? el('p', { class: 'join-note warn' }, icon('alert', 18), el('span', { text: '이 발표는 이름과 응답이 함께 기록돼요.' })) : null), footWait());
     paintLobby();
   }
@@ -1482,6 +1483,13 @@
     const lc = mainEl.querySelector('.lobby-count');
     if (!lc) return;
     const n = state.joined || 1;
+    // 먼저 와 있는 사람들의 캐릭터(서버가 준 만큼, 없으면 내 캐릭터 하나)
+    const faces = (state.faces && state.faces.length ? state.faces : [state.me.avatar]).slice(0, 5);
+    const stack = mainEl.querySelector('.lobby-faces');
+    if (stack && stack.dataset.sig !== faces.join()) {
+      stack.dataset.sig = faces.join();
+      put(clear(stack), faces.map((code) => Avatars.el(code)));
+    }
     clear(lc);
     if (n > 1) put(lc, el('b', { text: `${fmtNum(n)}명` }), '이 함께하고 있어요');
     else lc.textContent = '곧 다른 분들도 들어올 거예요';
@@ -1624,13 +1632,16 @@
       const rankStat = rank ? [`${rank}위`, '지금 순위'] : ['–', '지금 순위'];
       if (sl.phase === 'board') {
         if (z.final) {
-          const rights = Object.values(journal.q).filter((x) => x.r).length;
-          const best = Math.max(0, ...Object.values(journal.q).map((x) => x.g || 0));
+          // 서버가 요약을 주면 그것을 쓰고(맞힌 문제 / 평균 시간 / 최고 점수), 없으면 이 기기가 본 것만으로 센다
+          const seen = Object.keys(journal.q).length;
+          const rights = z.quizzes ? z.rights : Object.values(journal.q).filter((x) => x.r).length;
+          const best = z.quizzes ? z.best : Math.max(0, ...Object.values(journal.q).map((x) => x.g || 0));
           scene({ id: 'final:' + sl.id, bg: 'var(--scene-final)', h: 46, hero: 176, mood: 3, crown: rank > 0 && rank <= 3, rank: rank || null, conf: rank > 0 && rank <= 3 ? CF.final : null, n: 18, act: 'jump' });
-          return mount(copy(where(), el('p', { class: 'p-eyebrow', text: `퀴즈 · ${fmtNum(z.players)}명 참여` }),
+          return mount(copy(where(), el('p', { class: 'p-eyebrow', text: `퀴즈${z.quizzes ? ` ${fmtNum(z.quizzes)}문제` : ''} · ${fmtNum(z.players)}명 참여` }),
             heading(rank ? `최종 ${rank}위예요${rank <= 3 ? '!' : ''}` : '퀴즈가 끝났어요', true),
             el('div', { class: 'score plain' }, el('span', { text: `${fmtNum(z.total)}점` })),
-            statsRow([[`${fmtNum(z.players)}명`, '참가자'], Object.keys(journal.q).length ? [`${rights}개`, '맞힌 문제'] : null, best ? [`${fmtNum(best)}점`, '최고 점수'] : null])), footWait());
+            statsRow(z.quizzes ? [[`${rights} / ${z.quizzes}`, '맞힌 문제'], rights && z.avgMs ? [`${secText(z.avgMs)}초`, '평균 시간'] : [`${fmtNum(z.players)}명`, '참가자'], best ? [`${fmtNum(best)}점`, '최고 점수'] : null]
+              : [[`${fmtNum(z.players)}명`, '참가자'], seen ? [`${rights}개`, '맞힌 문제'] : null, best ? [`${fmtNum(best)}점`, '최고 점수'] : null])), footWait());
         }
         scene({ id: 'board:' + sl.id, h: 42, hero: 184, mood: rank === 1 ? 3 : 1, bubble: rank === 1 ? '내가 1등!' : rank ? '좋아요!' : '다음엔 꼭!' });
         return mount(copy(where(), el('p', { class: 'p-eyebrow', text: `순위표 · ${fmtNum(z.players)}명 참여` }),
@@ -1645,7 +1656,7 @@
         const num = el('span', { text: first ? '+0점' : `+${fmtNum(z.got)}점` });
         mount(copy(where(), el('span', { class: 'chip good' }, icon('check', 18), el('span', { class: 't', text: `정답 · ${correctText}` })),
           heading('맞혔어요!', true), el('div', { class: 'score' + (first ? ' stamp' : '') }, num),
-          statsRow([rankStat, [`${fmtNum(z.total)}점`, '내 점수'], [`${fmtNum(z.players)}명`, '참가자']])), footWait());
+          statsRow([rankStat, [`${fmtNum(z.total)}점`, '내 점수'], z.ms ? [`${secText(z.ms)}초`, '걸린 시간'] : [`${fmtNum(z.players)}명`, '참가자']])), footWait());
         if (first) setTimeout(() => rollNumber(num, z.got, { from: 0, format: (n) => `+${fmtNum(n)}점` }), 320);
         return undefined;
       }

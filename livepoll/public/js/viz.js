@@ -103,8 +103,8 @@
   // 한 번만 그리는 축소판도 있으므로, 글꼴이 새로 오면 화면에 남아 있는 그림을 마지막 자료로 한 번 더 그린다.
   const emCache = new Map(); // 단어 폭(글꼴 크기 1 기준)
   const liveRoots = new Set();
-  function remember(root, again) {
-    root._vzAgain = again;
+  function remember(root, again, o) {
+    root._vzAgain = o && o.noAutoRedraw ? null : again; // 편집 캔버스처럼 스스로 다시 그리는 곳은 noAutoRedraw로 끈다
     liveRoots.add(root);
     if (liveRoots.size > 300) for (const r of liveRoots) if (!r.isConnected) liveRoots.delete(r);
   }
@@ -294,7 +294,7 @@
   // =====================================================================
   // 막대 (객관식 가로·세로, 순위, 100점 나누기, 입력형 퀴즈의 답)
   // items: [{id, n(막대 안 번호), label, ci(색 번호), p(0~1 길이), main:{v, unit, fmt}|{text}, sub, tip:[값, 이름], ok, dim, zero}]
-  // o: {cls, alias(객관식: 예전 이름 .vz-col / .vz-col-val도 함께 단다), collect, bump, empty}
+  // o: {cls, collect, bump, empty}
   // =====================================================================
   function rows(root, key, items, o) {
     const v = ensure(root, key, () => ({ wrap: root.appendChild(el('div', { class: 'vz-rows' + (o.cls ? ' ' + o.cls : '') })), map: new Map() }));
@@ -321,12 +321,12 @@
         const lab = el('div', { class: 'vz-row-label' }, el('span', { text: it.label }));
         const nEl = el('b', { class: 'vz-row-n' });
         const bar = el('div', { class: 'vz-row-bar' }, nEl);
-        const numEl = el('span', { class: 'vz-n' + (o.alias ? ' vz-col-val' : '') });
+        const numEl = el('span', { class: 'vz-n' });
         const unit = document.createTextNode('');
         const main = el('b', { class: 'vz-row-val' }, numEl, unit);
         const sub = el('span', { class: 'vz-row-sub' });
         const cell = el('div', { class: 'vz-row-cell' }, bar, el('div', { class: 'vz-val' }, main, sub));
-        const row = el('div', { class: 'vz-row' + (o.alias ? ' vz-col' : '') }, lab, cell);
+        const row = el('div', { class: 'vz-row' + (it.zero ? ' is-zero' : '') }, lab, cell); // 값이 0인 줄은 처음부터 값 없이 그린다("0명"이 비쳤다 사라지지 않게)
         r = { row, lab, cell, bar, nEl, numEl, unit, sub, badge: null };
         v.map.set(it.id, r);
         wrap.appendChild(row);
@@ -410,7 +410,7 @@
         zero: !k, ok, dim: !!o.correct && !ok,
         tip: [`${people(k)} · ${share}%`, name + (ok ? ' · 정답' : '')],
       };
-    }), { cls: 'vz-cols' + (vert ? ' is-vert' : ''), alias: true, collect: cx.collect, bump: true });
+    }), { cls: vert ? 'is-vert' : '', collect: cx.collect, bump: true });
   }
 
   // ===== 객관식: 도넛·파이 (전체에서 차지하는 몫) =====
@@ -498,11 +498,11 @@
       const note = el('div', { class: 'vz-dots-note hidden' });
       const list = opts.map((name, i) => {
         const pile = el('div', { class: 'vz-pile' });
-        const numEl = el('span', { class: 'vz-n vz-col-val' });
+        const numEl = el('span', { class: 'vz-n' });
         const sub = el('span', { class: 'vz-row-sub' });
         const lab = el('div', { class: 'vz-row-label' }, el('span', { text: name }));
         const cell = el('div', { class: 'vz-row-cell' }, el('i', { class: 'vz-key', text: String(i + 1) }), pile, el('div', { class: 'vz-val' }, el('b', { class: 'vz-row-val' }, numEl, '명'), sub));
-        const row = el('div', { class: 'vz-row vz-col', style: { '--c': C(i) } }, lab, cell);
+        const row = el('div', { class: 'vz-row', style: { '--c': C(i) } }, lab, cell);
         return { row, pile, numEl, sub, lab, cell, name };
       });
       const wrap = root.appendChild(el('div', { class: 'vz-rows vz-dots', data: { n: opts.length <= 5 ? 'few' : opts.length <= 8 ? 'mid' : 'many' } }, list.map((c) => c.row), note));
@@ -1209,8 +1209,8 @@
       const lock = lockup(0, '명이', '맞혔어요', 'is-xl');
       const reveal = el('div', { class: 'vz-reveal is-off' }, lock);
       const list = opts.map((name, i) => {
-        const cnt = el('span', { class: 'vz-n vz-col-val' });
-        const tile = el('div', { class: 'vz-tile vz-col', style: { '--c': C(i), '--i': String(i) } },
+        const cnt = el('span', { class: 'vz-n' });
+        const tile = el('div', { class: 'vz-tile', style: { '--c': C(i), '--i': String(i) } },
           el('span', { class: 'vz-tile-n', text: String(i + 1) }), el('span', { class: 'vz-tile-t ' + sizeTier(name, 12, 26), text: name }), el('span', { class: 'vz-tile-cnt' }, cnt, '명'));
         return { tile, cnt, name, badge: null };
       });
@@ -1256,7 +1256,7 @@
   function options(root, slide, opts) {
     const o = opts || {};
     begin(root, o);
-    remember(root, () => options(root, slide, opts));
+    remember(root, () => options(root, slide, opts), opts);
     root._spotStep = null;
     const key = slide.id + ':' + slide.type;
     if (slide.type === 'quiz') {
@@ -1273,7 +1273,7 @@
   function board(root, rowsIn, key, opts) {
     const o = opts || {};
     begin(root, o);
-    remember(root, () => board(root, rowsIn, key, opts));
+    remember(root, () => board(root, rowsIn, key, opts), opts);
     root._spotStep = null;
     const list = rowsIn || [];
     if (o.final) return podium(root, list, key + ':final');
@@ -1377,17 +1377,21 @@
   }
 
   // 색종이. 씨앗이 같으면 늘 같은 자리: 다시 그려도 튀지 않는다. 가운데(시상대)는 비운다.
-  function confettiField(count, seed) {
+  // keep: 글이 있는 자리를 비운다(빈 하늘에만 날린다). {l: 왼쪽 띠가 시작하는 높이 %, r: 오른쪽 띠 가운데 rx% 오른쪽이 시작하는 높이 %, rx}
+  function confettiField(count, seed, keep) {
     let s = seed || 11;
     const rnd = () => ((s = (s * 9301 + 49297) % 233280) / 233280);
+    const k = keep || {};
     const layer = el('div', { class: 'vz-confetti', 'aria-hidden': 'true' });
     for (let i = 0; i < count; i++) {
       const side = i % 2;
       const x = side ? 62 + rnd() * 38 : rnd() * 20;
-      const y = side ? rnd() * 72 : 28 + rnd() * 50;
+      const floor = side ? (k.r && x > (k.rx || 0) ? k.r : 0) : k.l || 0; // 이 높이 위로는 글이 있다(0 = 화면 위 바깥에서부터 난다)
+      const top = floor ? Math.round(floor + rnd() * 14) : 0; // 조각마다 조금씩 다른 높이에서 나타난다(한 줄로 서지 않게)
+      const y = floor ? floor + rnd() * (78 - floor) : side ? rnd() * 72 : 28 + rnd() * 50;
       const shape = i % 3;
       const piece = el('i', { class: i % 5 === 0 ? 'is-drift' : '', style: {
-        '--x': x.toFixed(1) + '%', '--y': y.toFixed(1) + '%', '--c': C(i % 7), '--s': (1.3 + rnd() * 1.3).toFixed(2), '--ar': shape === 0 ? '.42' : '1', '--br': shape === 1 ? '50%' : '22%',
+        '--x': x.toFixed(1) + '%', '--y': y.toFixed(1) + '%', '--y0': top ? top + '%' : null, '--c': C(i % 7), '--s': (1.3 + rnd() * 1.3).toFixed(2), '--ar': shape === 0 ? '.42' : '1', '--br': shape === 1 ? '50%' : '22%',
         '--rot': Math.round(rnd() * 180) + 'deg', '--dx': (rnd() * 8 - 4).toFixed(1), '--dur': (i % 5 === 0 ? 7 + rnd() * 5 : 2.2 + rnd() * 1.4).toFixed(2) + 's', '--dl': (i % 5 === 0 ? rnd() * 6 : rnd() * 1.3).toFixed(2) + 's',
       } });
       layer.appendChild(piece);
@@ -1395,6 +1399,8 @@
     return layer;
   }
 
+  // 시상대의 빈 하늘: 왼쪽 위에는 제목과 안내 글이, 오른쪽 위에는 참여 코드와 QR이 있다. 색종이는 그 아래에서만 난다.
+  const SKY = { l: 38, r: 24, rx: 70 };
   // 시상대: 점수를 얻은 사람만 오른다. 3위 → 2위 → 1위 순서로 블록이 솟고, 캐릭터가 내려앉고, 왕관이 마지막에 떨어진다.
   function podium(root, list, key) {
     const sig = key + '|' + list.slice(0, 5).map((r) => `${r.name}:${r.score}:${r.avatar}`).join('|');
@@ -1416,12 +1422,12 @@
       root.appendChild(wrap);
       const st = { wrap, pod, anyone };
       if (anyone && !reduced()) {
-        if (cx.still) wrap.insertBefore(confettiField(40, 5), wrap.firstChild);
+        if (cx.still) wrap.insertBefore(confettiField(40, 5, SKY), wrap.firstChild);
         else {
           wrap.classList.add('is-play');
           const timer = setTimeout(() => {
             if (!wrap.isConnected) return;
-            const layer = confettiField(56, 5);
+            const layer = confettiField(56, 5, SKY);
             layer.classList.add('is-play');
             wrap.insertBefore(layer, wrap.firstChild);
           }, 2900);
@@ -1450,7 +1456,7 @@
   function qna(root, list, key, opts) {
     const o = opts || {};
     begin(root, o);
-    remember(root, () => qna(root, list, key, opts));
+    remember(root, () => qna(root, list, key, opts), opts);
     root._spotStep = null;
     const feat = cx.fit;
     const v = ensure(root, key + (feat ? ':feat' : ':list'), () => {
@@ -1531,7 +1537,8 @@
   function content(root, slide, key, o) {
     const c = slide.config || {};
     const layout = c.layout || 'paragraph';
-    const v = ensure(root, [key, layout, c.imageId || '', slide.question || '', c.body || '', c.big || '', c.author || ''].join('\u0001'), () => {
+    const say = (o && o.bubble) || ''; // 진행 캐릭터의 말풍선(발표의 첫 제목 슬라이드에서 무대가 넘겨 준다)
+    const v = ensure(root, [key, layout, c.imageId || '', slide.question || '', c.body || '', c.big || '', c.author || '', say].join('\u0001'), () => {
       const img = c.imageId ? el('img', { src: '/img/' + c.imageId, alt: '' }) : null;
       const lines = (c.body || '').split('\n').map((x) => x.trim()).filter(Boolean);
       const side = img ? el('div', { class: 'vz-ct-img' }, img) : null;
@@ -1539,7 +1546,7 @@
       if (layout === 'heading') {
         body = el('div', { class: 'vz-ct ct-heading' },
           el('div', { class: 'vz-ct-main' }, el('h1', { class: sizeTier(slide.question || '', 22, 44), text: slide.question || '' }), c.body ? el('p', { class: 'vz-lead', text: c.body }) : null),
-          side || el('div', { class: 'vz-hostfig' }, face(LP.HOST)));
+          side || el('div', { class: 'vz-hostfig' }, say ? el('div', { class: 'vz-bubble', text: say }) : null, face(LP.HOST)));
       } else if (layout === 'bullets') {
         body = el('div', { class: 'vz-ct ct-bullets' },
           el('div', { class: 'vz-ct-main' }, el('ul', { data: { n: lines.length <= 4 ? 'few' : lines.length <= 6 ? 'mid' : 'many' } }, lines.map((x, i) => el('li', null, el('i', { class: 'vz-key', text: String(i + 1), style: { '--c': C(i) } }), el('span', { text: x.replace(/^[-•·*]\s*/, '') }))))), side);
@@ -1574,7 +1581,7 @@
   function crowd(root, list, key, opts) {
     const o = opts || {};
     begin(root, o);
-    remember(root, () => crowd(root, list, key, opts));
+    remember(root, () => crowd(root, list, key, opts), opts);
     const v = ensure(root, key, () => {
       const top = el('div', { class: 'vz-crowd-top' });
       const grid = el('div', { class: 'vz-crowd-grid' });
@@ -1680,7 +1687,7 @@
   function draw(root, slide, tally, opts) {
     const o = opts || {};
     begin(root, o);
-    remember(root, () => draw(root, slide, tally, opts));
+    remember(root, () => draw(root, slide, tally, opts), opts);
     if (!(slide.type === 'open' && slide.config.layout === 'spotlight')) root._spotStep = null;
     return drawSlide(root, slide, tally, slide.id + ':' + slide.type, o);
   }
@@ -1693,7 +1700,9 @@
     const opts = c.options || [];
     switch (slide.type) {
       case 'choice': {
-        const counts = opts.map((_, i) => Math.round(3 + rnd() * 14 + (i === 1 ? 6 : 0)));
+        // 예시 응답: 첫 보기가 앞서는 차분한 분포(12 · 5 · 3 · 1). 다섯째 보기부터만 씨앗으로 흔든다.
+        const lead = [12, 5, 3, 1];
+        const counts = opts.map((_, i) => (i < lead.length ? lead[i] : Math.round(1 + rnd() * 5)));
         return { n: counts.reduce((a, b) => a + b, 0), counts };
       }
       case 'quiz': {

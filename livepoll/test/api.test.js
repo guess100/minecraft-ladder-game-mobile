@@ -733,6 +733,121 @@ test('결과를 숨긴 채 시작하는 슬라이드', async () => {
   await cmd(s.id, { type: 'end' });
 });
 
+test('발표 화면: 방금 답한 캐릭터는 집계가 가려져 있을 때만, 퀴즈는 맞힌 사람만 알려 준다', async () => {
+  const s = await makeSession([
+    { type: 'choice', question: '숨긴 채 시작', config: { options: ['가', '나'], hideStart: true } },
+    { type: 'choice', question: '바로 보임', config: { options: ['가', '나'] } },
+    { type: 'quiz', question: '1+1은?', config: { options: ['1', '2'], correct: [1], seconds: 5 } },
+  ]);
+  const ps = await Promise.all([[821, '캐릭터하나'], [822, '캐릭터둘'], [823, '캐릭터셋'], [824, '캐릭터넷']].map(([n, nm]) => player(s.code, n, nm)));
+  const face = (n) => `${n % 32}-${n % 8}-${n % 4}`;
+  let v = (await view(s.id)).json;
+  assert.deepEqual(v.recent, [], '아직 아무도 답하지 않았다');
+  assert.equal((await ps[0].answer([0])).type, 'ack');
+  await sleep(5);
+  assert.equal((await ps[1].answer([1])).type, 'ack');
+  v = (await view(s.id)).json;
+  assert.equal(v.tally, null);
+  assert.deepEqual(v.recent, [], '답한 사람이 셋이 되기 전에는 캐릭터를 보내지 않는다');
+  await sleep(5);
+  assert.equal((await ps[2].answer([0])).type, 'ack');
+  v = (await view(s.id)).json;
+  assert.deepEqual(v.recent, [face(821), face(822), face(823)], '답한 순서대로, 가장 최근이 마지막');
+  assert.ok(!JSON.stringify(v.recent).includes('캐릭터'), '이름은 넣지 않는다');
+  assert.equal((await view(s.id, v.v)).status, 204, '바뀐 것이 없으면 내용 없이 답한다');
+  await sleep(5);
+  assert.equal((await ps[3].answer([1])).type, 'ack');
+  const v2 = await view(s.id, v.v);
+  assert.equal(v2.status, 200, '새 응답이 오면 버전이 바뀐다');
+  assert.deepEqual(v2.json.recent, [face(822), face(823), face(824)]);
+  v = (await cmd(s.id, { type: 'hide' })).json; // 결과 공개
+  assert.deepEqual(v.tally.counts, [2, 2]);
+  assert.equal(v.recent, undefined, '집계가 보이는 동안에는 누가 답했는지 알리지 않는다');
+  // 결과가 바로 보이는 슬라이드: 막대가 자라는 순간과 캐릭터가 이어지지 않게 아예 보내지 않는다
+  v = await next(s.id);
+  for (const p of ps) await p.slideIs('choice');
+  for (const p of ps) assert.equal((await p.answer([0], v.slide.id)).type, 'ack');
+  v = (await view(s.id)).json;
+  assert.deepEqual(v.tally.counts, [4, 0]);
+  assert.equal(v.recent, undefined);
+  assert.equal(v.winners, undefined);
+  // 퀴즈: 푸는 동안에는 답한 사람의 캐릭터만, 공개하면 맞힌 사람만
+  v = await next(s.id);
+  assert.equal(v.phase, 'wait');
+  assert.equal(v.recent, undefined);
+  v = (await cmd(s.id, { type: 'reveal' })).json;
+  assert.equal(v.phase, 'open');
+  assert.deepEqual(v.recent, []);
+  for (const p of ps) await p.next((m) => m.type === 'state' && m.phase === 'open');
+  assert.equal((await ps[1].answer(1)).type, 'ack');
+  await sleep(40);
+  assert.equal((await ps[0].answer(0)).type, 'ack');
+  await sleep(40);
+  assert.equal((await ps[3].answer(1)).type, 'ack');
+  v = (await view(s.id)).json;
+  assert.equal(v.tally, null);
+  assert.deepEqual(v.recent, [face(822), face(821), face(824)]);
+  v = (await cmd(s.id, { type: 'reveal' })).json; // 한 명이 남았지만 공개
+  assert.equal(v.phase, 'result');
+  assert.equal(v.recent, undefined);
+  assert.equal(v.winners.n, 2);
+  assert.deepEqual(v.winners.faces, [face(822), face(824)], '빨리 맞힌 순서');
+  assert.equal(v.winners.fast.name, '캐릭터둘');
+  assert.equal(v.winners.fast.avatar, face(822));
+  assert.ok(v.winners.fast.ms >= 0 && v.winners.fast.ms < 5000);
+  assert.ok(!JSON.stringify(v.winners).includes('캐릭터하나'), '틀린 사람은 넣지 않는다');
+  v = await next(s.id);
+  assert.equal(v.phase, 'board');
+  assert.equal(v.winners, undefined);
+  closeAll(...ps);
+  await cmd(s.id, { type: 'end' });
+});
+
+test('참가자 화면: 대기실의 다른 캐릭터, 퀴즈에 걸린 시간, 마지막 요약', async () => {
+  const s = await makeSession([
+    { type: 'quiz', question: '1+1은?', config: { options: ['1', '2'], correct: [1], seconds: 5 } },
+    { type: 'quiz', question: '2+2는?', config: { options: ['4', '5'], correct: [0], seconds: 5 } },
+  ], { quizBoard: 'each' }, false);
+  const face = (n) => `${n % 32}-${n % 8}-${n % 4}`;
+  const ps = [];
+  for (const [n, nm] of [[831, '대기하나'], [832, '대기둘'], [833, '대기셋']]) ps.push(await player(s.code, n, nm));
+  // 대기실: 먼저 온 다른 사람들의 캐릭터만(자기 것과 이름은 빼고) 온다
+  const lobby = await ps[0].next((m) => m.type === 'state' && m.phase === 'lobby' && (m.faces || []).length === 2);
+  assert.deepEqual(lobby.faces, [face(832), face(833)]);
+  assert.ok(!JSON.stringify(lobby.faces).includes('대기'));
+  const solo = await player(s.code, 834);
+  assert.deepEqual(solo.state.faces, [face(831), face(832), face(833)], '이름을 정하기 전에도 먼저 온 사람이 보인다');
+  closeAll(solo);
+  await cmd(s.id, { type: 'next' });
+  await cmd(s.id, { type: 'reveal' });
+  for (const p of ps) await p.next((m) => m.type === 'state' && m.phase === 'open');
+  assert.equal(ps[0].state.faces, undefined, '시작한 뒤에는 보내지 않는다');
+  await sleep(30);
+  assert.equal((await ps[0].answer(1)).type, 'ack');
+  assert.equal((await ps[1].answer(0)).type, 'ack');
+  assert.equal((await ps[2].answer(1)).type, 'ack'); // 모두 답하면 공개된다
+  let st = await ps[0].next((m) => m.type === 'state' && m.quiz && m.phase === 'result');
+  assert.equal(st.quiz.right, true);
+  assert.ok(st.quiz.ms >= 0 && st.quiz.ms < 5000, '걸린 시간(ms)');
+  assert.equal(st.quiz.quizzes, undefined, '요약은 마지막 순위 화면에서만');
+  await next(s.id); // 순위표
+  await next(s.id); // 둘째 문제
+  await cmd(s.id, { type: 'reveal' });
+  for (const p of ps) await p.next((m) => m.type === 'state' && m.phase === 'open' && m.index === 1);
+  assert.equal((await ps[0].answer(1)).type, 'ack'); // 틀림
+  assert.equal((await ps[1].answer(0)).type, 'ack');
+  assert.equal((await ps[2].answer(0)).type, 'ack');
+  await ps[0].next((m) => m.type === 'state' && m.quiz && m.phase === 'result' && m.index === 1);
+  await next(s.id); // 최종 순위
+  st = await ps[0].next((m) => m.type === 'state' && m.quiz && m.quiz.final);
+  assert.equal(st.quiz.quizzes, 2);
+  assert.equal(st.quiz.rights, 1);
+  assert.ok(st.quiz.best > 0 && st.quiz.best <= 1000);
+  assert.ok(st.quiz.avgMs >= 0 && st.quiz.avgMs < 5000);
+  closeAll(...ps);
+  await cmd(s.id, { type: 'end' });
+});
+
 test('같은 자료로 진행 중인 발표가 있으면 이어서 할지 새로 할지 고른다', async () => {
   const s = await makeSession([{ type: 'choice', question: '이어하기', config: { options: ['가', '나'] } }]);
   const a = await player(s.code, 811, '이어하나');

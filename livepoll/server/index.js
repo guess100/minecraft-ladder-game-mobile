@@ -69,9 +69,9 @@ function createApp(opts = {}) {
   const admin = auth.bootstrapAdmin(env);
   if (admin && !opts.quiet) {
     console.log('==============================================');
-    console.log(' 관리자 계정을 만들었습니다.');
+    console.log(' 관리자 계정을 만들었어요.');
     console.log(`   아이디: ${admin.login}`);
-    if (admin.generated) console.log(`   비밀번호: ${admin.password}  (지금만 표시됩니다. 로그인 후 바꿔 주세요)`);
+    if (admin.generated) console.log(`   비밀번호: ${admin.password}  (지금만 보여요. 로그인한 뒤 바꿔 주세요)`);
     console.log('==============================================');
   }
 
@@ -660,7 +660,7 @@ if (require.main === module) {
   const app = createApp();
   const port = Number(process.env.PORT) || 3000;
   const host = process.env.HOST || '0.0.0.0';
-  app.server.listen(port, host, () => console.log(`라이브폴 서버가 시작되었습니다: http://${host === '0.0.0.0' ? 'localhost' : host}:${port}`));
+  app.server.listen(port, host, () => console.log(`라이브폴 서버를 시작했어요: http://${host === '0.0.0.0' ? 'localhost' : host}:${port}`));
   const stop = () => app.close().then(() => process.exit(0));
   process.on('SIGINT', stop);
   process.on('SIGTERM', stop);

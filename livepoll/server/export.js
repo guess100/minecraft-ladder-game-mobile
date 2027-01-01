@@ -44,7 +44,7 @@ function rawCsv(s, protect) {
     if (!p) return '';
     return named && p.nickname ? p.nickname : `참가자 ${p.seq}`;
   };
-  const rows = [['슬라이드', '유형', '질문', '참가자', '응답', '정답 여부', '점수', '숨김', '제출 시각']];
+  const rows = [['슬라이드', '유형', '질문', '참가자', '응답', '정답 여부', '점수', '숨김', '응답 시각']];
   const qnaRows = (label, question) => {
     for (const q of [...s.questions.values()].sort((a, b) => a.at - b.at)) {
       rows.push([label, 'Q&A', question, who(q.pid), small ? '(인원이 적어 제외)' : q.text, '', `공감 ${q.votes.size}`, q.status === 'hidden' ? '숨김' : q.status === 'answered' ? '답변 완료' : q.status === 'pending' ? '승인 안 됨' : '', stamp(q.at)]);
@@ -74,7 +74,7 @@ function rawCsv(s, protect) {
       qnaRows(i + 1, slide.question);
     }
   });
-  if (!qnaDone && s.questions.size) qnaRows('', '청중 질문');
+  if (!qnaDone && s.questions.size) qnaRows('', '참가자 질문');
   return toCsv(rows);
 }
 
@@ -153,7 +153,7 @@ function summaryCsv(s) {
     rows.push([]);
   });
   if (res.qna) {
-    rows.push(['청중 질문']);
+    rows.push(['참가자 질문']);
     qnaBlock(res.qna);
   }
   if (res.board) {

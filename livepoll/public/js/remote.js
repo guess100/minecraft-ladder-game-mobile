@@ -1,155 +1,601 @@
 'use strict';
-// 휴대폰 리모컨: 슬라이드 넘기기, 발표자 메모, 결과 미리 보기, 응답·질문 관리.
+// 휴대폰 리모컨. 한 손 엄지로, 청중을 보면서 쓴다.
+// 위에서 아래로: 머리(자료 이름 · 접속 인원 · 더 보기) → 지금 슬라이드 축소판 → 어디쯤인지 → 응답 수 → 메모와 승인할 질문
+//   → 이 슬라이드의 한 걸음(정답 공개 · 공감 투표) → 도구 네 칸 → 이전 | 다음. 다음 버튼은 늘 화면 맨 아래 같은 자리에 있다.
+// 슬라이드 목록 · 타이머 · 질문 관리 · 결과 자세히 · 더 보기는 아래에서 올라오는 시트(LP.sheet)로 연다.
+// 발표 화면의 QR(k=연결 코드)로 열면 로그인 없이 이 기기가 리모컨이 된다. 코드는 한 번만 쓸 수 있고, 연결은 새로 고쳐도 남는다.
 (async function () {
-  const { $, el, put, clear, api, toast, qs, fmtCode, icon, typeTile, TYPES, brand, confirmBox, menu } = LP;
+  const { $, el, put, clear, api, toast, qs, fmtCode, fmtNum, icon, typeTile, TYPES, sheet } = LP;
   const sid = qs('s');
   if (!sid) {
     location.replace('/app');
     return;
   }
-  // 발표 화면의 QR로 열었으면(k=연결 코드) 로그인 없이 이 기기를 리모컨으로 연결한다. 코드는 한 번만 쓸 수 있다.
+  const SID = encodeURIComponent(sid);
+  const root = $('#root');
+  root.className = 'rm phone';
+  root.dataset.room = 'lobby';
+  const face = (mood) => Avatars.face(Avatars.withMood(LP.HOST, mood), 'rm-scene-face');
+  // 리모컨을 쓸 수 없는 순간마다 한 장면: 캐릭터 + 무슨 일인지 + 어떻게 하면 되는지 + 버튼은 많아야 하나
+  function scene(o) {
+    root.classList.add('is-scene');
+    put(clear(root), el('div', { class: 'rm-scene', role: o.alert ? 'alert' : 'status' }, face(o.mood === undefined ? 1 : o.mood),
+      el('h1', { text: o.title }), o.text ? el('p', { text: o.text }) : null,
+      o.steps ? el('ol', { class: 'rm-steps' }, o.steps.map((s) => el('li', { text: s }))) : null, o.action || null));
+  }
+  const loginLink = (label) => el('a', { class: 'btn', href: '/login?next=' + encodeURIComponent('/remote?s=' + SID), text: label || '로그인해서 쓰기' });
+  const HOW = ['큰 화면 아래쪽 도구 막대에서 더\u00a0보기를 눌러요', '휴대폰 리모컨 연결을 골라 QR을 띄워요', '이 휴대폰 카메라로 QR을 찍어요'];
+  const doneScene = (isRemote) => scene(isRemote ? { mood: 6, title: '발표가 끝났어요', text: '수고하셨어요. 결과는 발표자 PC에서 볼 수 있어요.' }
+    : { mood: 6, title: '발표가 끝났어요', text: '수고하셨어요. 참가자 응답은 결과에서 볼 수 있어요.', action: el('a', { class: 'btn primary lg', href: '/results?s=' + SID, text: '결과 보기' }) });
+
+  // ---------- 연결: QR(한 번 쓰는 코드) → 저장해 둔 연결 → 로그인 ----------
   const STORE = 'lp-remote-' + sid;
-  let remote = null; // {headers, auth:false} 연결된 리모컨일 때
-  const saved = (() => { try { return localStorage.getItem(STORE); } catch (e) { return null; } })();
-  if (qs('k')) {
+  const store = {
+    get: () => { try { return localStorage.getItem(STORE); } catch (e) { return null; } },
+    set: (v) => { try { localStorage.setItem(STORE, v); } catch (e) { /* 저장 못 해도 이 화면에서는 쓸 수 있다 */ } },
+    drop: () => { try { localStorage.removeItem(STORE); } catch (e) { /* 무시 */ } },
+  };
+  let remote = null; // {headers, auth:false} 연결된 리모컨일 때. 로그인해서 쓰면 null.
+  const asRemote = (token) => ({ headers: { 'x-remote-token': token }, auth: false });
+  let saved = store.get();
+  const key = qs('k');
+  // 이 리모컨으로 발표가 끝나는 것을 봤다면, 다시 열었을 때도 그렇게 말해 준다(연결하라고 하지 않는다)
+  if (saved === 'ended' && !key) {
+    doneScene(true);
+    return;
+  }
+  if (saved === 'ended') saved = null;
+  put(root, LP.loading(key ? '리모컨을 연결하는 중이에요' : '발표를 불러오는 중이에요'));
+  if (key) {
     try {
-      const r = await api('POST', `/api/host/sessions/${sid}/pair`, { key: qs('k') }, { auth: false });
-      try { localStorage.setItem(STORE, r.token); } catch (e) { /* 저장 못 해도 이 화면에서는 쓸 수 있다 */ }
-      remote = { headers: { 'x-remote-token': r.token }, auth: false };
-      history.replaceState(null, '', '/remote?s=' + encodeURIComponent(sid)); // 쓴 코드는 주소에서 지운다
+      const r = await api('POST', `/api/host/sessions/${SID}/pair`, { key }, { auth: false });
+      store.set(r.token);
+      remote = asRemote(r.token);
+      history.replaceState(null, '', '/remote?s=' + SID); // 쓴 코드는 주소에서 지운다
     } catch (e) {
-      if (saved) remote = { headers: { 'x-remote-token': saved }, auth: false };
+      if (saved) remote = asRemote(saved); // 이미 연결한 기기에서 같은 QR을 다시 찍었다
       else {
-        put($('#root'), el('div', { class: 'rm' }, el('div', { class: 'rm-card center' }, el('h2', { text: '리모컨을 연결하지 못했어요' }), el('p', { class: 'muted', text: e.message }))));
+        scene({ mood: 5, alert: true, title: '리모컨을 연결하지 못했어요', text: e.message, steps: e.status === 403 || e.status === 404 ? HOW : null, action: loginLink() });
         return;
       }
     }
   } else if (saved) {
-    // 전에 연결한 기기: 토큰이 아직 유효한지 확인하고, 아니면 로그인으로 넘어간다.
+    // 전에 연결한 기기: 연결이 아직 살아 있는지 확인한다. 끊겼을 때만 지운다(전파가 잠깐 나쁜 것은 끊긴 것이 아니다).
     try {
-      await api('GET', `/api/host/sessions/${sid}/view?peek=1&pk=x`, undefined, { headers: { 'x-remote-token': saved }, auth: false });
-      remote = { headers: { 'x-remote-token': saved }, auth: false };
+      await api('GET', `/api/host/sessions/${SID}/view?peek=1&pk=x`, undefined, asRemote(saved));
+      remote = asRemote(saved);
     } catch (e) {
-      try { localStorage.removeItem(STORE); } catch (e2) { /* 무시 */ }
+      if (e.status === 401 || e.status === 404) store.drop();
+      else remote = asRemote(saved);
     }
   }
-  if (!remote) await LP.requireUser();
-  const POLL = ['choice', 'wordcloud', 'open', 'scale', 'ranking', 'points', 'grid', 'pin', 'number'];
-  const root = $('#root');
-  root.className = 'rm';
-  const head = el('div', { class: 'rm-card' });
-  const notes = el('div', { class: 'rm-card hidden' });
-  const btnPrev = el('button', { class: 'btn', 'aria-label': '이전 슬라이드' }, icon('arrowLeft', 24));
-  const btnNext = el('button', { class: 'btn primary', id: 'rm-next' });
-  const actions = el('div', { class: 'rm-actions' });
-  const peek = el('div', { class: 'rm-card hidden' });
-  const peekBox = el('div', { class: 'rm-peek theme-light' });
-  peek.append(el('b', { class: 'small muted', text: '지금까지의 결과' }), peekBox);
-  const mod = el('div', { class: 'rm-card hidden' });
-  put(root, el('div', { class: 'rm-head' }, brand(remote ? '' : '/app'), el('div', { class: 'grow' }), remote ? el('span', { class: 'badge', text: '리모컨 연결됨' }) : el('a', { class: 'btn sm ghost', href: '/present?s=' + encodeURIComponent(sid), text: '발표 화면' })),
-    head, el('div', { class: 'rm-nav' }, btnPrev, btnNext), actions, notes, peek, mod,
-    el('button', { class: 'btn danger block', onclick: async () => (await confirmBox('발표를 종료할까요?', '참가 코드는 더 이상 쓸 수 없게 됩니다.', '종료', true)) && command('end') }, '발표 종료'));
+  if (!remote) {
+    // 연결한 적이 없는 기기: 로그인했으면 그대로 쓰고, 아니면 연결하는 법을 알려 준다(로그인 창으로 바로 보내지 않는다).
+    try {
+      await api('GET', '/api/me', undefined, { auth: false });
+    } catch (e) {
+      scene(saved ? { mood: 5, title: '리모컨 연결이 끊겼어요', text: '발표가 끝났거나, 큰 화면에서 새 QR을 만들어 앞서 한 연결이 끊겼어요. 다시 연결해 주세요.', steps: HOW, action: loginLink() }
+        : { mood: 1, title: '리모컨을 연결해 주세요', text: '큰 화면에서 QR을 찍으면 로그인 없이 바로 열려요.', steps: HOW, action: loginLink() });
+      return;
+    }
+  }
 
+  // ---------- 화면 뼈대 ----------
+  const POLL = ['choice', 'wordcloud', 'open', 'scale', 'ranking', 'points', 'grid', 'pin', 'number'];
+  const TIMES = [[10, '10초'], [30, '30초'], [60, '1분'], [120, '2분'], [300, '5분']];
+  const nameOf = (t) => (t.type === 'quiz' && t.config && t.config.mode === 'type' ? '퀴즈 · 직접 입력' : (TYPES[t.type] || TYPES.content).name);
+  const titleOf = (t) => t.question || nameOf(t);
+
+  const hTitle = el('b', { class: 'rm-title' });
+  const hSub = el('span', { class: 'rm-sub' });
+  const hLive = el('span', { class: 'badge live' });
+  const btnMore = el('button', { class: 'icon-btn', type: 'button', 'aria-label': '더 보기', 'aria-haspopup': 'dialog' }, icon('more'));
+  const alertBar = el('div', { class: 'rm-alert hidden', role: 'status' });
+  const stage = el('div', { class: 'stage mini' });
+  const miniWrap = el('div', { class: 'mini-wrap', 'aria-hidden': 'true' }, stage);
+  const coverTag = el('span', { class: 'rm-covertag hidden' });
+  const cover = el('button', { class: 'cover rm-cover', type: 'button', 'aria-label': '지금 결과 자세히 보기' }, miniWrap, coverTag);
+  const mTitle = el('b');
+  const mSub = el('span');
+  const btnList = el('button', { class: 'tool rm-meta', type: 'button', 'aria-haspopup': 'dialog' }, mTitle, el('span', { class: 'rm-where' }, mSub, icon('down', 16)));
+  const meterFill = el('i');
+  const meterTrack = el('div', { class: 'tr' }, meterFill);
+  const meterText = el('span');
+  const meter = el('div', { class: 'rm-meter' }, meterTrack, meterText);
+  const desk = el('div', { class: 'rm-desk' });
+  // 누르는 것은 한 번만 만들고 그 자리에서 고친다: 응답이 들어올 때마다 새로 만들면 누르는 도중에 버튼이 바뀌어 눌림을 놓친다.
+  const setIcon = (btn, name, size) => {
+    if (btn.dataset.ic === name) return;
+    btn.dataset.ic = name;
+    btn.replaceChild(icon(name, size || 22), btn.firstChild);
+  };
+  const makeTool = (fn, o) => {
+    const label = el('span');
+    const cnt = el('span', { class: 'cnt hidden' });
+    const btn = el('button', { class: 'rm-tool', type: 'button', 'aria-haspopup': o && o.sheet ? 'dialog' : null, onclick: fn }, el('span', { class: 'ic' }), label, cnt);
+    // st: {ic, label, on, off, toggle, count, hot}
+    btn.set = (st) => {
+      setIcon(btn, st.ic);
+      if (st.label !== undefined && label.textContent !== st.label) label.textContent = st.label;
+      btn.classList.toggle('on', !!st.on);
+      btn.disabled = !!st.off;
+      if (st.toggle) btn.setAttribute('aria-pressed', st.on ? 'true' : 'false');
+      cnt.classList.toggle('hidden', !st.count);
+      cnt.classList.toggle('hot', !!st.hot);
+      if (st.count) cnt.textContent = fmtNum(st.count);
+    };
+    btn.label = label;
+    return btn;
+  };
+  const stepLabel = el('span');
+  const stepBtn = el('button', { class: 'btn block', type: 'button' }, el('span', { class: 'ic' }), stepLabel);
+  const step = el('div', { class: 'rm-step hidden' }, stepBtn);
+  const tResult = makeTool(() => command('hide'));
+  const tClose = makeTool(() => command('close'));
+  const tTimer = makeTool(() => openTimer(), { sheet: true });
+  const tQna = makeTool(() => openQna(), { sheet: true });
+  const tools = el('div', { class: 'rm-tools' }, tResult, tClose, tTimer, tQna);
+  const btnPrev = el('button', { class: 'btn rm-prev', type: 'button', 'aria-label': '이전 슬라이드' }, icon('left', 22), el('small', { text: '이전' }));
+  const nextLabel = el('span');
+  const nextHint = el('small');
+  const btnNext = el('button', { class: 'btn primary', id: 'rm-next', type: 'button' }, nextLabel, nextHint);
+  function mount() {
+    root.classList.remove('is-scene');
+    put(clear(root),
+      el('div', { class: 'rm-top' },
+        el('header', { class: 'rm-head' }, el('div', { class: 'rm-id' }, hTitle, hSub), hLive, btnMore),
+        alertBar, cover, btnList, meter),
+      desk, step, tools, el('div', { class: 'rm-nav' }, btnPrev, btnNext));
+    LP.fitMini(miniWrap);
+  }
+
+  // ---------- 상태 ----------
   let view = null;
   let version = '';
+  let pk = 'x';
+  let people = [];
   let busy = false;
+  let offline = 0; // 잇달아 실패한 횟수
+  let skew = 0; // 서버 시계 - 이 기기 시계
+  let ended = false;
+  const open = { peek: null, qna: null, timer: null }; // 열려 있는 시트(새 상태가 오면 그 안도 고친다)
+
   function apply(r) {
     view = r;
     version = r.v;
+    if (r.pk !== undefined) pk = r.pk;
+    if (r.people) people = r.people;
+    if (r.now) skew = r.now - Date.now();
     render();
   }
+  function setOffline(n) {
+    const was = offline;
+    offline = n;
+    root.classList.toggle('is-offline', n >= 2);
+    if (n >= 2) {
+      alertBar.className = 'rm-alert bad';
+      put(clear(alertBar), icon('alert', 18), el('span', null, el('b', { text: '연결이 끊겼어요. ' }), '다시 연결하는 중이에요. 화면은 마지막으로 받은 모습이에요.'));
+    } else if (was >= 2 && n === 0) {
+      alertBar.className = 'rm-alert good';
+      put(clear(alertBar), icon('check', 18), el('span', { text: '다시 연결됐어요' }));
+      setTimeout(() => { if (!offline) alertBar.classList.add('hidden'); }, 2400);
+    }
+  }
   async function loop() {
+    if (ended) return;
     let r = null;
     try {
-      r = await api('GET', `/api/host/sessions/${sid}/view?peek=1&v=${version}&pk=x`, undefined, remote || undefined);
+      r = await api('GET', `/api/host/sessions/${SID}/view?peek=1&v=${version}&pk=${encodeURIComponent(pk)}`, undefined, remote || undefined);
+      if (offline) setOffline(0);
     } catch (e) {
-      if (remote && (e.status === 401 || e.status === 404)) {
-        try { localStorage.removeItem(STORE); } catch (e2) { /* 무시 */ }
-        put(clear(root), el('div', { class: 'rm-card center' }, el('h2', { text: '리모컨 연결이 끊겼어요' }), el('p', { class: 'muted', text: '발표 화면에서 리모컨 QR을 다시 만들어 찍어 주세요.' })));
+      if (e.status === 401 || e.status === 404) {
+        if (remote) store.drop();
+        ended = true;
+        closeSheets();
+        scene(remote ? { mood: 5, title: '리모컨 연결이 끊겼어요', text: '큰 화면에서 새 QR을 만들면 앞서 연결한 리모컨은 끊겨요. 새 QR을 찍어 다시 연결해 주세요.', steps: HOW, action: loginLink() }
+          : { mood: 5, title: '발표를 찾지 못했어요', text: e.message, action: el('a', { class: 'btn', href: '/app', text: '내 발표 자료로 가기' }) });
         return;
       }
+      setOffline(offline + 1);
     }
-    if (!r || r.status !== 'ended') setTimeout(loop, 1000);
     if (r) apply(r);
+    if (!ended) setTimeout(loop, offline ? Math.min(5000, 1000 + offline * 500) : 1000);
   }
   async function command(type, extra) {
-    if (busy) return;
+    if (busy || ended) return false;
     busy = true;
+    let ok = false;
     try {
-      apply(await api('POST', `/api/host/sessions/${sid}/command?peek=1&pk=x`, Object.assign({ type }, extra), remote || undefined));
+      apply(await api('POST', `/api/host/sessions/${SID}/command?peek=1&pk=${encodeURIComponent(pk)}`, Object.assign({ type }, extra), remote || undefined));
+      ok = true;
     } catch (e) {
-      toast(e.message, true);
+      toast(e.status ? e.message : '연결이 끊겨서 보내지 못했어요. 잠시 뒤에 다시 눌러 주세요.', true);
     }
     busy = false;
+    return ok;
   }
-  btnPrev.onclick = () => command('prev');
-  btnNext.onclick = () => command('next');
-  const tool = (ic, label, fn, on, disabled) => el('button', { class: 'tool' + (on ? ' on' : ''), disabled, onclick: fn }, icon(ic, 22), el('span', { text: label }));
-  const chip = (cls, text) => el('span', { class: 'badge ' + cls, text });
+  const buzz = () => { try { if (navigator.vibrate) navigator.vibrate(12); } catch (e) { /* 진동이 없는 기기 */ } };
+  const closeSheets = () => { for (const k of Object.keys(open)) if (open[k]) open[k].close(); };
+  // 시트는 리모컨 뿌리(.phone) 안에 붙인다: 나이트 테마의 어두운 색을 함께 입는다.
+  const openSheet = (title, content, o) => sheet(title, content, Object.assign({ parent: root }, o));
+
+  // ---------- 지금 슬라이드 축소판 ----------
+  let miniKey = '';
+  function drawMini(v) {
+    const s = v.slide;
+    const room = !v.started ? 'lobby' : s.type === 'quiz' && v.phase === 'board' ? 'rank' : LP.roomOf(s.type);
+    stage.dataset.room = room;
+    root.dataset.room = room;
+    const mode = !v.started ? 'lobby' : s.type === 'quiz' ? 'quiz:' + v.phase : s.type;
+    const k = s.id + '|' + mode;
+    if (k !== miniKey) {
+      miniKey = k;
+      clear(stage);
+      stage._q = null;
+      stage._box = null;
+      if (!v.started) {
+        stage._lobby = { code: el('b', { class: 'disp' }), count: el('b'), crowd: el('div', { class: 'ava-stack' }) };
+        stage.append(el('div', { class: 'rm-lobby' }, el('span', { text: '참여 코드' }), stage._lobby.code, el('p', null, stage._lobby.count, '명이 모였어요'), stage._lobby.crowd));
+      } else {
+        const own = Viz.ownsTitle && Viz.ownsTitle(s);
+        const shown = s.question || '';
+        if (shown && !own && !(s.type === 'quiz' && v.phase === 'board')) stage._q = stage.appendChild(el('h1', { class: 'mini-q disp' + LP.questionTier(shown), text: shown }));
+        stage._box = stage.appendChild(el('div', { class: 'mini-viz' }));
+      }
+    }
+    try {
+      if (!v.started) {
+        stage._lobby.code.textContent = fmtCode(v.code);
+        stage._lobby.count.textContent = fmtNum(v.joined);
+        put(clear(stage._lobby.crowd), people.slice(-7).map((p) => Avatars.el(p[1])));
+      } else if (s.type === 'qna') Viz.qna(stage._box, (v.qna || []).filter((q) => q.status === 'visible' || q.status === 'answered'), s.id + ':mini', { fit: true, mini: true, highlight: v.highlight });
+      else if (s.type === 'quiz' && v.phase === 'board') Viz.board(stage._box, v.board || [], s.id + ':board', { fit: true, mini: true, final: !!v.final });
+      else if (s.type === 'quiz' && (v.phase === 'wait' || v.phase === 'open')) Viz.options(stage._box, s, { fit: true, mini: true });
+      else Viz.draw(stage._box, s, v.tally, { fit: true, mini: true, reveal: !!v.shown });
+    } catch (e) { /* 그림을 못 그려도 조작은 된다 */ }
+    // 큰 화면과 다른 점을 축소판 위에 알린다: 리모컨은 숨긴 결과도 미리 본다
+    const tag = v.started && POLL.includes(s.type) && v.hidden ? '큰 화면에는 숨긴 결과예요' : '';
+    coverTag.classList.toggle('hidden', !tag);
+    cover.classList.toggle('has-tag', !!tag);
+    coverTag.textContent = tag;
+  }
+
+  // ---------- 질문 한 줄(승인 · 답변 완료 · 숨기기) ----------
+  // act(이름, 아이콘, 할 일, 종류, 아이콘만?) : 아이콘만 그릴 때는 이름이 aria-label이 된다
+  const act = (label, ic, fn, cls, bare) => el('button', { class: 'btn ' + (cls || 'quiet') + (bare ? ' bare' : ''), type: 'button', 'aria-label': bare ? label : null, onclick: fn }, ic ? icon(ic, bare ? 20 : 16) : null, bare ? null : label);
+  // 한 줄. o.inline이면 글 오른쪽에 버튼이 붙는다(할 일이 하나뿐인 목록: 단어·응답 가리기, 승인 기다리는 질문)
+  const row = (text, o) => el('div', { class: 'mod-row' + (o.off ? ' off' : '') + (o.hl ? ' hl' : '') + (o.inline ? ' inline' : '') },
+    el('div', { class: 'txt' }, el('span', { text }), o.meta && o.meta.length ? el('small', null, o.meta) : null), el('div', { class: 'btns' }, o.buttons));
+  function qRow(q, v, brief) {
+    const c = (action) => () => command('qna', { id: q.id, action });
+    const votes = el('span', { class: 'votes' }, icon('thumb', 14), `공감 ${fmtNum(q.votes)}`);
+    // 책상 위의 "승인을 기다리는 질문" 묶음에서는 한 줄로 줄인다: 글 · 승인 · 숨기기
+    if (brief) return row(q.text, { inline: true, buttons: [act('승인', 'check', c('approve'), 'mod-ok'), act('숨기기', 'eyeOff', c('hide'), 'quiet', true)] });
+    if (q.status === 'pending') return row(q.text, { meta: [el('span', { class: 'badge warn', text: '승인 대기' })], buttons: [act('승인', 'check', c('approve'), 'mod-ok'), act('숨기기', 'eyeOff', c('hide'))] });
+    if (q.status === 'hidden') return row(q.text, { off: true, meta: [el('span', { class: 'badge gray', text: '숨김' }), votes], buttons: [act('다시 보이기', 'eye', c('unhide'))] });
+    if (q.status === 'answered') return row(q.text, { off: true, meta: [el('span', { class: 'badge good', text: '답변 완료' }), votes], buttons: [act('답변 취소', 'reset', c('unanswer')), act('숨기기', 'eyeOff', c('hide'))] });
+    const hl = v.highlight === q.id;
+    return row(q.text, { hl, meta: [hl ? el('span', { class: 'badge ink', text: '크게 보는 중' }) : null, votes],
+      buttons: [act(hl ? '크게 보기 끄기' : '크게 보기', 'expand', c('highlight'), hl ? 'on' : 'quiet'), act('답변 완료', 'check', c('answer')), act('숨기기', 'eyeOff', c('hide'))] });
+  }
+  const ORDER = { pending: 0, visible: 1, answered: 2, hidden: 3 };
+  const sortQ = (list, hl) => [...list].sort((a, b) => ORDER[a.status] - ORDER[b.status] || (b.id === hl) - (a.id === hl) || b.votes - a.votes || a.at - b.at);
+  async function approveAll() {
+    for (const q of (view.qna || []).filter((x) => x.status === 'pending')) {
+      if (!(await command('qna', { id: q.id, action: 'approve' }))) break;
+    }
+  }
+  // 질문 목록 전체(시트와 Q&A 슬라이드의 책상이 함께 쓴다)
+  function qList(v) {
+    const list = sortQ(v.qna || [], v.highlight);
+    if (!list.length) return [el('p', { class: 'rm-none', text: v.qnaOpen ? '아직 올라온 질문이 없어요. 참가자가 질문하면 여기에 나타나요.' : '올라온 질문이 없어요.' })];
+    const pend = list.filter((q) => q.status === 'pending').length;
+    return [pend > 1 ? el('button', { class: 'btn block', type: 'button', onclick: approveAll }, icon('check', 18), `기다리는 질문 ${fmtNum(pend)}개 모두 승인`) : null, list.map((q) => qRow(q, v))];
+  }
+
+  // ---------- 시트 ----------
+  function openSlides() {
+    const v = view;
+    const list = el('div', { class: 'rm-slides' }, (v.slideTitles || []).map((t, i) => el('button', {
+      class: 'menu-item rm-srow' + (v.started && i === v.index ? ' on' : ''), type: 'button', 'aria-current': v.started && i === v.index ? 'true' : null,
+      onclick: async () => { s.close(); if (await command('goto', { index: i })) buzz(); },
+    }, el('b', { class: 'n', text: String(i + 1) }), typeTile(t.type, 16), el('span', { text: titleOf(t) }), v.started && i === v.index ? el('span', { class: 'badge ink', text: '지금' }) : null)));
+    const s = openSheet('슬라이드', list, { label: '슬라이드 목록' });
+    const cur = list.querySelector('.on');
+    if (cur) cur.scrollIntoView({ block: 'center' });
+  }
+  function openTimer() {
+    if (open.timer) return;
+    const now = el('p', { class: 'rm-timer-now' });
+    const grid = el('div', { class: 'rm-times' }, TIMES.map(([sec, label]) => el('button', { class: 'btn', type: 'button', onclick: () => command('timer', { seconds: sec }) }, label)));
+    const stop = el('button', { class: 'btn quiet block', type: 'button', onclick: async () => { if (await command('timer', { seconds: 0 })) s.close(); } }, icon('x', 18), '타이머 끄기');
+    const s = openSheet('타이머', [now, grid, stop], { onClose: () => (open.timer = null) });
+    s.update = () => {
+      const left = remain();
+      s.el.querySelector('h2').textContent = left > 0 ? '시간 더하기' : '타이머';
+      put(clear(now), left > 0 ? [el('b', { text: clock(left) }), ' 남았어요. 누른 만큼 시간이 늘어나요.'] : '시간이 다 되면 응답이 자동으로 마감돼요.');
+      stop.classList.toggle('hidden', !(left > 0));
+    };
+    open.timer = s;
+    s.update();
+  }
+  function openQna() {
+    if (open.qna) return;
+    const body = el('div', { class: 'rm-list' });
+    const toggle = el('button', { class: 'btn quiet block', type: 'button' });
+    const s = openSheet('참가자 질문', body, { foot: toggle, onClose: () => (open.qna = null) });
+    let sig = '';
+    s.update = () => {
+      const v = view;
+      const now = JSON.stringify([v.qna, v.highlight, v.qnaOpen]);
+      if (now !== sig) {
+        sig = now;
+        const y = s.body.scrollTop;
+        put(clear(body), qList(v));
+        s.body.scrollTop = y;
+      }
+      // 모든 슬라이드에서 질문을 받는 발표는 여기서 질문 받기를 닫거나 연다(Q&A 슬라이드는 '응답 마감' 칸이 그 일을 한다)
+      const all = v.settings && v.settings.qna === 'all';
+      toggle.parentNode.classList.toggle('hidden', !all);
+      if (all) {
+        put(clear(toggle), icon(v.qnaOpen ? 'stop' : 'chat', 18), v.qnaOpen ? '질문 그만 받기' : '질문 다시 받기');
+        toggle.onclick = () => command('qnaClose');
+      }
+    };
+    open.qna = s;
+    s.update();
+  }
+  function openPeek() {
+    if (open.peek || !view || !view.started) return;
+    const chart = el('div', { class: 'rm-peek' });
+    const list = el('div', { class: 'rm-list' });
+    const note = el('p', { class: 'rm-peeknote hidden' });
+    const s = openSheet('지금 결과', [note, chart, list], { onClose: () => (open.peek = null) });
+    let mode = '';
+    let listSig = '';
+    s.update = () => {
+      const v = view;
+      const sl = v.slide;
+      s.el.querySelector('h2').textContent = titleOf(sl);
+      const isPoll = POLL.includes(sl.type);
+      note.classList.toggle('hidden', !(isPoll && v.hidden));
+      note.textContent = '큰 화면에는 숨겨 둔 결과예요. 이 휴대폰에서만 보여요.';
+      const m = sl.id + '|' + (sl.type === 'quiz' ? v.phase : sl.type);
+      if (m !== mode) {
+        mode = m;
+        clear(chart);
+        chart._v = null;
+        delete chart.dataset.vkey;
+      }
+      const t = v.tally || {};
+      const sig = JSON.stringify([m, sl.type === 'open' ? t.items : null, sl.type === 'wordcloud' ? [t.words, t.hiddenWords] : null, sl.type === 'qna' ? [v.qna, v.highlight] : null, sl.type === 'quiz' ? [v.answered, !!v.tally] : null]);
+      const listFresh = sig !== listSig;
+      listSig = sig;
+      const y = s.body.scrollTop;
+      if (listFresh) clear(list);
+      try {
+        if (sl.type === 'quiz' && v.phase === 'board') Viz.board(chart, v.board || [], sl.id + ':peek', { mini: true });
+        else if (sl.type === 'quiz' && !v.tally) { if (listFresh) put(clear(chart), el('p', { class: 'rm-none', text: v.phase === 'open' ? `${fmtNum(v.answered)}명이 답했어요. 정답을 공개하면 결과가 나와요.` : '문제를 시작하면 응답이 들어와요.' })); }
+        else if (sl.type === 'qna') { if (listFresh) put(clear(chart), qList(v)); }
+        else if (sl.type === 'content') { if (listFresh) put(clear(chart), el('p', { class: 'rm-none', text: '응답을 받지 않는 슬라이드예요.' })); }
+        else if (sl.type === 'open' || !v.tally) clear(chart); // 주관식은 아래 목록이 곧 결과다
+        else Viz.draw(chart, sl, v.tally, { compact: true, reveal: !!v.shown });
+      } catch (e) { /* 그림은 덤이다 */ }
+      // 응답 가리기: 주관식은 글마다, 워드클라우드는 단어마다
+      if (listFresh && sl.type === 'open' && v.tally) {
+        const items = v.tally.items || [];
+        if (!items.length) list.append(el('p', { class: 'rm-none', text: '아직 응답이 없어요.' }));
+        for (const it of items) {
+          list.append(row(it.text, { inline: true, off: !!it.hidden, meta: [it.hidden ? el('span', { class: 'badge gray', text: '숨김' }) : null, it.votes !== undefined ? el('span', { class: 'votes' }, icon('thumb', 14), `공감 ${fmtNum(it.votes)}`) : null].filter(Boolean),
+            buttons: [act(it.hidden ? '다시 보이기' : '숨기기', it.hidden ? 'eye' : 'eyeOff', () => command('hideResponse', { id: it.id, hidden: !it.hidden }))] }));
+        }
+      }
+      if (listFresh && sl.type === 'wordcloud' && v.tally) {
+        const words = v.tally.words || [];
+        const off = v.tally.hiddenWords || [];
+        if (words.length || off.length) list.append(el('h3', { class: 'rm-h', text: '단어 가리기' }));
+        for (const w of words) list.append(row(w.word, { inline: true, meta: [el('span', { class: 'votes', text: `${fmtNum(w.count)}번` })], buttons: [act('숨기기', 'eyeOff', () => command('hideWord', { word: w.word }))] }));
+        for (const w of off) list.append(row(w, { inline: true, off: true, meta: [el('span', { class: 'badge gray', text: '숨김' })], buttons: [act('다시 보이기', 'eye', () => command('hideWord', { word: w, hidden: false }))] }));
+      }
+      if (listFresh) s.body.scrollTop = y;
+    };
+    open.peek = s;
+    s.update();
+  }
+  // 발표 마치기만 확인을 받는다(되돌릴 수 없다). 버튼은 화면 폭을 다 쓰는 동사 두 개.
+  function confirmEnd() {
+    const go = el('button', { class: 'btn danger lg', type: 'button', text: '발표 마치기' });
+    const stay = el('button', { class: 'btn lg', type: 'button', text: '계속 진행하기' });
+    const s = openSheet('발표를 마칠까요?', el('p', { class: 'rm-say', text: '참여 코드는 더 쓸 수 없게 되고, 참가자 화면에는 마침 인사와 별점이 나와요. 되돌릴 수 없어요.' }), { foot: el('div', { class: 'rm-confirm' }, go, stay) });
+    stay.onclick = () => s.close();
+    go.onclick = async () => { s.close(); await command('end'); };
+    stay.focus();
+  }
+  function openMore() {
+    const v = view;
+    const item = (ic, label, o) => el(o.href ? 'a' : 'button', { class: 'rm-item' + (o.danger ? ' danger' : ''), type: o.href ? null : 'button', href: o.href, onclick: o.href ? null : () => { s.close(); o.fn(); } }, icon(ic, 22), el('span', { text: label }), o.href ? icon('right', 18) : null);
+    const s = openSheet('더 보기', [
+      el('div', { class: 'rm-code' }, el('span', { text: '참여 코드' }), el('b', { text: fmtCode(v.code) }), el('span', { text: `${fmtNum(v.participants)}명 접속 중` })),
+      el('div', { class: 'rm-items' },
+        item('tContent', '슬라이드 목록', { fn: openSlides }),
+        remote ? null : item('expand', '이 기기에서 큰 화면 열기', { href: '/present?s=' + SID }),
+        remote ? null : item('table', '지금까지의 결과 보기', { href: '/results?s=' + SID }),
+        item('stop', '발표 마치기', { danger: true, fn: confirmEnd })),
+      el('p', { class: 'hint', text: remote ? 'QR로 연결한 리모컨이에요. 발표가 끝나면 연결도 함께 끝나요.' : '로그인해서 쓰는 리모컨이에요.' }),
+    ]);
+  }
+
+  // ---------- 남은 시간 ----------
+  const remain = () => (view && view.deadline ? Math.max(0, view.deadline - (Date.now() + skew)) : 0);
+  const clock = (ms) => { const s = Math.ceil(ms / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+  const timerText = () => (remain() > 0 ? clock(remain()) : '타이머');
+  setInterval(() => {
+    if (!view || ended) return;
+    if (tTimer.label.textContent !== timerText()) tTimer.label.textContent = timerText();
+    tTimer.classList.toggle('on', remain() > 0);
+    if (open.timer) open.timer.update();
+  }, 250);
+
+  // ---------- 그리기 ----------
+  let deskSig = '';
+
+  function fillDesk(v, s, onQna, pending) {
+    if (pending.length && !onQna) {
+      desk.append(el('section', { class: 'rm-wait' },
+        el('div', { class: 'rm-wait-head' }, el('b', { text: `승인을 기다리는 질문 ${fmtNum(pending.length)}개` }), pending.length > 1 ? el('button', { class: 'btn quiet', type: 'button', text: '모두 보기', onclick: openQna }) : null),
+        qRow(pending[0], v, true)));
+    }
+    if (v.started) desk.append(el('section', { class: 'rm-memo' + (v.notes ? '' : ' is-empty') }, el('small', { text: '발표자 메모' }), el('p', { text: v.notes || '이 슬라이드에는 메모가 없어요. 편집 화면에서 적어 두면 여기에 나와요.' })));
+    else desk.append(el('section', { class: 'rm-memo' }, el('small', { text: '시작하기 전에' }), el('p', { text: '참가자가 다 들어오면 아래 시작하기를 눌러 주세요. 큰 화면에는 참여 코드와 QR이 나와 있어요.' })));
+    if (onQna) desk.append(el('section', { class: 'rm-list' }, qList(v)));
+  }
 
   function render() {
     const v = view;
     if (v.status === 'ended') {
-      try { localStorage.removeItem(STORE); } catch (e) { /* 무시 */ }
-      put(clear(root), el('div', { class: 'rm-card center' }, el('h2', { text: '발표가 끝났어요' }), remote ? el('p', { class: 'muted', text: '결과는 발표자 PC에서 볼 수 있어요.' }) : el('a', { class: 'btn primary', href: '/results?s=' + sid, text: '결과 보기' })));
+      ended = true;
+      if (remote) store.set('ended');
+      closeSheets();
+      document.body.className = 'remote-page';
+      doneScene(!!remote);
       return;
     }
+    if (!btnNext.isConnected) mount();
     const s = v.slide;
     const isPoll = POLL.includes(s.type);
-    put(clear(head),
-      el('div', { class: 'row' }, typeTile(s.type, 16), el('span', { class: 'small muted grow', text: v.started ? `${v.index + 1} / ${v.total} · ${TYPES[s.type].name}` : '대기실' }), el('span', { class: 'small muted', text: `코드 ${fmtCode(v.code)}` })),
-      el('h2', { text: v.started ? s.question || '(제목 없음)' : '참가자를 기다리는 중' }),
-      el('div', { class: 'rm-chips' }, chip('gray', `접속 ${v.participants}명`), v.started && (isPoll || s.type === 'quiz') ? chip('gray', `응답 ${v.answered}명`) : null,
-        v.closed ? chip('warn', '응답 마감') : null, v.voting === 1 ? chip('', `공감 투표 중 · ${v.voters || 0}명`) : v.voting === 2 ? chip('warn', '투표 마감') : null, v.hidden ? chip('warn', '결과 숨김') : null, v.deadline ? chip('', '타이머 진행 중') : null, v.pending ? chip('warn', `승인 대기 ${v.pending}`) : null));
-    const label = !v.started ? '시작하기' : s.type === 'quiz' && v.phase === 'wait' ? '카운트다운 시작' : s.type === 'quiz' && v.phase === 'open' ? '정답 공개' : v.boardNext ? '순위 보기' : v.atEnd ? '마지막 슬라이드' : '다음';
-    put(clear(btnNext), label, icon('arrowRight', 24));
-    btnNext.disabled = v.atEnd;
+    const isQuiz = s.type === 'quiz';
+    const titles = v.slideTitles || [];
+    document.body.className = 'remote-page theme-' + LP.themeOf(v.settings && v.settings.theme);
+    document.title = `${v.title} - 리모컨`;
+
+    // 머리
+    hTitle.textContent = v.title;
+    hSub.textContent = (remote ? '리모컨 연결됨 · ' : '') + `참여 코드 ${fmtCode(v.code)}`;
+    hLive.textContent = `${v.started ? '진행 중' : '시작 전'} · ${fmtNum(v.participants)}명`;
+
+    drawMini(v);
+
+    // 어디쯤인지
+    if (v.started) {
+      mTitle.textContent = `${v.index + 1}. ${titleOf(s)}`;
+      mSub.textContent = `${isQuiz && v.phase === 'board' ? (v.final ? '퀴즈 최종 순위' : '퀴즈 순위표') : nameOf(s)} · 슬라이드 ${v.index + 1} / ${v.total}`;
+    } else {
+      mTitle.textContent = '참가자를 기다리고 있어요';
+      mSub.textContent = `슬라이드 ${fmtNum(v.total)}장`;
+    }
+
+    // 응답 수
+    const counts = v.started && (isPoll || isQuiz);
+    meter.classList.toggle('is-plain', !counts);
+    if (counts) {
+      const total = Math.max(v.participants, v.answered, 1);
+      meterFill.style.width = Math.round((v.answered / total) * 100) + '%';
+      put(clear(meterText), `${fmtNum(Math.max(v.participants, v.answered))}명 중 `, el('b', { text: `${fmtNum(v.answered)}명` }), ' 응답',
+        v.voting === 1 ? ` · 공감 투표 ${fmtNum(v.voters || 0)}명` : '');
+    } else if (!v.started) put(clear(meterText), el('b', { text: `${fmtNum(v.joined)}명` }), '이 들어와 있어요');
+    else if (s.type === 'qna') put(clear(meterText), '질문 ', el('b', { text: `${fmtNum((v.qna || []).filter((q) => q.status === 'visible' || q.status === 'answered').length)}개` }), v.pending ? ` · 승인 대기 ${fmtNum(v.pending)}개` : '', v.closed ? ' · 마감됨' : '');
+    else meterText.textContent = '응답을 받지 않는 슬라이드예요';
+
+    // 책상: 승인할 질문 → 발표자 메모 → (Q&A 슬라이드면) 질문 목록. 내용이 달라졌을 때만 다시 짓는다(읽던 자리와 누르던 버튼을 지킨다).
+    const onQna = v.started && s.type === 'qna';
+    const pending = (v.qna || []).filter((q) => q.status === 'pending');
+    const sig = JSON.stringify([v.started, s.id, v.notes, onQna ? v.qna : pending, v.highlight, v.qnaOpen]);
+    if (sig !== deskSig) {
+      deskSig = sig;
+      const where = s.id + (v.started ? '' : ':lobby');
+      const y = desk.dataset.slide === where ? desk.scrollTop : 0;
+      clear(desk);
+      desk.dataset.slide = where;
+      fillDesk(v, s, onQna, pending);
+      desk.scrollTop = y;
+    }
+
+    // 이 슬라이드의 한 걸음: 정답 공개(정답이 있는 투표) · 공감 투표(주관식)
+    const voteStep = v.started && !!v.votable;
+    const answerStep = v.started && isPoll && !v.votable && !!s.config.hasCorrect;
+    step.classList.toggle('hidden', !(voteStep || answerStep));
+    if (voteStep) {
+      setIcon(stepBtn, 'thumb', 18);
+      stepLabel.textContent = v.voting === 1 ? `공감 투표 마감하기 · ${fmtNum(v.voters || 0)}명 참여` : v.voting === 2 ? '공감 투표 다시 열기' : '공감 투표 시작하기';
+      stepBtn.classList.toggle('on', v.voting === 1);
+    } else if (answerStep) {
+      setIcon(stepBtn, 'check', 18);
+      stepLabel.textContent = v.shown ? '정답 가리기' : '정답 공개하기';
+      stepBtn.classList.toggle('on', !!v.shown);
+    }
+    stepBtn.setAttribute('aria-pressed', stepBtn.classList.contains('on') ? 'true' : 'false');
+
+    // 도구 네 칸: 자리는 늘 같고, 켜져 있는 것은 잉크로 채운다
+    const canClose = v.started && (isPoll || s.type === 'qna');
+    const qOn = !!(v.settings && v.settings.qna === 'all') || s.type === 'qna' || (v.qna || []).length > 0;
+    const waiting = (v.qna || []).filter((q) => q.status === 'visible').length;
+    const showing = v.started && isPoll && !v.hidden;
+    tResult.set({ ic: showing || !isPoll ? 'eye' : 'eyeOff', label: showing ? '결과 보는 중' : '결과 보기', on: showing, off: !v.started || !isPoll, toggle: true });
+    tClose.set({ ic: v.closed ? 'lock' : 'stop', label: v.voting === 1 ? '투표 마감' : v.closed ? '마감됨' : s.type === 'qna' ? '질문 마감' : '응답 마감', on: canClose && !!v.closed, off: !canClose, toggle: true });
+    tTimer.set({ ic: 'clock', label: timerText(), on: remain() > 0, off: !v.started || !isPoll });
+    tQna.set({ ic: 'chat', label: '질문', off: !qOn, count: v.pending || waiting, hot: !!v.pending });
+
+    // 이전 | 다음
     btnPrev.disabled = !v.started || v.index === 0;
-    put(clear(actions),
-      tool(v.hidden ? 'eye' : 'eyeOff', v.hidden ? '결과 보이기' : '결과 숨김', () => command('hide'), v.hidden, !v.started || !isPoll),
-      tool(v.closed ? 'unlock' : 'lock', v.closed ? '응답 열기' : '응답 닫기', () => command('close'), v.closed, !v.started || !(isPoll || s.type === 'qna')),
-      v.votable ? tool('heart', v.voting === 1 ? '투표 마감' : v.voting === 2 ? '투표 다시' : '공감 투표', () => command('reveal'), v.voting === 1, !v.started)
-        : tool('check', v.shown ? '정답 숨김' : '정답 공개', () => command('reveal'), v.shown, !v.started || !s.config.hasCorrect || s.type === 'quiz'),
-      tool('tContent', '슬라이드', (e) => menu(e.currentTarget, (v.slideTitles || []).map((t, i) => ({ label: `${i + 1}. ${t.question || TYPES[t.type].name}`, icon: TYPES[t.type].icon, on: i === v.index, onclick: () => command('goto', { index: i }) }))), false, !v.started),
-      tool('timer', '타이머', (e) => menu(e.currentTarget, [[10, '10초'], [30, '30초'], [60, '1분'], [120, '2분'], [300, '5분']].map(([sec, l]) => ({ label: l + ' 더하기', icon: 'timer', onclick: () => command('timer', { seconds: sec }) })).concat([{ label: '타이머 취소', icon: 'x', onclick: () => command('timer', { seconds: 0 }) }])), !!v.deadline, !v.started || !isPoll));
+    const nextTitle = titles[v.index + 1] ? `${v.index + 2}. ${titleOf(titles[v.index + 1])}` : '';
+    let label = '다음';
+    let hint = nextTitle;
+    btnNext.dataset.act = 'next';
+    if (!v.started) {
+      label = '시작하기';
+      hint = titles[0] ? `1. ${titleOf(titles[0])}` : '';
+    } else if (isQuiz && v.phase === 'wait') {
+      label = '문제 시작';
+      hint = `${fmtNum(s.config.seconds)}초 동안 답을 받아요`;
+    } else if (isQuiz && v.phase === 'open') {
+      label = '정답 공개';
+      hint = remain() > 0 ? `${fmtNum(v.answered)}명이 답했어요` : '시간이 끝났어요';
+    } else if (v.boardNext) {
+      label = '순위 보기';
+      hint = '지금까지의 점수를 보여 줘요';
+    } else if (v.atEnd) {
+      label = '발표 마치기';
+      hint = '마지막 슬라이드예요';
+      btnNext.dataset.act = 'end';
+    }
+    nextLabel.textContent = label;
+    nextHint.textContent = hint;
+    nextHint.classList.toggle('hidden', !hint);
 
-    notes.classList.toggle('hidden', !v.notes);
-    if (v.notes) put(clear(notes), el('b', { class: 'small muted', text: '발표자 메모' }), el('div', { class: 'rm-notes', text: v.notes }));
-
-    // 결과 미리 보기
-    const showPeek = v.started && ((isPoll && s.type !== 'open' && v.tally) || (s.type === 'quiz' && (v.phase === 'result' || v.phase === 'board')));
-    peek.classList.toggle('hidden', !showPeek);
-    if (showPeek) {
-      peekBox.classList.toggle('tall', ['wordcloud', 'pin', 'grid', 'number'].includes(s.type));
-      if (s.type === 'quiz' && v.phase === 'board') Viz.board(peekBox, v.board, s.id + ':board', {});
-      else Viz.draw(peekBox, s, v.tally, { compact: true, reveal: v.shown });
-    }
-
-    // 응답·질문 관리
-    clear(mod);
-    const row = (text, off, buttons, votes) => el('div', { class: 'mod-row' + (off ? ' off' : '') }, el('div', { class: 'txt' }, votes === undefined ? null : el('span', { class: 'votes', text: '▲ ' + votes }), el('span', { text })), el('div', { class: 'btns' }, buttons));
-    const act = (label, fn, cls) => el('button', { class: 'btn sm ' + (cls || ''), text: label, onclick: fn });
-    if (v.started && s.type === 'open' && v.tally) {
-      mod.append(el('b', { text: `응답 ${v.tally.items.length}개` }));
-      for (const it of v.tally.items) mod.append(row(it.text, it.hidden, act(it.hidden ? '보이기' : '숨김', () => command('hideResponse', { id: it.id, hidden: !it.hidden }))));
-    }
-    if (v.started && s.type === 'wordcloud' && v.tally && (v.tally.words.length || (v.tally.hiddenWords || []).length)) {
-      mod.append(el('b', { text: '단어 숨기기' }));
-      for (const w of v.tally.words) mod.append(row(`${w.word} (${w.count})`, false, act('숨김', () => command('hideWord', { word: w.word }))));
-      for (const w of v.tally.hiddenWords || []) mod.append(row(w, true, act('보이기', () => command('hideWord', { word: w, hidden: false }))));
-    }
-    if (v.qna && v.qna.length) {
-      mod.append(el('b', { text: `청중 질문 ${v.qna.length}개` }));
-      const order = { pending: 0, visible: 1, answered: 2, hidden: 3 };
-      for (const q of [...v.qna].sort((a, b) => order[a.status] - order[b.status] || b.votes - a.votes)) {
-        const q1 = (action) => () => command('qna', { id: q.id, action });
-        const btns = q.status === 'pending' ? [act('승인', q1('approve'), 'primary'), act('숨김', q1('hide'))]
-          : q.status === 'hidden' ? [act('보이기', q1('unhide'))]
-            : [act(v.highlight === q.id ? '강조 해제' : '크게 보기', q1('highlight'), 'soft'), act(q.status === 'answered' ? '답변 취소' : '답변 완료', q1(q.status === 'answered' ? 'unanswer' : 'answer')), act('숨김', q1('hide'))];
-        mod.append(row(q.text + (q.status === 'pending' ? ' (승인 대기)' : q.status === 'answered' ? ' (답변 완료)' : ''), q.status === 'hidden', btns, q.votes));
-      }
-    }
-    mod.classList.toggle('hidden', !mod.children.length);
+    for (const k of Object.keys(open)) if (open[k] && open[k].update) open[k].update();
   }
+
+  btnPrev.onclick = async () => { if (await command('prev')) buzz(); };
+  btnNext.onclick = async () => {
+    if (btnNext.dataset.act === 'end') return confirmEnd();
+    if (await command('next')) buzz();
+    return undefined;
+  };
+  stepBtn.onclick = () => command('reveal');
+  btnList.onclick = openSlides;
+  btnMore.onclick = openMore;
+  cover.onclick = openPeek;
+
+  // PC에서 열었을 때: 방향키로도 넘긴다(시트가 열려 있거나 글자를 치는 중이면 하지 않는다). 발표 마치기는 키로 하지 않는다.
+  document.addEventListener('keydown', (e) => {
+    if (ended || !view || e.altKey || e.ctrlKey || e.metaKey || root.querySelector('.sheet') || /^(INPUT|TEXTAREA|SELECT)$/.test((e.target && e.target.tagName) || '')) return;
+    if ((e.key === 'ArrowRight' || e.key === 'PageDown') && btnNext.dataset.act !== 'end') {
+      e.preventDefault();
+      btnNext.click();
+    } else if ((e.key === 'ArrowLeft' || e.key === 'PageUp') && !btnPrev.disabled) {
+      e.preventDefault();
+      btnPrev.click();
+    }
+  });
+
+  // 발표하는 동안 화면이 꺼지지 않게 한다(지원하는 기기에서만)
+  const keepAwake = async () => {
+    try {
+      if (navigator.wakeLock && document.visibilityState === 'visible') await navigator.wakeLock.request('screen');
+    } catch (e) { /* 절전 모드 등: 없어도 된다 */ }
+  };
+  document.addEventListener('visibilitychange', keepAwake);
+  keepAwake();
+
   loop();
 })();

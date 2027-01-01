@@ -45,13 +45,10 @@ body.play, body.remote-page, .phone { font-size: var(--ph-2); }
 .hidden { display: none !important; }
 .muted { color: var(--text-2); }
 .small { font-size: var(--fs-small); }
-.tiny { font-size: var(--fs-tiny); }
 .grow { flex: 1; min-width: 0; }
 .row { display: flex; align-items: center; gap: 10px; }
 .wrap { flex-wrap: wrap; }
-.stack { display: flex; flex-direction: column; gap: 14px; }
 .center { text-align: center; }
-.nowrap { white-space: nowrap; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 /* 큰 글(무대 질문·숫자·축하 문구)의 목소리. 지금은 본문과 같은 글꼴이다 */
@@ -59,7 +56,6 @@ body.play, body.remote-page, .phone { font-size: var(--ph-2); }
 
 /* 아이콘: LP.icon() → <span class="ic"><svg>…, LP.reactionIcon() → <span class="rx-ic"><svg>… */
 .ic, .rx-ic { display: inline-flex; flex: none; line-height: 0; }
-.ico { width: 1.25em; height: 1.25em; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .logo { display: block; flex: none; }
 
 /* 캐릭터: .ava = 자기 색 원판 위의 얼굴(목록·무리), .face = 배경 없이 홀로 서는 캐릭터(장면·시상대·진행자). 테두리 고리는 없다. */
@@ -83,36 +79,36 @@ a:focus-visible { border-radius: 4px; }
 
 /* ============================ 3. 버튼 ============================ */
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: var(--btn-h); padding: 0 var(--btn-px); border-radius: var(--r-12); font-size: var(--btn-fs); font-weight: 700; line-height: 1.2; color: var(--ink); background: var(--card); border: var(--edge) solid var(--ink); white-space: nowrap; text-decoration: none; cursor: pointer; transition: transform var(--t-press), box-shadow var(--t-press), background var(--t-fast), color var(--t-fast); }
-.btn:hover { background: var(--sunken); }
+@media (hover: hover) { .btn:hover { background: var(--sunken); } }   /* 손가락으로 누르는 기기에서는 누른 뒤 색이 남지 않게 */
 .btn:active { transform: translateY(1px); }
 .btn.primary { background: var(--primary); color: var(--on-fill); border: var(--key) solid var(--key-c); box-shadow: var(--shadow-key); }
-.btn.primary:hover { background: var(--primary-hover); }
-.btn.primary:active, .btn.primary.pressed { transform: translateY(var(--lift)); box-shadow: none; background: var(--primary-press); }
-.btn.quiet, .btn.ghost { border-color: transparent; background: none; font-weight: 400; color: var(--text-2); padding: 0 10px; }
-.btn.quiet:hover, .btn.ghost:hover { background: var(--sunken); color: var(--ink); }
-.btn.danger, .btn.quiet.danger, .btn.ghost.danger { background: var(--bad-soft); color: var(--bad-text); border-color: var(--bad-text); font-weight: 700; }
-.btn.quiet.danger, .btn.ghost.danger { background: none; border-color: transparent; font-weight: 400; }
-.btn.quiet.danger:hover, .btn.ghost.danger:hover { background: var(--bad-soft); color: var(--bad-text); }
+@media (hover: hover) { .btn.primary:hover { background: var(--primary-hover); } }
+.btn.primary:active { transform: translateY(var(--lift)); box-shadow: none; background: var(--primary-press); }
+.btn.quiet { border-color: transparent; background: none; font-weight: 400; color: var(--text-2); padding: 0 10px; }
+@media (hover: hover) { .btn.quiet:hover { background: var(--sunken); color: var(--ink); } }
+.btn.danger, .btn.quiet.danger { background: var(--bad-soft); color: var(--bad-text); border-color: var(--bad-text); font-weight: 700; }
+.btn.quiet.danger { background: none; border-color: transparent; font-weight: 400; }
+@media (hover: hover) { .btn.quiet.danger:hover { background: var(--bad-soft); color: var(--bad-text); } }
 .btn.sm { height: var(--h-sm); font-size: var(--sd-2); padding: 0 12px; border-radius: var(--r-8); gap: 6px; }
-.btn.quiet.sm, .btn.ghost.sm { padding: 0 8px; }
-.btn.lg, .btn.big { height: var(--btn-lg-h); font-size: var(--btn-lg-fs); border-radius: var(--btn-lg-r); width: var(--btn-lg-w); padding: 0 20px; }
+.btn.quiet.sm { padding: 0 8px; }
+.btn.lg { height: var(--btn-lg-h); font-size: var(--btn-lg-fs); border-radius: var(--btn-lg-r); width: var(--btn-lg-w); padding: 0 20px; }
 .btn.block { width: 100%; }
 /* 못 누르는 버튼: 어떤 종류든, 올려도 눌러도 같은 모양 */
 .btn:is([disabled], [aria-disabled="true"]):is(*, :hover, :active),
 .btn.primary:is([disabled], [aria-disabled="true"]):is(*, :hover, :active) { background: var(--sunken); color: var(--text-3); border: var(--edge) solid var(--outline); box-shadow: none; transform: none; cursor: not-allowed; }
-.btn:is(.quiet, .ghost):is([disabled], [aria-disabled="true"]):is(*, :hover, :active) { background: none; border-color: transparent; }
+.btn.quiet:is([disabled], [aria-disabled="true"]):is(*, :hover, :active) { background: none; border-color: transparent; }
 .btn:focus-visible { box-shadow: var(--ring); }
 .btn.primary:focus-visible { box-shadow: var(--shadow-key), var(--ring); }
 .btn .ic svg { width: 18px; height: 18px; }
-.btn.lg .ic svg, .btn.big .ic svg { width: 20px; height: 20px; }
+.btn.lg .ic svg { width: 20px; height: 20px; }
 .btn.sm .ic svg { width: 16px; height: 16px; }
 
 /* 아이콘만 있는 버튼: aria-label 필수 */
-.icon-btn, .iconbtn { display: inline-grid; place-items: center; flex: none; width: var(--iconbtn); height: var(--iconbtn); border-radius: var(--r-12); color: inherit; position: relative; transition: background var(--t-fast), color var(--t-fast); }
-.icon-btn:hover, .iconbtn:hover { background: var(--sunken); color: var(--ink); }
-.icon-btn.sm, .iconbtn.sm { width: var(--h-sm); height: var(--h-sm); border-radius: var(--r-8); }
-.icon-btn:disabled, .iconbtn:disabled { color: var(--text-3); opacity: .5; background: none; }
-.icon-btn .dot, .iconbtn .dot { position: absolute; top: 9px; right: 8px; width: 9px; height: 9px; border-radius: 50%; background: var(--primary); box-shadow: 0 0 0 1.5px var(--key-c); }
+.icon-btn { display: inline-grid; place-items: center; flex: none; width: var(--iconbtn); height: var(--iconbtn); border-radius: var(--r-12); color: inherit; position: relative; transition: background var(--t-fast), color var(--t-fast); }
+@media (hover: hover) { .icon-btn:hover { background: var(--sunken); color: var(--ink); } }
+.icon-btn.sm { width: var(--h-sm); height: var(--h-sm); border-radius: var(--r-8); }
+.icon-btn:disabled { color: var(--text-3); opacity: .5; background: none; }
+.icon-btn .dot { position: absolute; top: 9px; right: 8px; width: 9px; height: 9px; border-radius: 50%; background: var(--primary); box-shadow: 0 0 0 1.5px var(--key-c); }
 
 /* ============================ 4. 입력 ============================ */
 .input, input[type=text], input[type=password], input[type=number], input[type=email], input[type=search], input[type=tel], input[type=url], input:not([type]), textarea, select { display: block; width: 100%; height: var(--in-h); border-radius: var(--in-r); border: var(--edge) solid var(--outline); background: var(--card); font-size: var(--in-fs); line-height: 1.4; color: var(--ink); padding: 0 var(--in-px); outline: none; caret-color: var(--primary-press); -webkit-appearance: none; appearance: none; transition: border-color var(--t-fast), box-shadow var(--t-fast); }
@@ -156,7 +152,7 @@ input[type=checkbox], input[type=radio] { accent-color: var(--ink); }
 
 /* ============================ 5. 칩·배지·카드 ============================ */
 .chip { display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 14px; border-radius: var(--r-pill); background: var(--card); border: var(--edge) solid var(--outline); font-size: var(--ph-2); line-height: 1.2; color: var(--ink); white-space: nowrap; }
-.chip .ic svg, .chip .ico { width: 18px; height: 18px; }
+.chip .ic svg { width: 18px; height: 18px; }
 .chip.sm { height: 28px; padding: 0 10px; gap: 6px; font-size: var(--ph-1); }
 .chip.good { background: var(--good-soft); color: var(--good-text); border-color: transparent; font-weight: 700; }
 .chip.bad { background: var(--bad-soft); color: var(--bad-text); border-color: transparent; font-weight: 700; }
@@ -196,6 +192,11 @@ input[type=checkbox], input[type=radio] { accent-color: var(--ink); }
 .toast.bad .ic { color: inherit; }
 .toast.out { opacity: 0; transform: translateY(8px); transition: opacity var(--t-fast), transform var(--t-fast); }
 @keyframes lp-toast-in { from { opacity: 0; transform: translateY(8px); } }
+/* 버튼이 붙은 알림 (LP.toast(msg, {action})): 지운 것을 되돌릴 때 */
+.toast.has-act { pointer-events: auto; padding-right: 8px; }
+.toast-act { flex: none; height: var(--h-sm); margin-left: 6px; padding: 0 10px; border-radius: var(--r-8); font-size: var(--sd-3); font-weight: 700; color: var(--primary); }
+.toast-act:hover { background: var(--text-2); color: var(--fill-paper); }
+.toast-act:focus-visible { box-shadow: 0 0 0 2px var(--paper); }
 
 /* 대화창 (LP.modal, LP.confirmBox) */
 .scrim, .modal-back, .sheet-back { position: fixed; inset: 0; background: var(--scrim); animation: lp-fade-in var(--t-fast); }
@@ -268,6 +269,9 @@ input[type=checkbox], input[type=radio] { accent-color: var(--ink); }
   .topbar-sep, .user-name, .door-link > span:not(.ic) { display: none; }
   .door-link { padding: 0 8px; }
 }
+@media (max-width: 720px) {
+  .topbar-nav a.nav-x:not(.on) { display: none; }   /* 템플릿 · 지난 결과는 홈의 링크로도 갈 수 있다 */
+}
 @media (max-width: 560px) {
   .topbar { gap: 8px; }
   .topbar:not(.compact) .topbar-nav a:not(.on) { display: none; }
@@ -278,9 +282,6 @@ input[type=checkbox], input[type=radio] { accent-color: var(--ink); }
 
 /* ============================ 8. 쪽 배치 ============================ */
 .page { width: min(1176px, 100% - 48px); margin: 0 auto; padding: 40px 0 96px; }
-.page-head { display: flex; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; gap: 10px 16px; margin-bottom: 26px; }
-.page-head h1 { flex: 1; min-width: 200px; font-size: var(--sd-6); }
-.section-title { display: flex; align-items: baseline; gap: 10px; margin: 44px 0 14px; font-size: var(--sd-4); font-weight: 700; }
 @media (max-width: 640px) {
   .page { width: calc(100% - 32px); padding: 24px 0 80px; }
   .item .grow { min-width: 170px; }
@@ -301,15 +302,6 @@ input[type=checkbox], input[type=radio] { accent-color: var(--ink); }
 @keyframes lp-dot { 0%, 70%, 100% { opacity: .25; transform: scale(.8); } 35% { opacity: 1; transform: scale(1); } }
 
 /* 첫 화면·로그인·접속 시험 (화면 쪽 css가 새로 짓기 전까지의 기본 모양) */
-.hero { min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 24px; padding: 28px 20px; background: var(--primary-soft); }
-.hero .card { width: 100%; max-width: 420px; padding: 28px; border-radius: var(--r-20); border-color: transparent; }
-.hero h1 { font-size: var(--sd-6); }
-.hero .brand { font-size: var(--sd-6); }
-.hero .brand .logo { width: 44px; height: 44px; }
-.hero-faces { display: flex; align-items: flex-end; }
-.hero-faces .ava { width: 52px; height: 52px; margin-left: -10px; box-shadow: 0 0 0 2px var(--primary-soft); }
-.hero-faces .ava:first-child { margin-left: 0; }
-.hero-faces .face { width: 84px; height: 84px; margin: 0 -3px; }
 input.code-input { height: 64px; padding: 0 8px 0 16px; border-radius: var(--r-16); font-size: var(--sd-6); font-weight: 700; letter-spacing: .08em; text-align: center; }
 
 /* 목록·표: 맨 종이 위에 가는 줄로만 나눈다 */
@@ -332,9 +324,6 @@ table.simple tr:last-child td { border-bottom: 0; }
 .deck-body { display: flex; flex-direction: column; gap: 2px; padding-top: 14px; }
 .deck-title { display: block; font-size: var(--sd-4); font-weight: 700; color: var(--ink); text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .deck-actions { display: flex; align-items: center; gap: 4px; margin-top: 12px; }
-.deck.new { align-items: center; justify-content: center; gap: 10px; min-height: 200px; border: var(--edge) dashed var(--outline); border-radius: var(--r-16); color: var(--text-2); cursor: pointer; }
-.deck.new:hover { border-color: var(--ink); color: var(--ink); }
-.deck.new .plus { display: grid; place-items: center; width: 48px; height: 48px; border-radius: 50%; background: var(--sunken); }
 
 /* 슬라이드 축소판 (LP.mini): 실제 무대 마크업을 작은 --u 로 그린다. 부모는 position: relative + 16:9.
    기본은 u=5px(889×500)로 짠 뒤 통째로 줄이고, data-mini="direct"는 --u 를 실제 크기로 준다(편집 캔버스처럼 큰 자리). */
@@ -346,6 +335,9 @@ table.simple tr:last-child td { border-bottom: 0; }
 .mini-q.l { font-size: var(--st-q-l); }
 .mini-q.ph { color: var(--st-ink-2); opacity: .7; }
 .mini-viz { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; justify-content: center; padding: calc(var(--u) * 2.5) 0 calc(var(--u) * 1.5); }
+/* 축소판의 참여 안내 슬라이드: QR 카드 하나 (LP.mini 가 .mini-join 으로 그린다) */
+.mini-join { width: calc(var(--u) * 40); height: calc(var(--u) * 40); margin: 0 auto; padding: calc(var(--u) * 3); border-radius: var(--st-r-tile); background: var(--fill-paper); border: var(--st-key-w) solid var(--st-key); line-height: 0; }
+.mini-join svg { width: 100%; height: 100%; }
 
 /* 숫자 띠(KPI): 위는 잉크 2px 줄, 아래는 가는 줄 */
 .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); border-top: var(--key) solid var(--ink); border-bottom: 1px solid var(--line); }
