@@ -132,46 +132,92 @@
           await load();
           toast('발표를 끝냈어요');
         } catch (e) {
+          await load().catch(() => {}); // 대개는 그사이 끝난 발표다: 까닭만 말하고 진행 중으로 남겨 두지 않는다
           fail(e);
         }
       } }))))));
   }
+  // 설정에서 고치던 값. 사용 기록을 보고 와도 이어서 고칠 수 있게 여기에 둔다.
+  // from = 고치기 시작할 때의 설정: 이것과 견주어 고친 항목만 보내고, 그사이 다른 창이 금칙어를 바꿨는지 서버가 가려내게 한다
+  let draft = null;
+  const wordsOf = (text) => text.split('\n').map((w) => w.trim()).filter(Boolean);
   function settingsTab(sec) {
-    const days = el('input', { class: 'input', type: 'number', min: '1', max: '3650', inputmode: 'numeric', value: String(d.settings.retentionDays), 'aria-label': '결과 보존 기간(일)' });
+    let from = draft ? draft.from : d.settings;
+    const days = el('input', { class: 'input', type: 'number', min: '1', max: '3650', inputmode: 'numeric', value: draft ? draft.days : String(from.retentionDays), 'aria-label': '결과 보존 기간(일)' });
     const words = el('textarea', { class: 'input', rows: '6', placeholder: '한 줄에 하나씩 적어 주세요' });
-    words.value = (d.settings.bannedWords || []).join('\n');
+    words.value = draft ? draft.words : from.bannedWords.join('\n');
+    const keep = () => { draft = { from, days: days.value, words: words.value }; };
     const err = el('p', { class: 'error-text hidden', role: 'alert' });
+    const say = (text) => {
+      err.textContent = text;
+      err.classList.toggle('hidden', !text);
+    };
+    let theirs = null; // 그사이 다른 창에서 저장한 금칙어 목록
+    const merge = el('button', { class: 'btn sm hidden', type: 'button', text: '지금 목록 불러오기', onclick: () => {
+      // 그쪽에서 바꾼 목록에 여기서 넣고 뺀 것을 얹는다: 어느 쪽 일도 다시 하지 않게
+      const was = from.bannedWords;
+      const mine = wordsOf(words.value);
+      words.value = [...theirs.filter((w) => mine.includes(w) || !was.includes(w)), ...mine.filter((w) => !was.includes(w) && !theirs.includes(w))].join('\n');
+      from = { ...from, bannedWords: theirs };
+      keep();
+      say('');
+      merge.classList.add('hidden');
+      words.focus();
+      toast('지금 목록에 여기서 고친 것을 더했어요. 확인하고 저장해 주세요');
+    } });
     const save = el('button', { class: 'btn primary', type: 'submit', text: '저장' });
+    // 저장하는 동안 친 글은 저장한 값으로 덮이므로 잠깐 막아 둔다
+    const busy = (on) => {
+      save.disabled = on;
+      days.readOnly = on;
+      words.readOnly = on;
+    };
     put(sec, el('div', { class: 'sec-h' }, el('div', null, el('h2', { text: '설정' }), el('p', { text: '모든 발표자에게 똑같이 적용돼요.' }))),
-      el('form', { class: 'adm-form', novalidate: true, onsubmit: async (e) => {
+      el('form', { class: 'adm-form', novalidate: true, oninput: keep, onsubmit: async (e) => {
         e.preventDefault();
         const n = Number(days.value);
-        err.classList.add('hidden');
+        say('');
+        merge.classList.add('hidden');
         days.removeAttribute('aria-invalid');
         if (!Number.isFinite(n) || n < 1 || n > 3650) {
           days.setAttribute('aria-invalid', 'true');
-          err.textContent = '보존 기간은 1일에서 3,650일 사이로 적어 주세요.';
-          err.classList.remove('hidden');
+          say('보존 기간은 1일에서 3,650일 사이로 적어 주세요.');
           return days.focus();
         }
-        const now = d.settings.retentionDays;
-        if (n < now && !(await confirmBox(`결과를 ${fmtNum(n)}일만 남길까요?`, `지금은 ${fmtNum(now)}일 동안 남겨요. 저장하면 끝난 지 ${fmtNum(n)}일이 넘은 결과가 하루 안에 모두 지워지고, 되돌릴 수 없어요.`, '줄이고 저장', true))) return days.focus();
-        save.disabled = true;
+        // 손대지 않은 항목은 보내지 않는다: 그사이 다른 창에서 바꾼 값을 이 창의 옛 값으로 되돌리지 않게
+        const patch = {};
+        const list = wordsOf(words.value);
+        if (n !== from.retentionDays) patch.retentionDays = n;
+        if (list.join('\n') !== from.bannedWords.join('\n')) Object.assign(patch, { bannedWords: list, wordsWere: from.bannedWords });
+        busy(true);
         try {
-          await api('PUT', '/api/admin/settings', { retentionDays: n, bannedWords: words.value.split('\n').map((w) => w.trim()).filter(Boolean) });
+          // 줄이는 것인지는 이 쪽을 연 때가 아니라 지금 서버에 있는 값과 견준다
+          const now = patch.retentionDays ? (await api('GET', '/api/admin/overview')).settings.retentionDays : n;
+          if (n < now && !(await confirmBox(`결과를 ${fmtNum(n)}일만 남길까요?`, `지금은 ${fmtNum(now)}일 동안 남겨요. 저장하면 끝난 지 ${fmtNum(n)}일이 넘은 결과가 하루 안에 모두 지워지고, 되돌릴 수 없어요.`, '줄이고 저장', true))) {
+            busy(false);
+            return days.focus();
+          }
+          if (Object.keys(patch).length) await api('PUT', '/api/admin/settings', patch);
           d = await api('GET', '/api/admin/overview');
           sum.textContent = sumText();
+          draft = null;
+          from = d.settings;
+          days.value = String(from.retentionDays);
+          words.value = from.bannedWords.join('\n');
           toast('설정을 저장했어요');
         } catch (ex) {
-          err.textContent = ex.message;
-          err.classList.remove('hidden');
+          say(ex.message);
+          if (ex.data && ex.data.conflict) {
+            theirs = ex.data.bannedWords;
+            merge.classList.remove('hidden');
+          }
         }
-        save.disabled = false;
+        busy(false);
         return undefined;
       } },
         el('div', { class: 'field' }, el('span', { text: '결과 보존 기간' }), el('div', { class: 'unit' }, days, '일'), el('small', { text: '끝난 발표의 응답과 결과는 이 기간이 지나면 자동으로 지워져요.' })),
         el('label', { class: 'field' }, el('span', { text: '금칙어' }), words, el('small', { text: '이 표현이 들어간 응답과 질문은 큰 화면에서 자동으로 가려져요(결과 화면에서는 볼 수 있어요). 참가자 이름으로도 쓸 수 없어요. 띄어쓰기는 무시하고 비교해요.' })),
-        err, save));
+        err, merge, save));
   }
   function logTab(sec) {
     const body = el('tbody');

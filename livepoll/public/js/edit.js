@@ -4,7 +4,7 @@
 (async function () {
   const { $, $$, el, put, clear, api, toast, qs, icon, modal, TYPES, THEMES, typeTile, topbar, reactionIcon, REACTIONS, qrSvg } = LP;
   const root = $('#root');
-  const id = qs('id');
+  let id = qs('id'); // 지워진 자료를 새 자료로 저장하면 그 번호로 바뀐다
   if (!id) {
     location.replace('/app');
     return;
@@ -227,18 +227,27 @@
   let base = pres.updatedAt; // 마지막으로 불러오거나 저장한 판. 그사이 다른 창이 고쳤는지 서버가 이것으로 가려낸다
   const win = newId(); // 이 창의 이름. 저장은 됐는데 답을 못 받아 base가 뒤처졌을 때, 마지막에 저장한 창이 바로 이 창임을 서버가 알아본다
   let conflict = false; // 다른 창에서 고쳤다: 어느 쪽을 남길지 고를 때까지 저장을 멈춘다
+  let gone = false; // 자료가 지워졌다: 새 자료로 저장할지 그냥 나갈지 고를 때까지 저장을 멈춘다
+  let uploading = 0; // 아직 올리고 있는 이미지의 수(upload에서만 센다). 다 올라와 슬라이드에 들어가야 저장할 수 있다
   let live = pres.live || null; // 이 자료로 지금 진행 중인 발표
   // 로그인이 풀렸다(비밀번호가 바뀌었거나 오래 비웠다). 이 창을 떠나면 저장하지 못한 글이 사라지므로 새 창에서 로그인하고 돌아오게 한다
   let outside = false;
   LP.onLogout = () => {
-    if (!dirty) return false; // 잃을 것이 없으면 바로 로그인 화면으로 간다
+    if (!dirty && !uploading && !gone) return false; // 잃을 것이 없으면 바로 로그인 화면으로 간다
     outside = true;
     paintNotes();
     return true;
   };
+  // 다시 로그인했다: 안내를 걷어야 그 아래의 물음(다른 창에서 고침, 지워짐)이 보인다
+  function backIn() {
+    if (!outside) return false;
+    outside = false;
+    paintNotes();
+    return true;
+  }
   function paintSave() {
     clear(saveState);
-    if (conflict) {
+    if (conflict || gone) {
       saveState.classList.add('bad');
       saveState.removeAttribute('title');
       put(saveState, icon('alert', 16), el('span', { text: '저장을 멈췄어요' }));
@@ -251,6 +260,7 @@
     } else {
       saveState.removeAttribute('title');
       if (dirty) put(saveState, el('span', { text: '저장 중…' }));
+      else if (uploading) put(saveState, el('span', { text: '올리는 중…' }));
       else put(saveState, icon('cloudOk', 16), el('span', { text: '저장됨' }));
     }
   }
@@ -258,7 +268,7 @@
     dirty = true;
     clearTimeout(saveTimer);
     clearTimeout(retryTimer);
-    if (conflict) return;
+    if (conflict || gone) return;
     saveTimer = setTimeout(save, 600);
     if (!failed) paintSave();
   }
@@ -268,18 +278,16 @@
     saveTimer = 0;
     const mine = ++saveSeq;
     savePromise = savePromise.then(async () => {
-      if (mine !== saveSeq || conflict) return; // 더 새 저장이 줄 서 있거나, 어느 쪽을 남길지 아직 고르지 않았다
+      if (mine !== saveSeq || conflict || gone) return; // 더 새 저장이 줄 서 있거나, 어느 쪽을 남길지 아직 고르지 않았다
       try {
         const r = await api('PUT', '/api/presentations/' + id, { title: pres.title, settings: pres.settings, slides: pres.slides, base, win });
         base = r.updatedAt;
         failed = 0;
-        if (outside) {
-          outside = false;
-          paintNotes();
-          toast('다시 로그인했어요. 고친 내용을 저장했어요');
-        }
+        if (backIn()) toast('다시 로그인했어요. 고친 내용을 저장했어요');
+        seeLive(r.live);
         if (mine === saveSeq && !saveTimer) dirty = false;
       } catch (e) {
+        if (await isLost(e)) return;
         if (e.data && e.data.conflict) {
           conflict = true;
           failed = 0;
@@ -313,6 +321,7 @@
       dirty = false;
       clearTimeout(histTimer);
       histTimer = 0;
+      typeCache.clear(); // 옛 판의 설정을 새 판에 섞지 않는다
       sel = Math.max(0, pres.slides.findIndex((s) => s.id === keep));
       hist = [{ j: snap(), sel }];
       hi = 0;
@@ -324,7 +333,7 @@
       back();
       return true;
     } catch (e) {
-      toast(e.message, true);
+      if (!(await isLost(e))) toast(e.message, true);
       return false;
     }
   }
@@ -335,12 +344,61 @@
     paintNotes();
     save();
   }
+  // 잘못되었다는 답에서 이 창의 처지를 읽는다: 401이 아닌 답은 로그인이 되어 있다는 뜻이고, 404는 자료가 지워졌다는 뜻이다(그러면 true).
+  // 다만 새 창에서 다른 계정으로 로그인해도 404가 온다. 그때는 지워진 것이 아니라 이 창의 계정이 아직 로그인하지 않은 것이다
+  async function isLost(e) {
+    if (!e.status || e.status === 401) return false;
+    const me = e.status === 404 ? await api('GET', '/api/me').catch(() => null) : { user };
+    if (!me) return false;
+    if (me.user.id !== user.id) {
+      outside = true;
+      paintNotes();
+      return false;
+    }
+    backIn();
+    if (e.status !== 404) return false;
+    // 목록이나 다른 창에서 지웠다: 저장할 곳이 없으니 다시 해 보지 않고, 이 창에 남은 것을 어떻게 할지 묻는다
+    gone = true;
+    conflict = false;
+    failed = 0;
+    paintNotes();
+    paintSave();
+    return true;
+  }
+  // 지워진 자료를 새 자료로 남긴다. 창은 그대로 두고 저장할 곳만 바꾼다: 보내는 사이에 친 글, 되돌리기, 올리던 이미지가 모두 이어진다
+  async function saveAsNew(e) {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      const r = await api('POST', '/api/presentations', { title: pres.title, settings: pres.settings, slides: pres.slides });
+      id = r.id;
+      history.replaceState(null, '', '/edit?id=' + id);
+      gone = false;
+      live = null; // 진행 중이던 발표는 지워진 자료의 것이다
+      toast('새 자료로 저장했어요');
+      keepMine(); // 보내는 사이에 더 고친 것까지
+    } catch (err) {
+      btn.disabled = false;
+      toast(err.message, true);
+    }
+  }
+  // 발표가 시작되었거나 끝났으면 알림 줄과 시작 단추를 고친다. 참가자 수만 바뀐 것은 보이는 것이 없어서 그대로 둔다
+  function seeLive(now) {
+    const was = live;
+    live = now;
+    if ((was && was.id) !== (now && now.id)) paintNotes();
+  }
   function paintNotes() {
     clear(note);
     if (outside) {
       put(note, el('div', { class: 'ed-note is-warn', role: 'alert' }, icon('alert', 20),
         el('p', null, el('b', { text: '로그인이 풀렸어요' }), el('span', { text: '이 창은 그대로 두고 새 창에서 로그인해 주세요. 돌아오면 고친 내용을 이어서 저장해요.' })),
         el('a', { class: 'btn sm', href: '/login?next=%2Fapp', target: '_blank', rel: 'noopener', text: '새 창에서 로그인' })));
+    } else if (gone) {
+      put(note, el('div', { class: 'ed-note is-warn', role: 'alert' }, icon('alert', 20),
+        el('p', null, el('b', { text: '이 발표 자료는 지워졌어요' }), el('span', { text: '이 창에 남은 내용은 새 자료로 저장할 수 있어요.' })),
+        el('button', { class: 'btn sm', type: 'button', text: '새 자료로 저장', onclick: saveAsNew }),
+        el('button', { class: 'btn sm', type: 'button', text: '목록으로', onclick: toList })));
     } else if (conflict) {
       put(note, el('div', { class: 'ed-note is-warn', role: 'alert' }, icon('alert', 20),
         el('p', null, el('b', { text: '다른 창에서 이 자료를 고쳤어요' }), el('span', { text: '어느 쪽을 남길지 고를 때까지 저장하지 않아요.' })),
@@ -353,46 +411,89 @@
     }
     startBtn.lastChild.textContent = live ? '발표 이어 하기' : '발표 시작';
   }
-  // 이 창으로 돌아오면 그사이 바뀐 것을 살핀다: 진행 중인지, 다른 창에서 고쳤는지(여기서 고친 것이 없으면 조용히 새 판을 연다)
+  // 이 창으로 돌아오면 그사이 바뀐 것을 살핀다: 진행 중인지, 지워졌는지, 다른 창에서 고쳤는지(여기서 고친 것이 없으면 조용히 새 판을 연다)
   let peekAt = Date.now();
+  let peekTimer = 0;
+  const LAYER = '.modal-back:not(.out), .sheet-back:not(.out)'; // 열려 있는 대화창과 시트. 닫히는 중인 것은 없는 것으로 본다
+  const choosing = () => !!document.querySelector(LAYER + ', .menu, .dragging');
   async function peek() {
-    if (document.hidden || conflict || Date.now() - peekAt < 3000) return;
+    clearTimeout(peekTimer);
+    if (document.hidden || (!outside && (conflict || gone || Date.now() - peekAt < 3000))) return;
+    // 대화창과 메뉴, 끌고 있는 슬라이드는 처음 집은 때의 자료(설정, 슬라이드 차례)를 두고 고르는 중이다. 그 밑에서 자료를 바꾸면 남의 설정을
+    // 되돌리거나 엉뚱한 슬라이드를 건드린다: 고른 것이 자료에 들어간 다음에 다시 본다(여기서 고친 것이 있으면 저장할 때 어느 쪽을 남길지 묻는다)
+    if (choosing()) {
+      peekTimer = setTimeout(peek, 700);
+      return;
+    }
     peekAt = Date.now();
     const asked = base;
     try {
       const fresh = await api('GET', '/api/presentations/' + id);
-      if (JSON.stringify(fresh.live) !== JSON.stringify(live)) {
-        live = fresh.live;
-        paintNotes();
-      }
+      backIn();
+      seeLive(fresh.live);
       // 받아 오는 사이에 여기서 치기 시작했거나(dirty) 저장까지 끝냈으면(base가 바뀜) 받아 온 판은 이미 옛것이다
-      if (!dirty && !conflict && base !== undefined && base === asked && fresh.updatedAt !== base && await takeTheirs(fresh)) toast('다른 창에서 고친 내용을 불러왔어요');
-    } catch (e) { /* 연결이 끊겼으면 저장할 때 알린다 */ }
+      if (conflict || base === undefined || base !== asked || fresh.updatedAt === base) return;
+      commitField(); // 숫자 칸에 쳐 두기만 한 것도 여기서 고친 것이다
+      if (dirty) return;
+      if (choosing()) { // 받아 오는 사이에 대화창을 열었다
+        peekAt = 0;
+        peekTimer = setTimeout(peek, 700);
+      } else if (await takeTheirs(fresh)) toast('다른 창에서 고친 내용을 불러왔어요');
+    } catch (e) { // 연결이 끊겼으면 저장할 때 알린다
+      await isLost(e);
+    }
   }
-  window.addEventListener('focus', () => (outside ? save() : peek()));
+  // 로그인이 풀려 못 보낸 것이 있으면 다시 보내 본다. 저장을 멈춘 상태(고르는 중, 지워짐)에서는 자료를 물어보는 것으로 다시 로그인했는지 안다
+  const comeBack = () => (outside && dirty && !conflict && !gone ? save() : peek());
+  window.addEventListener('focus', comeBack);
   window.addEventListener('online', () => { if (dirty && failed) save(); });
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) {
-      if (outside) save();
-      else peek();
-    } else if (saveTimer) save();
+    if (!document.hidden) comeBack();
+    else if (saveTimer) save();
   });
   const onLeave = (e) => {
-    if (!dirty) return;
+    commitField();
+    if (!dirty && !uploading) return;
     if (saveTimer) save();
     e.preventDefault();
     e.returnValue = '';
   };
   window.addEventListener('beforeunload', onLeave);
-  const blocked = () => (outside ? '먼저 새 창에서 다시 로그인해 주세요.' : conflict ? '먼저 어느 쪽을 남길지 골라 주세요.' : '');
-  // 목록으로 나갈 때는 먼저 저장을 끝낸다(경고 없이 안전하게).
+  // 브라우저의 뒤로 가기로 되살아난 쪽은 떠나던 모습 그대로다: 꺼 둔 시작 단추와 걷어 낸 나가기 경고를 되돌리고, 그사이 바뀐 것을 살핀다
+  window.addEventListener('pageshow', (e) => {
+    if (!e.persisted) return;
+    startBtn.disabled = false;
+    window.addEventListener('beforeunload', onLeave);
+    peekAt = 0;
+    peek();
+  });
+  const blocked = () => (outside ? '먼저 새 창에서 다시 로그인해 주세요.' : gone ? '이 발표 자료는 지워졌어요. 새 자료로 저장한 뒤에 시작해 주세요.' : conflict ? '먼저 어느 쪽을 남길지 골라 주세요.' : '');
+  // 이미지가 올라오는 중에 떠나면 그 이미지는 어디에도 남지 않는다. 기다렸다 보내지 않고 멈춰 세운다: 올리기가 늦어지면 단추가 언제 풀릴지 알 수 없다
+  function stillSending() {
+    if (uploading) toast('이미지를 올리는 중이에요. 잠시만 기다려 주세요', true);
+    return uploading > 0;
+  }
+  // 떠나기 전에 먼저 저장을 끝낸다. 답이 오지 않는 저장을 끝없이 기다리게 하지는 않는다: 그래도 남은 것(dirty)은 부른 쪽이 말하거나 묻는다
+  const saveFirst = () => (dirty && !conflict && !gone ? Promise.race([save(), new Promise((r) => setTimeout(r, 5000))]) : null);
+  // 저장하지 못한 것을 버리고 떠나도 되는지 한 번 묻는다
+  const askDrop = (text, okLabel) => LP.confirmBox('저장하지 못한 내용이 사라져요', text, okLabel, true);
+  // 목록으로 나갈 때는 먼저 저장을 끝낸다(경고 없이 안전하게). 지워진 자료는 저장할 곳이 없으니 버려도 되는지 묻는다
+  async function toList() {
+    if (stillSending()) return;
+    await saveFirst();
+    if (dirty && !gone) {
+      toast(blocked() || '아직 저장하지 못했어요. 연결을 확인해 주세요.', true);
+      return;
+    }
+    if (dirty && !(await askDrop('이 발표 자료는 지워져서 저장할 곳이 없어요. 남기려면 취소하고 ‘새 자료로 저장’을 눌러 주세요.', '목록으로'))) return;
+    window.removeEventListener('beforeunload', onLeave);
+    location.href = '/app';
+  }
   for (const a of $$('a[href="/app"]', bar)) {
-    a.addEventListener('click', async (e) => {
-      if (!dirty) return;
+    a.addEventListener('click', (e) => {
+      if (!dirty && !uploading) return;
       e.preventDefault();
-      await save();
-      if (dirty) toast(blocked() || '아직 저장하지 못했어요. 연결을 확인해 주세요.', true);
-      else location.href = '/app';
+      toList();
     });
   }
   // 슬라이드로 가서 채울 곳에 커서를 둔다
@@ -402,23 +503,33 @@
   }
   async function start(anew) {
     const fresh = anew === true;
+    const resume = fresh ? null : live; // 돌아갈 발표. 저장하거나 묻는 사이에 끝난 것을 알게 될 수도 있어서(live가 비워짐) 누른 때의 것을 쥐고 있는다
+    if (stillSending()) return;
     startBtn.disabled = true;
-    if (dirty && !conflict) await save();
-    if (dirty && !(live && !fresh)) {
-      toast(blocked() || '저장한 뒤에 시작할 수 있어요. 연결을 확인해 주세요.', true);
-      startBtn.disabled = false;
+    await saveFirst();
+    if (resume && live) {
+      // 발표하다가 무대로 돌아가는 길은 막지 않는다. 다만 저장하지 못한 글은 여기서 사라지니 한 번만 묻는다
+      if (dirty && !(await askDrop('이 창에서 고친 내용을 아직 저장하지 못했어요. 지금 발표로 가면 그 내용은 남지 않아요.', '그대로 발표로 가기'))) {
+        startBtn.disabled = false;
+        return;
+      }
+      window.removeEventListener('beforeunload', onLeave);
+      location.href = '/present?s=' + resume.id;
       return;
     }
-    if (live && !fresh) {
-      if (conflict || dirty) window.removeEventListener('beforeunload', onLeave);
-      location.href = '/present?s=' + live.id;
+    if (dirty || gone || resume) { // resume: 저장하다가 그 발표가 끝난 것을 알았다. 묻지 않고 새 발표를 시작하지는 않는다
+      toast(blocked() || (dirty ? '저장한 뒤에 시작할 수 있어요. 연결을 확인해 주세요.' : '진행하던 발표는 끝났어요. 다시 누르면 새로 시작해요.'), true);
+      startBtn.disabled = false;
       return;
     }
     // 덜 채운 자료로는 새로 시작할 수 없으니, 지금 발표를 끝낼지 묻기 전에 먼저 살핀다
     const gaps = fresh ? todos().filter((x) => !canStart(pres.slides[x.i])) : [];
     if (gaps.length) await LP.askFix(gaps.map((x) => ({ slide: x.i, type: TYPES[pres.slides[x.i].type].name, text: x.why })), goFix);
     const ok = !gaps.length && await LP.startPresentation(id, goFix, fresh ? 'again' : '');
-    if (!ok) startBtn.disabled = false;
+    if (ok) return;
+    startBtn.disabled = false;
+    peekAt = 0; // 자료가 지워져서 시작하지 못한 것일 수도 있다
+    peek();
   }
 
   // 글을 치는 동안: 저장 예약, 축소판 곧 새로 그리기, 되돌리기 단계는 잠깐 쉬면 하나로.
@@ -601,14 +712,15 @@
     pushHist();
     renderAll();
   }
-  const typeCache = new WeakMap(); // 유형을 바꿨다 돌아오면 예전 설정을 되살린다
-  function changeType(type, extra) {
-    const s = cur();
+  const typeCache = new Map(); // 슬라이드 id → 유형마다 쓰던 설정. 유형을 바꿨다 돌아오면 되살린다(되돌리기를 하면 슬라이드가 새 객체가 되므로 id로 찾는다)
+  // id: 고르기 창을 연 슬라이드. 고르는 사이에 보던 슬라이드가 바뀌어도 그 슬라이드를 바꾼다
+  function changeType(id, type, extra) {
+    const s = pres.slides.find((x) => x.id === id);
     if (!s) return;
     before();
     const old = s.config;
-    let memo = typeCache.get(s);
-    if (!memo) typeCache.set(s, (memo = {}));
+    let memo = typeCache.get(id);
+    if (!memo) typeCache.set(id, (memo = {}));
     memo[s.type] = old;
     const c = Object.assign(DEFAULTS[type](), memo[type], extra);
     const list = (old.options || old.items || []).filter(Boolean);
@@ -630,6 +742,7 @@
     const ids = [];
     const bad = new Map(); // 까닭 → 파일 이름들
     const rest = [...addBtn.childNodes];
+    const from = cur() && cur().id;
     addBtn.disabled = true;
     for (let i = 0; i < list.length; i++) {
       put(clear(addBtn), sendingSign(`올리는 중 ${i + 1}/${list.length}`));
@@ -637,19 +750,28 @@
         if (pres.slides.length + ids.length >= 60) throw new Error('슬라이드는 60장까지 만들 수 있어요.');
         ids.push(await upload(list[i]));
       } catch (err) {
-        const { name } = list[i];
-        bad.set(err.message, [...(bad.get(err.message) || []), name.length > 28 ? `${name.slice(0, 16)}…${name.slice(-10)}` : name]);
+        const names = (err.late ? list.slice(i) : [list[i]]).map(({ name }) => (name.length > 28 ? `${name.slice(0, 16)}…${name.slice(-10)}` : name));
+        bad.set(err.message, [...(bad.get(err.message) || []), ...names]);
+        if (err.late) break; // 연결이 죽었다: 남은 것도 한 장마다 기다리게 하지 않는다
       }
     }
     put(clear(addBtn), rest);
     addBtn.disabled = false;
     if (ids.length) {
+      // 가만히 기다렸으면 첫 이미지로 데려간다. 그사이 다른 슬라이드로 갔거나 글을 치거나 대화창에서 고르고 있으면 그 자리에 둔다:
+      // 보던 것을 바꾸면 치던 글이 끊기고, 고른 것이 다른 슬라이드에 들어간다
+      const here = cur();
+      const idle = !here || (here.id === from && !inField(document.activeElement) && !choosing());
       before();
-      sel = pres.slides.length;
+      if (idle) sel = pres.slides.length;
       pres.slides.push(...ids.map((imageId) => ({ id: newId(), type: 'content', question: '', notes: '', config: Object.assign(DEFAULTS.content(), { layout: 'image', imageId }) })));
       schedule();
       pushHist();
-      renderAll();
+      if (idle) renderAll();
+      else {
+        renderList();
+        paintPos();
+      }
     }
     if (!bad.size) return toast(`이미지 ${ids.length}장을 슬라이드로 가져왔어요`);
     const lines = [...bad].map(([why, names]) => `${names.slice(0, 3).join(', ')}${names.length > 3 ? ` 외 ${names.length - 3}장` : ''}: ${why}`);
@@ -1932,12 +2054,15 @@
   // 위쪽 줄의 단추를 눌러도 글상자의 초점과 커서는 그대로 둔다
   mid.addEventListener('mousedown', (e) => { if (e.target.closest('.ed-ctx')) e.preventDefault(); });
   mid.addEventListener('focusout', () => requestAnimationFrame(paintCtx));
+  const posText = el('span', { class: 'pos' });
+  const paintPos = () => { posText.textContent = `${sel + 1} / ${pres.slides.length}`; };
   function renderTools() {
     const s = cur();
     if (!s) return;
+    paintPos();
     put(clear(toolsRow),
-      el('button', { class: 'type-pick', type: 'button', 'aria-label': `슬라이드 유형: ${typeName(s)}. 바꾸기`, title: '슬라이드 유형 바꾸기', onclick: () => pickType(changeType, '어떤 유형으로 바꿀까요?', { current: keyOfType(s) }) }, typeTile(s.type, 14), el('span', { text: typeName(s) }), icon('down', 16)),
-      el('span', { class: 'pos', text: `${sel + 1} / ${pres.slides.length}` }), mid,
+      el('button', { class: 'type-pick', type: 'button', 'aria-label': `슬라이드 유형: ${typeName(s)}. 바꾸기`, title: '슬라이드 유형 바꾸기', onclick: () => pickType((type, extra) => changeType(s.id, type, extra), '어떤 유형으로 바꿀까요?', { current: keyOfType(s) }) }, typeTile(s.type, 14), el('span', { text: typeName(s) }), icon('down', 16)),
+      posText, mid,
       el('button', { class: 'btn sm quiet', type: 'button', 'aria-label': '슬라이드 복제', title: '이 슬라이드 복제 (Ctrl+D)', onclick: () => duplicate() }, icon('copy', 16), el('span', { text: '복제' })),
       el('button', { class: 'btn sm quiet', id: 'del-slide', type: 'button', 'aria-label': '슬라이드 삭제', title: '이 슬라이드 삭제', onclick: () => removeSlide(sel) }, icon('trash', 16), el('span', { text: '삭제' })));
     paintMid();
@@ -1981,6 +2106,15 @@
         }
       }
     }
+  }
+  // 숫자 칸은 떠날 때 적용된다. 칸에 커서를 둔 채 저장하거나(Ctrl+S) 새로고침할 때는 먼저 적용하고 그 칸으로 돌아온다
+  function commitField() {
+    const a = document.activeElement;
+    if (!a || a.type !== 'number' || !panel.contains(a)) return;
+    const at = $$(FOCUSABLE, panel).indexOf(a);
+    a.blur();
+    const again = $$(FOCUSABLE, panel)[at];
+    if (again) again.focus({ preventScroll: true });
   }
   // ←→ 로 옆 칸으로 옮겨 가며 고르는 묶음
   function roving(box) {
@@ -2141,11 +2275,23 @@
       URL.revokeObjectURL(url);
     }
   }
+  const UPLOAD_MS = 60000; // 서버는 30초 넘게 걸리는 올리기를 스스로 끊는다. 그보다 오래 답이 없으면 연결이 죽은 것이다
+  // 이미지를 올리는 일은 모두 여기를 지난다: 올리는 중인 수(uploading)도 여기서만 세고, 잘못되거나 늦어져도 반드시 내려놓는다
   async function upload(file) {
     if (!/^image\/(png|jpeg|gif|webp)$/.test(file.type)) throw new Error('PNG, JPG, GIF, WebP 이미지만 올릴 수 있어요.');
-    const body = await shrink(file);
-    const r = await api('POST', '/api/images', body, { raw: true, headers: { 'Content-Type': body.type } });
-    return r.id;
+    let timer = 0;
+    uploading++;
+    paintSave();
+    try {
+      const body = await shrink(file);
+      const late = new Promise((_, no) => { timer = setTimeout(() => no(Object.assign(new Error('올리는 데 너무 오래 걸려서 멈췄어요. 연결을 확인하고 다시 올려 주세요.'), { late: true })), UPLOAD_MS); });
+      const r = await Promise.race([api('POST', '/api/images', body, { raw: true, headers: { 'Content-Type': body.type } }), late]);
+      return r.id;
+    } finally {
+      clearTimeout(timer);
+      uploading--;
+      paintSave();
+    }
   }
   // '올리는 중'은 이미지가 들어갈 자리마다 나온다: 캔버스에서는 그림(또는 빈 칸) 위, 패널에서는 이미지 칸. 캐릭터는 얼굴을 가리지 않게 발치에 둔다
   function paintSending() {
@@ -2436,11 +2582,12 @@
   // ===================================================================
   const inField = (t) => !!t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
   document.addEventListener('keydown', (e) => {
-    if (document.querySelector('.modal-back:not(.out), .sheet-back:not(.out)')) return; // 닫히는 중인 창은 없는 것으로 본다
+    if (document.querySelector(LAYER)) return;
     const mod = e.ctrlKey || e.metaKey;
     const k = e.key.toLowerCase();
     if (mod && k === 's') {
       e.preventDefault();
+      commitField();
       if (dirty) save();
     } else if (mod && (k === 'z' || k === 'y')) {
       // 글을 치는 중에도 편집기의 되돌리기를 쓴다: 복제·유형 바꾸기·여러 줄 붙여넣기 뒤에는 커서가 글상자에 들어가 있어

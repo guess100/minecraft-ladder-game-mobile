@@ -1617,6 +1617,58 @@ test('같은 창이 다시 보낸 저장은 충돌로 보지 않는다', async (
   assert.equal((await put('이름 없는 창', mine.updatedAt, '')).status, 409);
 });
 
+test('저장한 답에도 이 자료로 진행 중인 발표가 실린다: 편집하는 사이에 끝난 발표가 계속 진행 중으로 보이지 않게', async () => {
+  const s = await makeSession([{ type: 'content', question: '안내', config: {} }]);
+  const mine = (await api('GET', `/api/presentations/${s.presId}`)).json;
+  const save = async () => (await api('PUT', `/api/presentations/${s.presId}`, { title: mine.title, settings: mine.settings, slides: mine.slides })).json.live;
+  assert.equal(mine.live.id, s.id);
+  assert.deepEqual(await save(), mine.live, '불러올 때와 같은 모양으로 온다');
+  await cmd(s.id, { type: 'end' });
+  assert.equal(await save(), null);
+});
+
+test('지운 자료의 그림은 하루 더 남는다: 열어 둔 편집 창이 새 자료로 다시 저장할 수 있게', () => other({}, async (a) => {
+  const fs = require('node:fs');
+  const { runMaintenance } = require('../server/maintenance');
+  const dir = fs.mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'livepoll-test-')); // 백업이 놓이는 곳
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
+  const { json: { id: imageId } } = await api('POST', '/api/images', png, { raw: true, headers: { 'content-type': 'image/png' } });
+  const cleanUp = async (days) => { // 그림에 마지막으로 손댄 지 days일이 지난 뒤의 정리
+    a.db.run('UPDATE images SET created_at = created_at - ?', days * 86400000);
+    runMaintenance(a.db, a.mgr, dir);
+    return (await fetch(`${base}/img/${imageId}`)).status;
+  };
+  const make = async () => (await api('POST', '/api/presentations', { title: '그림 자료', slides: [{ type: 'content', question: '그림', config: { layout: 'image', imageId } }] })).json.id;
+  const first = await make();
+  assert.equal(await cleanUp(30), 200, '쓰고 있는 그림은 오래되어도 남는다');
+  await api('DELETE', `/api/presentations/${first}`);
+  assert.equal(await cleanUp(0), 200, '방금 지운 자료의 그림');
+  const second = await make();
+  assert.equal(await cleanUp(30), 200, '새 자료로 다시 저장했다');
+  await api('DELETE', `/api/presentations/${second}`);
+  assert.equal(await cleanUp(2), 404, '아무도 다시 쓰지 않으면 치운다');
+  fs.rmSync(dir, { recursive: true, force: true });
+}));
+
+test('관리 설정: 보내지 않은 항목은 그대로 두고, 그사이 다른 창에서 고친 금칙어는 덮지 않고 알려 준다', () => other({}, async () => {
+  const put = (body) => api('PUT', '/api/admin/settings', body);
+  const now = async () => Object.values((await api('GET', '/api/admin/overview')).json.settings);
+  assert.equal((await put({ retentionDays: 90, bannedWords: ['바보'] })).status, 200);
+  assert.equal((await put({ retentionDays: 400 })).status, 200);
+  assert.deepEqual(await now(), [400, ['바보']], '기간만 고치면 금칙어는 그대로다');
+  assert.equal((await put({ bannedWords: [' 바보 ', '멍청이', ''], wordsWere: ['바보'] })).status, 200);
+  assert.deepEqual(await now(), [400, ['바보', '멍청이']], '금칙어만 고치면 기간은 그대로다');
+  const late = await put({ retentionDays: 30, bannedWords: ['바보', '얼간이'], wordsWere: ['바보'] }); // 옛 목록을 보고 고친 창
+  assert.equal(late.status, 409);
+  assert.deepEqual([late.json.conflict, late.json.bannedWords], [true, ['바보', '멍청이']], '지금 목록을 함께 알려 준다');
+  assert.deepEqual(await now(), [400, ['바보', '멍청이']], '알려 줄 때는 아무것도 저장하지 않는다');
+  assert.equal((await put({ bannedWords: ['바보', '멍청이'], wordsWere: ['바보'] })).status, 200, '두 창이 똑같이 고쳤으면 물을 것이 없다');
+  assert.equal((await put({ bannedWords: ['바보', '멍청이', '얼간이'], wordsWere: late.json.bannedWords })).status, 200);
+  assert.equal((await put({ retentionDays: 0 })).status, 400);
+  assert.equal((await put({ retentionDays: 90, bannedWords: [] })).status, 200, '둘 다 보내는 방식도 그대로 쓸 수 있다');
+  assert.deepEqual(await now(), [90, []]);
+}));
+
 test('그림 글자: 이어 붙인 그림은 흩어지지 않고, 길이를 잘라도 반쪽이 남지 않는다', async () => {
   const { cleanText, cleanMultiline } = require('../server/util');
   const family = '👨\u200d👩\u200d👧';

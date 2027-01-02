@@ -17,6 +17,12 @@
   bar.replaceWith(topbar(user));
 
   const load = () => api('GET', `/api/sessions/${encodeURIComponent(sid)}/results`);
+  // 결과가 없을 때의 쪽. 보고 있는 사이에 다른 창에서 지웠으면 열어 둔 대화창(내려받기)도 쓸 수 없으니 함께 닫는다
+  function missing(e) {
+    for (const b of document.querySelectorAll('.modal-head .icon-btn')) b.click();
+    page.classList.remove('is-loading');
+    put(clear(page), LP.emptyState({ code: Avatars.withMood(LP.HOST, 5), title: '결과를 찾지 못했어요', text: e.message, action: el('a', { class: 'btn', href: '/app', text: '내 발표 자료로 가기' }) }));
+  }
   let r;
   let presId = null; // 이 결과가 나온 발표 자료(지워졌으면 null)
   try {
@@ -27,8 +33,7 @@
       if (ses && (mine.presentations || []).some((p) => p.id === ses.presentationId)) presId = ses.presentationId;
     }
   } catch (e) {
-    page.classList.remove('is-loading');
-    put(clear(page), LP.emptyState({ code: Avatars.withMood(LP.HOST, 5), title: '결과를 찾지 못했어요', text: e.message, action: el('a', { class: 'btn', href: '/app', text: '내 발표 자료로 가기' }) }));
+    missing(e);
     return;
   }
 
@@ -137,12 +142,32 @@
   const hasQuiz = () => r.slides.some((s) => s.type === 'quiz');
   const hasQna = () => r.slides.some((s) => s.type === 'qna') || !!r.qna;
 
-  function openExport() {
+  // 링크로 받는 파일은 받지 못해도 이 쪽이 알 수 없다. 결과가 그대로 있는지 먼저 물어보고 받는다(로그인이 풀렸으면 api가 로그인 화면으로 보낸다)
+  async function download(url, said) {
+    try {
+      await load();
+    } catch (e) {
+      if (e.status === 404) {
+        clearTimeout(S.timer);
+        missing(e);
+      } else toast(e.message, true);
+      return;
+    }
+    const a = document.body.appendChild(el('a', { href: url, download: '' }));
+    a.click();
+    a.remove();
+    toast(said);
+  }
+  async function openExport() {
     const protect = el('input', { type: 'checkbox', checked: true });
-    const raw = el('a', { href: exportUrl('raw', true), download: '', text: '응답 목록 CSV' });
+    const csv = (kind, text) => el('a', { href: exportUrl(kind, true), download: '', text, onclick: (e) => {
+      e.preventDefault();
+      download(e.currentTarget.href, 'CSV 파일을 내려받고 있어요');
+    } });
+    const raw = csv('raw', '응답 목록 CSV');
     protect.addEventListener('change', () => (raw.href = exportUrl('raw', protect.checked)));
     const sheet = (pic, name, text) => el('li', null, icon(pic, 22), el('div', null, el('b', { text: name }), el('p', { text })));
-    return modal('엑셀로 내려받기', [
+    const url = await modal('엑셀로 내려받기', [
       el('p', { text: '엑셀 파일 하나에 시트 두 장이 담겨요.' }),
       el('ul', { class: 'rp-sheets' },
         sheet('table', '질문별 집계', '질문마다 보기별 응답 수와 비율이 나와요. 보고서에 옮겨 쓰기 좋아요.'),
@@ -150,14 +175,9 @@
       // 사람이 적을 때만 뜻이 있는 설정이라 그때만 보인다
       r.joined < 5 ? el('label', { class: 'switch' }, protect, el('span', { class: 'track' }), el('span', { class: 'label' }, '글로 쓴 응답은 빼고 받기',
         el('small', { text: '참가자가 5명보다 적어서 누가 썼는지 짐작될 수 있어요. 응답 목록에서 주관식 · 단어 · 질문 내용을 빼요.' }))) : null,
-      el('p', { class: 'rp-csv' }, '다른 프로그램에서 쓸 파일이 필요하면 ', el('a', { href: exportUrl('summary', true), download: '', text: '질문별 집계 CSV' }), ' 또는 ', raw, '로 받을 수 있어요.'),
-    ], [{ label: '닫기', value: null }, { label: '내려받기', kind: 'primary', autofocus: true, value: () => {
-      const a = document.body.appendChild(el('a', { href: exportUrl('xlsx', protect.checked), download: '' }));
-      a.click();
-      a.remove();
-      toast('엑셀 파일을 내려받고 있어요');
-      return true;
-    } }]);
+      el('p', { class: 'rp-csv' }, '다른 프로그램에서 쓸 파일이 필요하면 ', csv('summary', '질문별 집계 CSV'), ' 또는 ', raw, '로 받을 수 있어요.'),
+    ], [{ label: '닫기', value: null }, { label: '내려받기', kind: 'primary', autofocus: true, value: () => exportUrl('xlsx', protect.checked) }]);
+    if (url) download(url, '엑셀 파일을 내려받고 있어요');
   }
   async function removeAll() {
     if (!(await confirmBox('이 결과를 삭제할까요?', (isLive() ? '진행 중인 발표가 바로 끝나요. ' : '') + '이 발표에서 받은 응답과 결과를 모두 지워요. 되돌릴 수 없어요.', '삭제', true))) return;
@@ -362,8 +382,9 @@
     S.seg = el('div', { class: 'seg', role: 'group', 'aria-label': '보기' });
     const views = [['all', '전체'], hasQuiz() ? ['quiz', '퀴즈'] : null, hasQna() ? ['qna', 'Q&A'] : null].filter(Boolean);
     for (const [id, label] of views) S.seg.append(el('button', { type: 'button', 'data-view': id, text: label, onclick: () => setView(id) }));
-    S.allBtn = el('button', { class: 'btn sm quiet', type: 'button', onclick: () => setAllTables(!S.allTables) }, icon('table', 16), el('span', { text: '모두 표로 보기' }));
-    S.jump = el('button', { class: 'btn sm quiet', type: 'button', 'aria-haspopup': 'menu', onclick: (e) => menu(e.currentTarget, S.cards.map((c) => ({ label: c.label, onclick: () => jumpTo(c) }))) }, el('span', { text: '질문으로 이동' }), icon('down', 16));
+    S.allBtn = el('button', { class: 'btn sm quiet', type: 'button', onclick: () => setAllTables(!S.allTables) }, icon('table', 16), el('span', { text: allLabel() }));
+    // 메뉴를 열어 둔 사이에 발표가 끝나 쪽을 다시 지으면 카드도 새것이 된다: 누를 때 그 질문의 카드를 찾는다
+    S.jump = el('button', { class: 'btn sm quiet', type: 'button', 'aria-haspopup': 'menu', onclick: (e) => menu(e.currentTarget, S.cards.map(({ id, label }) => ({ label, onclick: () => jumpTo(S.cards.find((c) => c.id === id)) }))) }, el('span', { text: '질문으로 이동' }), icon('down', 16));
     S.tabs = el('div', { class: 'rp-tabs' }, views.length > 1 ? S.seg : el('h2', { class: 'rp-by', text: '질문별 결과' }), el('span', { class: 'grow' }), S.jump, S.allBtn);
     S.bare = el('h2', { class: 'rp-sub hidden' });
     S.list = el('div', { class: 'rp-list' });
@@ -461,11 +482,13 @@
     // 인쇄할 때는 보기와 상관없이 모두 나오도록, 감추는 것은 속성으로만 표시한다(results.css의 인쇄 규칙이 되살린다).
     for (const c of S.cards) c.node.toggleAttribute('data-off', S.view !== 'all' && c.kind !== S.view);
     S.rating.toggleAttribute('data-off', S.view !== 'all');
+    if (isLive()) apply(); // 감춰 둔 사이에 첫 답이 온 차트는 자리가 없어 그려지지 않았다
   }
+  const allLabel = () => (S.allTables ? '표 모두 접기' : '모두 표로 보기');
   function setAllTables(on) {
     S.allTables = !!on;
     for (const c of S.cards) if (c.table && !c.node.classList.contains('is-empty')) c.setTable(S.allTables);
-    S.allBtn.lastChild.textContent = S.allTables ? '표 모두 접기' : '모두 표로 보기';
+    S.allBtn.lastChild.textContent = allLabel();
   }
   function jumpTo(card) {
     if (!card) return;
@@ -491,7 +514,12 @@
             if (ended) build();
             else apply();
           }
-        } catch (e) { /* 다음 차례에 다시 읽는다 */ }
+        } catch (e) { // 다음 차례에 다시 읽는다. 지워진 결과는 다시 읽어도 없으니 그렇다고 알리고 멈춘다
+          if (e.status === 404) {
+            missing(e);
+            return;
+          }
+        }
       }
       if (isLive()) schedule();
     }, 6000);

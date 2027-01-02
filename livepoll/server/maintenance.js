@@ -26,7 +26,7 @@ function runMaintenance(db, mgr, dataDir, log = () => {}) {
   db.run('DELETE FROM invites WHERE expires_at < ?', now - 30 * 86400000);
   db.run('DELETE FROM resets WHERE expires_at < ?', now);
   db.run('DELETE FROM audit_log WHERE at < ?', now - 365 * 86400000);
-  // 어느 발표 자료에서도 쓰지 않는 이미지 정리(올린 지 하루가 지난 것만).
+  // 어느 발표 자료에서도 쓰지 않는 이미지 정리(올린 지, 또는 쓰던 자료를 지운 지 하루가 지난 것만).
   const used = new Set();
   const collect = (json) => {
     for (const m of String(json).matchAll(/"imageId":"([A-Za-z0-9_-]+)"/g)) used.add(m[1]);

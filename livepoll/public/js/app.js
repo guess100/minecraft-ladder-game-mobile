@@ -367,8 +367,8 @@
       if (!list.length) tail.append(el('div', { class: 'no-match' }, el('b', { text: '찾는 자료가 없어요' }), '다른 낱말로 찾아보거나 찾기 칸을 비워 주세요.'));
       else if (shown.length < list.length) tail.append(el('div', { class: 'more-row' }, el('button', { class: 'btn', type: 'button', text: `발표 자료 ${fmtNum(list.length - shown.length)}개 더 보기`, onclick: () => { ui.all = true; draw(); } })));
     };
-    // 자료가 여러 줄을 넘기면 찾기와 줄 세우기를 내놓는다
-    if (decks.length > 6) {
+    // 자료가 여러 줄을 넘기면 찾기와 줄 세우기를 내놓는다. 찾는 말이 남아 있으면 자료가 줄어도 둔다: 지울 칸도 없이 걸러진 채로 남지 않게
+    if (decks.length > 6 || ui.q) {
       const input = el('input', { class: 'input', type: 'search', placeholder: '이름으로 찾기', 'aria-label': '발표 자료를 이름으로 찾기', value: ui.q, autocomplete: 'off', oninput: (e) => { ui.q = e.target.value; draw(); } });
       const seg = el('div', { class: 'seg', role: 'group', 'aria-label': '줄 세우기' }, [['recent', '최근 수정'], ['run', '최근 진행'], ['name', '이름']].map(([id, label]) =>
         el('button', { type: 'button', 'aria-pressed': String(ui.sort === id), text: label, onclick: (e) => { ui.sort = id; $$('button', seg).forEach((b) => b.setAttribute('aria-pressed', String(b === e.currentTarget))); draw(); } })));
@@ -427,7 +427,7 @@
       else if (q) box.append(el('div', { class: 'no-match' }, el('b', { text: '찾는 발표가 없어요' }), '다른 낱말로 찾아보거나 찾기 칸을 비워 주세요.'));
     };
     const tools = el('div', { class: 'tools' });
-    if (all.length > 6) tools.append(el('div', { class: 'search' }, glass(), el('input', { class: 'input', type: 'search', placeholder: '이름으로 찾기', 'aria-label': '지난 발표를 이름으로 찾기', value: ui.runQ, autocomplete: 'off', oninput: (e) => { ui.runQ = e.target.value; draw(); } })));
+    if (all.length > 6 || (all.length && ui.runQ)) tools.append(el('div', { class: 'search' }, glass(), el('input', { class: 'input', type: 'search', placeholder: '이름으로 찾기', 'aria-label': '지난 발표를 이름으로 찾기', value: ui.runQ, autocomplete: 'off', oninput: (e) => { ui.runQ = e.target.value; draw(); } })));
     if (deckId) tools.append(el('span', { class: 'filter-chip' }, `${deck ? deck.title : '지운 자료'}의 진행만 보는 중`, el('a', { class: 'icon-btn', href: '#runs', 'aria-label': '모든 발표 보기' }, icon('x', 16))));
     if (tools.firstChild) page.append(tools);
     if (!all.length) {
@@ -460,6 +460,7 @@
     }
   }
   let lastHash = location.hash;
+  let runArg = viewOf().arg; // 어느 자료의 지난 결과를 보고 있었는지('' = 모든 자료)
   const onRoute = () => {
     if (location.hash === '#account') { // 계정 메뉴의 '비밀번호 바꾸기': 보기는 그대로 두고 대화창만 연다
       history.replaceState(null, '', '/app' + lastHash);
@@ -468,6 +469,12 @@
     }
     if (location.hash === lastHash) return;
     lastHash = location.hash;
+    const v = viewOf();
+    if (v.name === 'runs' && v.arg !== runArg) { // 다른 자료의 결과를 보러 왔다: 앞에서 찾던 말로 거르면 결과가 없는 것처럼 보인다
+      runArg = v.arg;
+      ui.runQ = '';
+    }
+    $$('.modal-head .icon-btn').forEach((b) => b.click()); // 앞 보기에서 연 대화창은 그 보기와 함께 닫는다
     render();
     window.scrollTo(0, 0);
   };
@@ -481,16 +488,38 @@
     if (location.hash) history.pushState(null, '', '/app');
     onRoute();
   });
-  // 다른 탭에서 발표를 시작하거나 끝내고 돌아오면 목록을 새로 읽는다
+  // 다른 탭에서 발표를 시작하거나 끝내고 돌아오면 목록을 새로 읽는다. 열린 대화창과 메뉴 밑은 바꾸지 않는다
   let loadedAt = Date.now();
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState !== 'visible' || Date.now() - loadedAt < 5000 || $('.modal') || $('.menu') || ui.q || ui.runQ) return;
+  async function freshen() {
+    if (document.visibilityState !== 'visible' || $('.modal') || $('.menu')) return;
     loadedAt = Date.now();
-    api('GET', '/api/presentations').then((d) => {
-      if (JSON.stringify(d) === JSON.stringify(data) || $('.modal') || $('.menu')) return;
-      data = d;
-      render();
-    }).catch(() => {});
+    const sought = ui.q + '\n' + ui.runQ;
+    const d = await api('GET', '/api/presentations').catch(() => null);
+    if (!d || JSON.stringify(d) === JSON.stringify(data) || $('.modal') || $('.menu')) return;
+    if (sought !== ui.q + '\n' + ui.runQ) { // 읽어 오는 사이에 찾는 말을 치기 시작했다: 칸을 새로 그려 글자를 끊지 않고 다음에 돌아올 때 읽는다
+      loadedAt = 0;
+      return;
+    }
+    data = d;
+    // 찾기 칸에 두었던 커서는 새로 그린 칸의 그 자리에 돌려 놓는다
+    const was = document.activeElement;
+    const at = was && was.matches('.search input') ? was.selectionStart : -1;
+    render();
+    const box = at < 0 ? null : $('.search input', page);
+    if (box) {
+      box.focus({ preventScroll: true });
+      box.setSelectionRange(at, at);
+    }
+  }
+  document.addEventListener('visibilitychange', () => { if (Date.now() - loadedAt >= 5000) freshen(); });
+  // 브라우저의 뒤로 가기로 되살아난 쪽은 떠나던 모습 그대로다: 새 자료를 만들러 가며 꺼 둔 단추를 되돌리고 목록을 새로 읽는다
+  window.addEventListener('pageshow', (e) => {
+    if (!e.persisted) return;
+    creating = false;
+    const b = $('#new-deck');
+    if (b) b.disabled = false;
+    loadedAt = 0;
+    freshen();
   });
 
   try {

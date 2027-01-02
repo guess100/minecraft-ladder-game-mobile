@@ -164,7 +164,15 @@ function createApp(opts = {}) {
     if (!s || s.ownerId !== user.id) throw new HttpError(404, '발표를 찾지 못했어요.');
     return s;
   };
-  const presOut = (p) => ({ id: p.id, title: p.title, settings: cleanSettings(JSON.parse(p.settings)), slides: JSON.parse(p.slides), updatedAt: p.updated_at });
+  // 편집 화면이 보는 자료. live = 지금 이 자료로 진행 중인 발표: "발표 이어 하기"를 보여 준다.
+  // 저장할 때도 함께 알려 준다: 편집하는 사이에 끝난 발표가 계속 진행 중으로 보이지 않게
+  const presOut = (p) => {
+    const on = mgr.liveOf(p.id).at(-1);
+    return {
+      id: p.id, title: p.title, settings: cleanSettings(JSON.parse(p.settings)), slides: JSON.parse(p.slides), updatedAt: p.updated_at,
+      live: on ? { id: on.id, code: on.code, startedAt: on.startedAt, joined: on.namedCount() } : null,
+    };
+  };
 
   // --- 계정 ---
   route('GET', '/api/me', {}, ({ user }) => {
@@ -233,11 +241,7 @@ function createApp(opts = {}) {
     db.run('INSERT INTO presentations(id, owner_id, title, settings, slides, created_at, updated_at) VALUES(?,?,?,?,?,?,?)', id, user.id, cleanText(body.title, 80) || '제목 없는 발표', JSON.stringify(cleanSettings(body.settings)), JSON.stringify(slides), now, now);
     return { id };
   });
-  route('GET', '/api/presentations/:id', { auth: 'user' }, ({ user, params }) => {
-    const p = ownPresentation(user, params.id);
-    const on = mgr.liveOf(p.id).at(-1); // 지금 이 자료로 진행 중인 발표: 편집 화면이 "발표 이어 하기"를 보여 준다
-    return { ...presOut(p), live: on ? { id: on.id, code: on.code, startedAt: on.startedAt, joined: on.namedCount() } : null };
-  });
+  route('GET', '/api/presentations/:id', { auth: 'user' }, ({ user, params }) => presOut(ownPresentation(user, params.id)));
   const lastWriter = new Map(); // 자료 id -> {win, at}: 마지막으로 저장한 창. 메모리에만 둔다(서버가 다시 켜지면 한 번 더 물어볼 뿐이다)
   route('PUT', '/api/presentations/:id', { auth: 'user', limit: 512 * 1024 }, ({ user, params, body }) => {
     const p = ownPresentation(user, params.id);
@@ -256,6 +260,8 @@ function createApp(opts = {}) {
   });
   route('DELETE', '/api/presentations/:id', { auth: 'user' }, ({ user, params }) => {
     const p = ownPresentation(user, params.id);
+    // 이 자료를 열어 둔 편집 창은 새 자료로 다시 저장할 수 있다. 그때까지 그림이 남아 있게, 정리(만든 지 하루가 지난 것부터)를 지금부터 세게 한다
+    for (const { config } of JSON.parse(p.slides)) if (config && config.imageId) db.run('UPDATE images SET created_at=? WHERE id=?', Date.now(), config.imageId);
     db.run('DELETE FROM presentations WHERE id=?', p.id);
     lastWriter.delete(p.id);
     db.audit(user.id, 'presentation.delete', `${p.id} ${p.title}`);
@@ -454,10 +460,15 @@ function createApp(opts = {}) {
     return { ok: true };
   });
   route('POST', '/api/admin/users/:id/reset', { auth: 'admin' }, ({ user, params }) => ({ token: auth.createReset(user, params.id) }));
-  route('PUT', '/api/admin/settings', { auth: 'admin' }, ({ user, body }) => {
-    const days = Math.round(Number(body.retentionDays));
+  route('PUT', '/api/admin/settings', { auth: 'admin', limit: 256 * 1024 }, ({ user, body }) => { // 금칙어는 고친 목록과 고치기 전 목록이 함께 온다
+    // 보내지 않은 항목은 지금 값을 그대로 둔다: 기간만 고친 창이 그사이 다른 창에서 넣은 금칙어를 지우지 않게
+    const now = { days: db.setting('retentionDays', DEFAULT_RETENTION_DAYS), words: db.setting('bannedWords', []) };
+    const days = body.retentionDays === undefined ? now.days : Math.round(Number(body.retentionDays));
     if (!Number.isFinite(days) || days < 1 || days > 3650) throw bad('보존 기간은 1~3650일로 입력해 주세요.');
-    const words = (Array.isArray(body.bannedWords) ? body.bannedWords : []).map((w) => cleanText(w, 30)).filter(Boolean).slice(0, 1000);
+    const words = body.bannedWords === undefined ? now.words : (Array.isArray(body.bannedWords) ? body.bannedWords : []).map((w) => cleanText(w, 30)).filter(Boolean).slice(0, 1000);
+    // wordsWere = 화면이 고치기 시작한 목록. 그사이 목록이 바뀌었으면 덮어쓰지 않고 지금 목록을 알려 준다. 없이 보내면 그대로 저장한다
+    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    if (body.wordsWere !== undefined && !same(body.wordsWere, now.words) && !same(words, now.words)) throw new HttpError(409, '그사이 다른 창에서 금칙어를 고쳤어요. 지금 목록을 불러와 확인한 뒤에 저장해 주세요.', { conflict: true, bannedWords: now.words });
     db.setSetting('retentionDays', days);
     db.setSetting('bannedWords', words);
     mgr.loadBanned();
