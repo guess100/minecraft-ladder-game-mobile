@@ -882,7 +882,10 @@
       return;
     }
     if (quiz && v.phase === 'board') {
-      if (changed('main', base.concat(v.final, v.tie, JSON.stringify(v.board)).join('|'))) Viz.board(viz, v.board, s.id + ':board', { fit: true, final: v.final, tie: v.tie });
+      if (changed('main', base.concat(v.final, v.tie, JSON.stringify(v.board)).join('|'))) {
+        Viz.board(viz, v.board, s.id + ':board', { fit: true, final: v.final, tie: v.tie });
+        clearLane();
+      }
       return;
     }
     if (!changed('main', base.concat(v.shown, JSON.stringify(tally)).join('|'))) return;
