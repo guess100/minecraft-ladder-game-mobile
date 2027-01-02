@@ -406,6 +406,7 @@ input.title-input:focus { background: var(--card); border-color: var(--ink); }
   .ed-undo, .ed-redo { display: none; }
   #settings-btn > span:not(.ic), .save-state:not(.bad) > span:not(.ic) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .save-state.bad > span:not(.ic) { display: none; }
+  .ed-note:has(.btn + .btn) p { flex-basis: calc(100% - 30px); } /* 둘 가운데 고르는 단추는 글 아래에 나란히 둔다 */
   .ed-tools { gap: 6px; }
   .ed-mid .hint-line { visibility: hidden; }
   .ed-tools .pos { display: none; }

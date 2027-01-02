@@ -413,6 +413,284 @@ const PARTS = {
     await host.click('.user-chip');
     assert.deepEqual(await host.locator('.menu .menu-item').allTextContents(), ['관리', '내 발표 자료', '비밀번호 바꾸기', '접속 시험', '로그아웃']);
     await host.keyboard.press('Escape');
+
+    // ================= 다른 창과 섞어 쓸 때 =================
+    t.step = '편집: 다른 창과 섞어 쓰기';
+    const ask = (question, options = ['가', '나']) => ({ type: 'choice', question, config: { options } });
+    const make = async (title, slides) => (await hostApi('POST', '/api/presentations', { title, settings: { theme: 'paper' }, slides })).id;
+    const read = (id) => hostApi('GET', '/api/presentations/' + id);
+    const elsewhere = async (id, patch) => hostApi('PUT', '/api/presentations/' + id, { ...(await read(id)), base: undefined, ...patch }); // 다른 창에서 저장했다
+    const begin = (id) => hostApi('POST', `/api/presentations/${id}/sessions`, {});
+    const finish = (ses) => hostApi('POST', `/api/host/sessions/${ses.id}/command`, { type: 'end' });
+    const comeBack = () => host.evaluate(() => window.dispatchEvent(new Event('focus'))); // 다른 창에 다녀왔다
+    const later = (ms) => host.evaluate((n) => { const real = Date.now.bind(Date); Date.now = () => real() + n; }, ms); // 이 창의 시계만 앞으로 돌린다
+    const edit = async (id) => { await host.goto(`${base}/edit?id=${id}`); await host.waitForSelector('.ed-thumb'); };
+    const note = (words) => host.waitForSelector(`.ed-note:has-text("${words}")`, { timeout: 5000 });
+    const inDialog = (label) => host.click(`.modal-foot .btn:has-text("${label}")`);
+    const fastPage = async (url, sign) => { // 기다리는 대신 시계를 돌려 보는 쪽
+      const p = await t.hostCtx.newPage();
+      watch(p, url);
+      await p.clock.install();
+      await p.goto(base + url);
+      await p.waitForSelector(sign);
+      return p;
+    };
+    // 로그인이 풀린 사이 다른 창이 먼저 고쳤다: 다시 로그인하면 로그인 안내가 아니라 어느 쪽을 남길지 묻는다
+    const talkId = await make('섞어 쓰는 자료', [ask('첫째'), ask('둘째')]);
+    const talk = await begin(talkId);
+    await edit(talkId);
+    await elsewhere(talkId, { title: '다른 창의 제목' });
+    await t.hostCtx.clearCookies();
+    await host.fill('.title-input', '이 창의 제목');
+    await note('로그인이 풀렸어요');
+    await t.signIn();
+    await comeBack();
+    await note('다른 창에서 이 자료를 고쳤어요');
+    // 그대로 발표로 돌아가려면 저장하지 못한 글을 두고 가도 되는지 한 번 묻는다
+    await host.click('#start-btn:has-text("발표 이어 하기")');
+    await host.waitForSelector('.modal:has-text("저장하지 못한 내용이 사라져요")');
+    await inDialog('취소');
+    assert.equal(await host.inputValue('.title-input'), '이 창의 제목', '취소하면 글이 그대로 있다');
+    await host.click('#start-btn');
+    await inDialog('그대로 발표로 가기');
+    await host.waitForURL(/\/present\?s=/);
+    // 편집하는 사이에 발표가 끝나면, 다음에 저장할 때 '지금 진행 중'이 사라진다
+    await edit(talkId);
+    await note('지금 진행 중');
+    await finish(talk);
+    await host.fill('.title-input', '섞어 쓰는 자료');
+    await host.waitForSelector('#start-btn:has-text("발표 시작")', { timeout: 5000 });
+    assert.equal(await host.locator('.ed-note').count(), 0);
+
+    // 이미지를 올리는 동안: 저장됨이라고 하지 않고, 시작하거나 나가지 않고, 하던 일을 끊지 않는다
+    const pngOf = async (name) => ({ name, mimeType: 'image/png', buffer: await host.screenshot({ clip: { x: 0, y: 0, width: 320, height: 180 } }) });
+    const pics = [await pngOf('하나.png'), await pngOf('둘.png')];
+    const upId = await make('이미지를 가져올 자료', [ask('첫째'), ask('둘째')]);
+    await edit(upId);
+    let gate;
+    let letIn;
+    await host.route('**/api/images', async (r) => { await gate; await r.continue(); });
+    const bring = async () => { // 이미지 두 장을 가져온다. letIn()을 부를 때까지는 올리는 중이다
+      gate = new Promise((r) => { letIn = r; });
+      await host.click('#add-slide');
+      await host.locator('.is-import input').setInputFiles(pics);
+      await host.waitForSelector('.save-state:has-text("올리는 중…")');
+    };
+    const count = (n) => host.waitForFunction((k) => document.querySelectorAll('.ed-thumb').length === k, n, { timeout: 5000 });
+    await bring();
+    await host.click('#start-btn');
+    await host.waitForSelector('.toast:has-text("이미지를 올리는 중이에요")');
+    await host.locator('.topbar a[href="/app"]:visible').first().click();
+    assert.match(host.url(), /\/edit\?id=/);
+    await host.click('#q-input');
+    await host.keyboard.press('End');
+    await host.keyboard.type(' 질문을 적는 사이에');
+    letIn();
+    await count(4);
+    await host.keyboard.type(' 이미지가 올라와요');
+    await saved();
+    got = await read(upId);
+    assert.equal(got.slides[0].question, '첫째 질문을 적는 사이에 이미지가 올라와요', '치던 글이 끊기지 않는다');
+    assert.ok(got.slides[3].config.imageId);
+    // 유형을 고르는 사이에 이미지가 다 올라와도, 고른 유형은 고르기 시작한 슬라이드에 들어간다
+    await host.locator('.ed-thumb').nth(1).click();
+    await bring();
+    await host.click('.type-pick');
+    letIn();
+    await count(6);
+    await host.click('.type-card:has-text("순위 매기기")');
+    await saved();
+    assert.deepEqual((await read(upId)).slides.map((s) => s.type), ['choice', 'ranking', 'content', 'content', 'content', 'content']);
+    await host.keyboard.press('Control+z');
+    await host.keyboard.press('Control+z');
+    assert.equal(await host.locator('.ed-thumb').count(), 4, '여러 장 가져오기는 되돌리기 한 번이다');
+    await saved();
+    await host.unroute('**/api/images');
+    // 응답이 오지 않는 업로드는 1분 뒤에 그만둔다: 시작도 나가기도 못 하게 붙잡아 두지 않는다
+    const stuck = await fastPage('/edit?id=' + upId, '.ed-thumb');
+    await stuck.route('**/api/images', () => {});
+    await stuck.click('#add-slide');
+    await Promise.all([stuck.waitForRequest('**/api/images'), stuck.locator('.is-import input').setInputFiles(pics)]);
+    await stuck.clock.fastForward(61000);
+    await stuck.waitForSelector('.toast:has-text("너무 오래 걸려서 멈췄어요")', { timeout: 4000 });
+    await stuck.waitForSelector('.save-state:has-text("저장됨")', { timeout: 4000 });
+    await stuck.close();
+
+    // 대화창을 열어 둔 사이 다른 창이 고쳤으면, 그 판을 말없이 불러오지도 덮지도 않는다
+    await later(4000);
+    await host.click('#settings-btn');
+    await elsewhere(upId, { settings: { theme: 'night', names: true } });
+    await comeBack();
+    await host.waitForTimeout(400);
+    await host.click('.modal .switch:has-text("승인한 질문만") .track');
+    await inDialog('저장');
+    await note('다른 창에서 이 자료를 고쳤어요');
+    got = await read(upId);
+    assert.deepEqual([got.settings.theme, got.settings.names], ['night', true], '다른 창의 설정이 남아 있다');
+    await host.click('.ed-note button:has-text("새로 불러오기")');
+    await saved();
+
+    // 열어 둔 자료를 목록에서 지웠다: 새 자료로 저장하거나 목록으로 나간다
+    await hostApi('DELETE', '/api/presentations/' + upId);
+    await host.fill('.title-input', '지운 뒤에 고친 자료');
+    await note('이 발표 자료는 지워졌어요');
+    await host.click('.ed-note button:has-text("목록으로")');
+    await host.waitForSelector('.modal:has-text("저장하지 못한 내용이 사라져요")');
+    await shot(host, '52-edit-gone');
+    await inDialog('취소');
+    await host.click('.ed-note button:has-text("새 자료로 저장")');
+    await host.waitForSelector('.ed-note', { state: 'detached' });
+    await saved();
+    const newId = new URL(host.url()).searchParams.get('id');
+    assert.notEqual(newId, upId);
+    got = await read(newId);
+    assert.deepEqual([got.title, got.settings.theme, got.slides.length], ['지운 뒤에 고친 자료', 'night', 4]);
+    assert.equal((await t.hostCtx.request.get(`${base}/img/${got.slides[3].config.imageId}`)).status(), 200, '그림도 함께 남는다');
+
+    // 숫자 칸에 커서를 둔 채 Ctrl+S, 유형을 바꿔 글을 치고 한 번 되돌린 뒤 원래 유형으로
+    const smallId = await make('작은 자료', [{ type: 'number', question: '몇 명인가요?', config: { min: 0, max: 20 } }, ask('과일', ['사과', '배'])]);
+    await edit(smallId);
+    await host.click('.ed-insp [aria-label="최댓값"]');
+    await host.keyboard.press('Control+a');
+    await host.keyboard.type('45');
+    await Promise.all([host.waitForResponse((r) => r.request().method() === 'PUT', { timeout: 4000 }), host.keyboard.press('Control+s')]);
+    assert.equal((await read(smallId)).slides[0].config.max, 45);
+    await host.locator('.ed-thumb').nth(1).click();
+    await host.click('.type-pick');
+    await host.click('.type-card:has-text("주관식")');
+    await host.fill('#q-input', '좋아하는 과일');
+    await host.keyboard.press('Control+z');
+    await host.click('.type-pick');
+    await host.click('.type-card:has-text("객관식")');
+    await saved();
+    assert.deepEqual((await read(smallId)).slides[1].config.options, ['사과', '배'], '유형을 되돌리면 보기도 돌아온다');
+
+    t.step = '목록: 다른 창과 섞어 쓰기';
+    const resId = await make('결과를 볼 자료', [ask('첫째'), { type: 'wordcloud', question: '한 단어로', config: {} }, { type: 'quiz', question: '하나는?', config: { mode: 'select', options: ['가', '나'], correct: [0], seconds: 20 } }, ask('넷째'), ask('다섯째'), ask('여섯째')]);
+    for (let i = 0; i < 7; i++) await finish(await begin(talkId));
+    await host.goto(base + '/app#runs');
+    await host.fill('.search input', '섞어');
+    await host.evaluate((id) => { location.hash = '#runs=' + id; }, event.id);
+    await host.waitForSelector('.filter-chip');
+    assert.equal(await host.locator('.run').count(), 1, '다른 자료의 결과는 앞에서 찾던 말로 거르지 않는다');
+    // 찾는 말이 있어도 다녀온 사이에 끝난 발표를 새로 읽는다
+    const shown = await begin(newId);
+    await host.goto(base + '/app');
+    await host.fill('.search input', '자료');
+    await host.waitForSelector('.deck.is-live');
+    await finish(shown);
+    await later(6000);
+    await host.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await host.waitForSelector('.deck.is-live', { state: 'detached', timeout: 4000 });
+    assert.equal(await host.evaluate(() => document.activeElement.value), '자료', '찾기 칸에 두었던 커서도 그대로다');
+    // 자료가 여섯 개로 줄면 찾기 칸이 필요 없지만, 찾는 말이 남아 있으면 지울 수 있게 그대로 둔다
+    await host.click('[aria-label="작은 자료 더 보기"]');
+    await host.click('.menu-item:has-text("삭제")');
+    await inDialog('삭제');
+    await host.waitForSelector('[aria-label="작은 자료 더 보기"]', { state: 'detached' });
+    assert.match(await host.textContent('.hd p'), /발표 자료 6개/);
+    assert.equal(await host.inputValue('.search input'), '자료');
+    // 미리 보기를 연 채 뒤로 가면 대화창도 닫힌다
+    await host.click('text=템플릿으로 시작');
+    await host.click('.tpl:has-text("교육 이해도 퀴즈")');
+    await host.waitForSelector('.modal .tp-slide');
+    await host.goBack();
+    await host.waitForSelector('.modal', { state: 'detached', timeout: 3000 });
+
+    t.step = '결과: 다른 창과 섞어 쓰기';
+    const first = await begin(resId);
+    const sendOne = await t.guests(first.code, 3);
+    const goNext = () => hostApi('POST', `/api/host/sessions/${first.id}/command`, { type: 'next' });
+    await goNext();
+    await sendOne(0, [0]);
+    await goNext();
+    const res = await fastPage('/results?s=' + first.id, '.rp-live');
+    await res.click('[data-view=quiz]');
+    for (let i = 0; i < 3; i++) await sendOne(i, ['도전', '협업']);
+    await res.clock.fastForward(6100);
+    await res.waitForFunction(() => /3명 참여/.test(document.querySelector('[data-type=wordcloud] .res-meta').textContent));
+    await res.click('[data-view=all]');
+    await res.waitForFunction(() => document.querySelectorAll('[data-type=wordcloud] .vz-word').length === 2, null, { timeout: 4000 }); // 감춰 둔 사이에 첫 답이 온 그림
+    await res.click('.btn:has-text("모두 표로 보기")');
+    await res.click('.btn:has-text("질문으로 이동")');
+    await finish(first);
+    await res.clock.fastForward(6100);
+    await res.waitForSelector('.rp-live', { state: 'detached' });
+    assert.equal(await res.locator('.btn:has-text("표 모두 접기")').count(), 1, '표가 열려 있으면 단추는 접기라고 말한다');
+    await res.click('.menu-item:has-text("6. 여섯째")');
+    await res.waitForFunction(() => window.scrollY > 0, null, { timeout: 3000 }); // 열어 둔 메뉴는 새로 지은 쪽에서도 쓸 수 있다
+    // 지운 결과: 내려받는다고 말하지 않고, 진행 중이라고도 하지 않는다
+    await hostApi('DELETE', '/api/sessions/' + first.id);
+    await res.click('.btn:has-text("엑셀로 내려받기")');
+    await res.click('.modal-foot .btn:has-text("내려받기")');
+    await res.waitForSelector('text=결과를 찾지 못했어요', { timeout: 4000 });
+    assert.equal(await res.locator('.toast').count(), 0);
+    await res.close();
+    const second = await begin(resId);
+    const res2 = await fastPage('/results?s=' + second.id, '.rp-live');
+    await hostApi('DELETE', '/api/sessions/' + second.id);
+    await res2.clock.fastForward(6100);
+    await res2.waitForSelector('text=결과를 찾지 못했어요', { timeout: 4000 });
+    await res2.close();
+
+    t.step = '관리: 다른 창과 섞어 쓰기';
+    const rules = async () => Object.values((await hostApi('GET', '/api/admin/overview')).settings);
+    const saveRules = async (words) => { await host.click('.adm-form button[type=submit]'); await host.waitForSelector(words); };
+    await host.goto(base + '/admin#settings');
+    await host.waitForSelector('.adm-form');
+    await hostApi('PUT', '/api/admin/settings', { retentionDays: 90, bannedWords: ['바보'] }); // 다른 창에서 금칙어를 넣었다
+    await host.fill('.adm-form input', '400');
+    await saveRules('.toast:has-text("설정을 저장했어요")');
+    assert.deepEqual(await rules(), [400, ['바보']], '기간만 고치면 그사이 들어온 금칙어가 남는다');
+    await hostApi('PUT', '/api/admin/settings', { retentionDays: 400, bannedWords: ['바보', '멍청이'] });
+    await host.fill('.adm-form textarea', '바보\n얼간이');
+    await host.click('.adm-tabs a:has-text("사용 기록")');
+    await host.click('.adm-tabs a:has-text("설정")');
+    assert.equal(await host.inputValue('.adm-form textarea'), '바보\n얼간이', '다른 묶음을 보고 와도 치던 것이 남는다');
+    await saveRules('.adm-form .error-text:has-text("다른 창에서 금칙어를 고쳤어요")');
+    assert.deepEqual(await rules(), [400, ['바보', '멍청이']]);
+    await host.click('.adm-form .btn:has-text("지금 목록 불러오기")');
+    assert.equal(await host.inputValue('.adm-form textarea'), '바보\n멍청이\n얼간이', '지금 목록에 여기서 고친 것을 더한다');
+    await saveRules('.toast:has-text("설정을 저장했어요")');
+    assert.deepEqual(await rules(), [400, ['바보', '멍청이', '얼간이']]);
+    const third = await begin(resId);
+    await host.goto(base + '/admin');
+    await host.click('.adm-tabs a:has-text("진행 중")');
+    await host.waitForSelector('.rowx');
+    await finish(third);
+    await host.click('.btn:has-text("발표 끝내기")');
+    await inDialog('발표 끝내기');
+    await host.waitForSelector('text=지금 진행 중인 발표가 없어요', { timeout: 4000 }); // 이미 끝난 발표는 까닭을 말하고 목록에서 뺀다
+
+    t.step = '브라우저의 뒤로 가기';
+    // 사람이 쓰는 브라우저는 뒤로 가면 떠나던 쪽을 그대로 되살린다. 시험용 브라우저는 늘 새로 읽으므로, 되살리게 켠 브라우저를 따로 띄운다
+    const keeper = await require('playwright').chromium.launch({ channel: 'chromium', ignoreDefaultArgs: ['--disable-back-forward-cache'] });
+    try {
+      const ctx = await keeper.newContext();
+      await ctx.request.post(base + '/api/login', { data: { login: 'admin', password: 'admin-pass-1234' } });
+      const p = await ctx.newPage();
+      watch(p, '뒤로 가기');
+      const leaveAndBack = async (button, url, sign) => {
+        await p.evaluate(() => window.addEventListener('pageshow', (e) => { window.__kept = e.persisted; }));
+        await p.click(button);
+        await p.waitForURL(url);
+        await p.waitForSelector(sign);
+        await p.goBack({ waitUntil: 'commit' }); // 되살린 쪽에는 load가 다시 오지 않는다
+        await p.waitForFunction(() => window.__kept === true, null, { timeout: 4000 });
+      };
+      await p.goto(base + '/app');
+      await p.waitForSelector('.deck-title');
+      await leaveAndBack('#new-deck', /\/edit\?id=/, '.ed-thumb');
+      await p.click('#new-deck');
+      await p.waitForURL(/\/edit\?id=/, { timeout: 4000 }); // 새 발표 자료를 또 만들 수 있다
+      await p.goto(`${base}/edit?id=${resId}`);
+      await p.waitForSelector('.ed-thumb');
+      await leaveAndBack('#start-btn', /\/present\?s=/, '.lobby');
+      await p.click('#start-btn:has-text("발표 이어 하기")', { timeout: 4000 }); // 단추가 꺼진 채로 남지 않는다
+      await p.waitForURL(/\/present\?s=/, { timeout: 4000 });
+    } finally {
+      await keeper.close();
+    }
   },
   // 대기실, 객관식, 워드클라우드, 주관식과 공감 투표, 척도
   async polls(t) {
