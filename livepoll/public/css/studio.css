@@ -138,6 +138,7 @@
 .run-body b i { font-style: normal; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .run-body b .badge { flex: none; }
 .run-body .m { display: block; font-size: var(--sd-2); color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.run-body .m i { font-style: normal; }
 .run-go { flex: none; display: flex; align-items: center; gap: 2px; font-size: var(--sd-2); color: var(--text-2); }
 .run:hover .run-go { color: var(--ink); }
 .run:hover .run-body b i { text-decoration: underline; }
@@ -191,7 +192,12 @@
   /* 지난 진행: 좁은 화면에서는 이름이 한 줄을 다 쓰고, 진행 중 배지는 그 아래로 내려간다 */
   .run-body b { flex-wrap: wrap; gap: 2px 8px; }
   .run-body b i { flex: 1 1 100%; }
+  /* 좁아서 줄이 바뀌면 가운뎃점은 줄 사이에서 사라진다: 점을 조각의 왼쪽 바깥에 그려 두어, 줄 맨 앞에 온 점은 상자 밖으로 잘린다 */
   .run-body .m { white-space: normal; }
+  .run-body .m > i { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .run-body .m > span { display: inline-block; position: relative; margin-right: .9em; white-space: nowrap; }
+  .run-body .m > span:last-child { margin-right: 0; }
+  .run-body .m > i + span::before { content: '·'; content: '·' / ''; position: absolute; left: -.62em; }
 }
 @media (max-width: 380px) {
   .deck-actions .btn.quiet.sm:not(.deck-more) .ic { display: none; }

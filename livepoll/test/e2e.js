@@ -192,6 +192,14 @@ const PARTS = {
     assert.equal(await host.locator('.ed-thumb').count(), 2);
     await host.keyboard.press('Control+z');
     assert.equal(await host.locator('.ed-thumb').count(), 1, '복제를 Ctrl+Z로 되돌린다');
+    // 두 칸을 쉬지 않고 잇달아 고쳐도 되돌리기 한 번은 한 칸만 되돌린다
+    const opts = () => host.locator('.opt-text').allTextContents();
+    await host.locator('.opt-text').nth(0).fill('첫째 고침');
+    await host.locator('.opt-text').nth(1).fill('둘째 고침');
+    await host.keyboard.press('Control+z');
+    assert.deepEqual((await opts()).slice(0, 2), ['첫째 고침', '둘째'], '되돌리기 한 번에 두 칸이 함께 바뀌지 않는다');
+    await host.keyboard.press('Control+z');
+    assert.deepEqual((await opts()).slice(0, 2), ['첫째', '둘째']);
     // 새 퀴즈는 정답을 정해 두지 않고 고르게 한다: 안 고르면 채울 슬라이드로 센다
     await host.click('#add-slide');
     await host.click('.type-card:has-text("퀴즈 · 보기에서 고르기")');

@@ -127,6 +127,14 @@
     if (Date.now() - histFrom > 3000) pushHist();
     else histTimer = setTimeout(pushHist, 500);
   };
+  // 다른 칸으로 옮겨 가면 앞 칸에서 고친 것은 따로 한 단계로 묶는다(빨리 오가며 고쳐도 되돌리기 한 번에 두 칸이 함께 바뀌지 않게)
+  let fieldWas = '';
+  document.addEventListener('focusin', (e) => {
+    const t = e.target;
+    const now = [cur() && cur().id, t.dataset.ek || t.id || t.name || t.getAttribute('aria-label') || t.tagName].join('|');
+    if (now !== fieldWas && histTimer) pushHist();
+    fieldWas = now;
+  });
   // 목록을 바꾸는 일 앞에서 부른다: 치던 글을 먼저 한 단계로 묶고, 지금 고른 슬라이드를 기억한다.
   function before() {
     pushHist();

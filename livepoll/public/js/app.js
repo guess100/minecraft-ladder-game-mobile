@@ -212,10 +212,10 @@
   function runRow(s) {
     const d = new Date(s.startedAt);
     const isLive = s.status === 'live';
-    const meta = isLive ? `참여 코드 ${fmtCode(s.code)} · ${fmtNum(s.joined)}명 참여 · ${fmtAgo(s.startedAt)} 시작` : [`${fmtNum(s.joined)}명 참여`, `${pad(d.getHours())}:${pad(d.getMinutes())} 시작`, spanText(s)].filter(Boolean).join(' · ');
+    const meta = isLive ? [`참여 코드 ${fmtCode(s.code)}`, `${fmtNum(s.joined)}명 참여`, `${fmtAgo(s.startedAt)} 시작`] : [`${fmtNum(s.joined)}명 참여`, `${pad(d.getHours())}:${pad(d.getMinutes())} 시작`, spanText(s)].filter(Boolean);
     return el('a', { class: 'run', href: isLive ? '/present?s=' + s.id : '/results?s=' + s.id },
       el('div', { class: 'run-date', 'aria-hidden': 'true' }, el('div', null, `${d.getMonth() + 1}월`, el('b', { text: String(d.getDate()) }))),
-      el('div', { class: 'run-body' }, el('b', null, el('i', { text: s.title }), isLive ? el('span', { class: 'badge live', text: '지금 진행 중' }) : null), isLive ? null : el('span', { class: 'sr-only', text: whenText(s.startedAt) }), el('span', { class: 'm', text: meta })),
+      el('div', { class: 'run-body' }, el('b', null, el('i', { text: s.title }), isLive ? el('span', { class: 'badge live', text: '지금 진행 중' }) : null), isLive ? null : el('span', { class: 'sr-only', text: whenText(s.startedAt) }), el('span', { class: 'm' }, meta.map((t, i) => [i ? el('i', { text: ' · ' }) : null, el('span', { text: t })]))),
       el('span', { class: 'run-go' }, isLive ? '발표 이어 하기' : '결과', icon('right', 16)));
   }
 
