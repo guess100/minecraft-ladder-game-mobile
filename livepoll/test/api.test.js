@@ -874,6 +874,13 @@ test('같은 자료로 진행 중인 발표가 있으면 이어서 할지 새로
   assert.equal(again.json.id, undefined);
   assert.deepEqual([again.json.live.id, again.json.live.code, again.json.live.joined], [s.id, s.code, 1]);
   assert.equal((await view(s.id)).json.answered, 1, '진행 중인 회차는 그대로다');
+  // 자료에 빠진 것이 있어 새로 시작하지 못하면 진행 중인 회차를 끝내지 않는다
+  const good = (await api('GET', `/api/presentations/${s.presId}`)).json;
+  const put = (slides) => api('PUT', `/api/presentations/${s.presId}`, { title: good.title, settings: good.settings, slides });
+  await put([...good.slides, { type: 'choice', question: '', config: { options: ['', ''] } }]);
+  assert.equal((await api('POST', `/api/presentations/${s.presId}/sessions`, { fresh: true })).status, 400);
+  assert.equal((await view(s.id)).json.answered, 1, '시작하지 못했으면 앞선 회차는 그대로다');
+  await put(good.slides);
   // 새로 시작을 고르면 앞선 회차는 종료되고 새 코드가 나온다
   const fresh = await api('POST', `/api/presentations/${s.presId}/sessions`, { fresh: true });
   assert.equal(fresh.status, 200);

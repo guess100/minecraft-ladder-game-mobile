@@ -272,11 +272,11 @@ function createApp(opts = {}) {
       const r = running[running.length - 1];
       return { live: { id: r.id, code: r.code, startedAt: r.startedAt, joined: r.namedCount() } };
     }
+    const s = mgr.start(user, p); // 먼저 시작해 본다: 자료에 빠진 것이 있어 시작하지 못하면 진행 중인 발표는 그대로 둔다
     for (const r of running) {
       r.command({ type: 'end' });
       db.audit(user.id, 'session.end', r.id);
     }
-    const s = mgr.start(user, p);
     db.audit(user.id, 'session.start', s.id);
     return { id: s.id, code: s.code };
   });
