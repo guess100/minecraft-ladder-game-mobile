@@ -21,7 +21,7 @@
   }
   const ACTIONS = {
     login: '로그인', 'login.fail': '로그인 실패', signup: '가입', 'invite.create': '초대 링크 만들기', 'password.change': '비밀번호 바꾸기',
-    'session.start': '발표 시작', 'session.end': '발표 끝', 'session.end.admin': '관리자가 발표를 끝냄', 'session.autoend': '오래 둔 발표가 자동으로 끝남',
+    'session.start': '발표 시작', 'session.end': '발표 끝', 'session.end.admin': '관리자가 발표를 끝냄', 'session.autoend': '2주 동안 쓰지 않은 발표가 자동으로 끝남',
     'session.export': '결과 내려받기', 'session.delete': '결과 삭제', 'presentation.delete': '발표 자료 삭제', 'retention.delete': '보존 기간이 지난 결과 삭제',
     'user.update': '계정 바꾸기', 'settings.update': '설정 바꾸기',
   };
@@ -97,10 +97,10 @@
         el('div', { class: 'col', text: u.role === 'admin' ? '관리자' : '발표자' }),
         el('div', { class: 'col date', text: fmtDate(u.createdAt).slice(0, 10) + ' 가입' }),
         el('div', { class: 'col state' }, u.disabled ? el('span', { class: 'badge bad', text: '사용 중지' }) : el('span', { class: 'badge good is-ok', text: '사용 중' })),
-        el('div', { class: 'end' }, u.id === user.id ? '나' : el('button', { class: 'icon-btn', type: 'button', 'aria-label': `${u.name} 계정 더 보기`, 'aria-haspopup': 'menu', onclick: userMenu(u) }, icon('more', 18)))))));
+        el('div', { class: 'end' }, u.id === user.id ? el('span', { class: 'me', text: '나' }) : el('button', { class: 'icon-btn', type: 'button', 'aria-label': `${u.name} 계정 더 보기`, 'aria-haspopup': 'menu', onclick: userMenu(u) }, icon('more', 18)))))));
   }
   function liveTab(sec) {
-    put(sec, el('div', { class: 'sec-h' }, el('div', null, el('h2', { text: `진행 중인 발표 ${fmtNum(d.live.length)}개` }), el('p', { text: '발표자가 끝내지 않은 발표예요. 오래 둔 발표는 자동으로 끝나요.' }))));
+    put(sec, el('div', { class: 'sec-h' }, el('div', null, el('h2', { text: `진행 중인 발표 ${fmtNum(d.live.length)}개` }), el('p', { text: '발표자가 끝내지 않은 발표예요. 2주 동안 아무도 손대지 않으면 자동으로 끝나요.' }))));
     if (!d.live.length) return sec.append(LP.emptyState({ code: '13-4-1', title: '지금 진행 중인 발표가 없어요', text: '누군가 발표를 시작하면 여기에 나타나요.' }));
     return sec.append(el('div', { class: 'rows' }, d.live.map((s) => el('div', { class: 'rowx' },
       el('div', { class: 'who' }, el('b', null, el('i', { text: s.title }), el('span', { class: 'badge live', text: '진행 중' })), el('span', { text: `${s.owner || '알 수 없음'} · 참여 코드 ${fmtCode(s.code)} · 접속 ${fmtNum(s.participants)}명 · ${fmtDate(s.startedAt)} 시작` })),

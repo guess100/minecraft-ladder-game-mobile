@@ -312,6 +312,7 @@
 .rowx .col { flex: none; width: 120px; font-size: var(--sd-2); color: var(--text-2); }
 .rowx .col.state { width: 84px; }
 .rowx .end { flex: none; min-width: 40px; display: flex; justify-content: flex-end; font-size: var(--sd-2); color: var(--text-2); }
+.rowx .end .me { width: var(--iconbtn, 40px); text-align: center; }   /* 다른 줄의 더 보기 단추와 세로줄을 맞춘다 */
 .rowx.off .who b, .rowx.off .ava { opacity: .55; }
 .adm-form { display: flex; flex-direction: column; gap: 20px; max-width: 560px; }
 .adm-form .unit { display: flex; align-items: center; gap: 8px; }

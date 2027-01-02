@@ -42,41 +42,33 @@
   const typeName = (s) => (s.type === 'quiz' && s.config && s.config.mode === 'type' ? '퀴즈 · 직접 입력' : (TYPES[s.type] || TYPES.content).name);
   const exportUrl = (kind, protect) => `/api/sessions/${encodeURIComponent(sid)}/export?kind=${kind}&protect=${protect ? 1 : 0}`;
 
+  // 가장 앞선 것. 같은 값이 여럿이면 "(공동)"을 붙여 함께 말한다: 하나만 말하면 나머지는 진 것처럼 읽힌다.
+  // list = [[이름, 값], …], show = 이름을 몇 개까지 적을지, extra(값, 공동인가)
+  function leadOf(label, list, show, extra) {
+    const max = Math.max(0, ...list.map((x) => x[1]));
+    if (!max) return null;
+    const tops = list.filter((x) => x[1] === max);
+    const rest = tops.length - show;
+    return { label: label + (tops.length > 1 ? ' (공동)' : ''), value: tops.slice(0, show).map((x) => x[0]).join(', ') + (rest > 0 ? ` 외 ${fmtNum(rest)}개` : ''), extra: extra(max, tops.length > 1) };
+  }
   // 질문 한 장의 요약 한 줄: {label, value, extra}. 말할 것이 없으면 null.
   function takeOf(s) {
     const t = s.tally;
     const c = s.config || {};
-    if (s.type === 'qna') {
-      const top = (s.qna || []).filter((q) => q.status === 'visible' || q.status === 'answered').sort((a, b) => b.votes - a.votes)[0];
-      return top && top.votes > 0 ? { label: '공감이 가장 많은 질문', value: top.text, extra: `공감 ${fmtNum(top.votes)}개` } : null;
-    }
+    if (s.type === 'qna') return leadOf('공감이 가장 많은 질문', (s.qna || []).filter((q) => q.status === 'visible' || q.status === 'answered').map((q) => [q.text, q.votes]), 1, (n) => `공감 ${fmtNum(n)}개`);
     if (!t || !t.n) return null;
     switch (s.type) {
-      case 'choice': {
-        const max = Math.max(...t.counts);
-        if (!max) return null;
-        const tops = t.counts.map((n, i) => (n === max ? i : -1)).filter((i) => i >= 0);
-        return { label: tops.length > 1 ? '가장 많이 고른 답 (공동)' : '가장 많이 고른 답', value: tops.slice(0, 2).map((i) => c.options[i]).join(', ') + (tops.length > 2 ? ` 외 ${tops.length - 2}개` : ''), extra: pct(max, t.n) + '%' };
-      }
+      case 'choice': return leadOf('가장 많이 고른 답', t.counts.map((n, i) => [c.options[i], n]), 2, (n) => pct(n, t.n) + '%');
       case 'quiz': return { label: '정답률', value: pct(t.right, t.n) + '%', extra: `${fmtNum(t.n)}명 중 ${fmtNum(t.right)}명이 맞혔어요` };
-      case 'wordcloud': {
-        const w = (t.words || []).find((x) => !x.hidden);
-        return w ? { label: '가장 많이 나온 말', value: w.word, extra: `${fmtNum(w.count)}번` } : null;
-      }
-      case 'open': {
-        if (!t.voted) return null;
-        const top = (t.items || []).filter((x) => !x.hidden).sort((a, b) => (b.votes || 0) - (a.votes || 0))[0];
-        return top && top.votes > 0 ? { label: '공감을 가장 많이 받은 글', value: top.text, extra: `공감 ${fmtNum(top.votes)}개` } : null;
-      }
+      case 'wordcloud': return leadOf('가장 많이 나온 말', (t.words || []).filter((x) => !x.hidden).map((x) => [x.word, x.count]), 3, (n) => `${fmtNum(n)}번`);
+      case 'open': return t.voted ? leadOf('공감을 가장 많이 받은 글', (t.items || []).filter((x) => !x.hidden).map((x) => [x.text, x.votes || 0]), 1, (n) => `공감 ${fmtNum(n)}개`) : null;
       case 'scale': {
         if (!t.items.length) return null;
         if (t.items.length === 1) return { label: '평균', value: one(t.items[0].avg) + '점', extra: `${c.max}점 만점` };
-        let best = 0;
-        t.items.forEach((x, i) => { if (x.avg > t.items[best].avg) best = i; });
-        return { label: '가장 높은 항목', value: c.items[best], extra: one(t.items[best].avg) + '점' };
+        return leadOf('가장 높은 항목', t.items.map((x, i) => [c.items[i], x.avg]), 2, (v) => one(v) + '점');
       }
-      case 'ranking': return { label: '1위', value: c.options[t.order[0]], extra: `${fmtNum(t.firsts[t.order[0]])}명이 1위로 골랐어요` };
-      case 'points': return t.total ? { label: '가장 많은 점수', value: c.options[t.order[0]], extra: pct(t.sums[t.order[0]], t.total) + '%' } : null;
+      case 'ranking': return leadOf('1위', t.score.map((n, i) => [c.options[i], n]), 2, (n, tied) => (tied ? `${fmtNum(n)}점` : `${fmtNum(t.firsts[t.order[0]])}명이 1위로 골랐어요`));
+      case 'points': return leadOf('가장 많은 점수', t.sums.map((n, i) => [c.options[i], n]), 2, (n) => pct(n, t.total) + '%');
       case 'number': {
         if (t.mean === null || t.mean === undefined) return null;
         const u = c.unit || '';
