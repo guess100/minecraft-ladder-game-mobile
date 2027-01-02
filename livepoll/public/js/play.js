@@ -812,7 +812,7 @@
   }
   // 얼굴과 이름을 함께 다시 뽑는다. 직접 적은 이름은 건드리지 않는다.
   function reroll(paint) {
-    profileDraft.avatar = Avatars.random();
+    profileDraft.avatar = Avatars.random(profileDraft.avatar);
     // 이름을 기록하는 발표에서는 별명을 지어 주지 않는다: 누가 답했는지 알아야 하는 자리다.
     if (!profileDraft.typed && !state.names) profileDraft.name = Avatars.nickname(profileDraft.avatar);
     if (!state.me) store.set(K_PROF, Object.assign(profileDraft, { t: Date.now() }));

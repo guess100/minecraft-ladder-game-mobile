@@ -122,7 +122,7 @@ function summaryRows(s) {
         break;
       case 'ranking':
         rows.push(head(['순위', '보기', '점수', '1위로 고른 수']));
-        t.order.forEach((opt, pos) => rows.push([pos + 1, c.options[opt], t.score[opt], t.firsts[opt]]));
+        t.order.forEach((opt) => rows.push([1 + t.score.filter((x) => x > t.score[opt]).length, c.options[opt], t.score[opt], t.firsts[opt]])); // 점수가 같으면 같은 순위
         break;
       case 'points':
         rows.push(head(['보기', '받은 점수 합', '비율(%)', '1인 평균']));

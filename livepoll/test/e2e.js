@@ -368,7 +368,7 @@ const PARTS = {
         const firstName = await p.inputValue('.name-row input');
         assert.ok(firstName.length >= 3, '들어오자마자 캐릭터에 맞는 이름이 채워져 있다');
         await p.click('.join-ava'); // 다른 캐릭터로
-        await p.waitForFunction((b) => document.querySelector('.join-ava .ava').dataset.code !== b, before).catch(() => {});
+        await p.waitForFunction((b) => document.querySelector('.join-ava .ava').dataset.code !== b, before); // 누르면 반드시 다른 캐릭터가 나온다
         names[0] = await p.inputValue('.name-row input');
         assert.ok(names[0].length >= 3, '추천 별명이 채워진다');
         assert.equal(await p.locator('.btn.primary:visible').count(), 1, '입장 화면의 으뜸 버튼은 하나뿐이다');

@@ -1,19 +1,20 @@
 'use strict';
-// 하루 한 번: 보존 기간이 지난 결과 삭제, 방치된 진행 종료, 백업.
+// 하루 한 번: 보존 기간이 지난 결과 삭제, 잊힌 진행 종료, 백업.
 const fs = require('node:fs');
 const path = require('node:path');
 
 const DEFAULT_RETENTION_DAYS = 90;
-const STALE_LIVE_HOURS = 24;
+const IDLE_LIVE_DAYS = 14;
 const KEEP_BACKUPS = 7;
 
 function runMaintenance(db, mgr, dataDir, log = () => {}) {
   const now = Date.now();
   const days = Math.max(1, Number(db.setting('retentionDays', DEFAULT_RETENTION_DAYS)) || DEFAULT_RETENTION_DAYS);
 
-  // 24시간 넘게 열려 있는 진행은 끝낸다(참가 코드를 계속 붙잡고 있으므로).
+  // 2주 동안 아무도 손대지 않은 진행은 끝낸다(참가 코드를 계속 붙잡고 있으므로).
+  // 시작한 때가 아니라 마지막 움직임으로 잰다: 전날 미리 열어 둔 발표나 코드를 먼저 나눠 준 발표가 한창일 때 끝나면 안 된다.
   for (const s of [...mgr.live.values()]) {
-    if (now - s.startedAt > STALE_LIVE_HOURS * 3600000) {
+    if (now - s.lastActive > IDLE_LIVE_DAYS * 86400000) {
       s.end();
       db.audit(null, 'session.autoend', s.id);
     }

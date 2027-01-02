@@ -5,20 +5,25 @@ const rid = (bytes = 9) => crypto.randomBytes(bytes).toString('base64url');
 const sha = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
 
 // 제어 문자와 보이지 않는 문자를 지우고 공백을 하나로 줄인다.
-const CTRL = /[\u0000-\u001f\u007f\u200b-\u200f\u2028\u2029\u202a-\u202e\ufeff]/g;
+const CTRL = /[\u0000-\u001f\u007f\u200b\u200c\u200e\u200f\u2028\u2029\u202a-\u202e\ufeff]/g;
+// 이어 붙이는 글자(U+200D)는 그림 글자 사이에서만 남긴다: 가족이나 직업 그림이 낱개로 흩어지지 않게.
+// 글자 사이에 숨으면 똑같아 보이는 이름이 둘 생기거나 금칙어를 피해 갈 수 있어 지운다.
+const JOINER = /(?<![\p{Extended_Pictographic}\p{Emoji_Modifier}\ufe0f])\u200d|\u200d(?!\p{Extended_Pictographic})/gu;
+// 길이를 자르다 그림 글자가 반으로 갈렸으면 남은 반쪽과 이음표를 버린다
+const cut = (s, max) => (s.length <= max ? s : s.slice(0, max).replace(/[\ud800-\udbff]$/, '').replace(/\u200d$/, '').trimEnd());
 function cleanText(s, max) {
   if (typeof s !== 'string') return '';
-  return s.replace(CTRL, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
+  return cut(s.replace(CTRL, ' ').replace(JOINER, ' ').replace(/\s+/g, ' ').trim(), max);
 }
 function cleanMultiline(s, max) {
   if (typeof s !== 'string') return '';
-  return s
+  return cut(s
     .replace(/\r\n?/g, '\n')
-    .replace(/[\u0000-\u0009\u000b-\u001f\u007f\u200b-\u200f\u2028\u2029\u202a-\u202e\ufeff]/g, ' ')
+    .replace(/[\u0000-\u0009\u000b-\u001f\u007f\u200b\u200c\u200e\u200f\u2028\u2029\u202a-\u202e\ufeff]/g, ' ')
+    .replace(JOINER, ' ')
     .replace(/[ \t]+/g, ' ')
     .replace(/\n{3,}/g, '\n\n')
-    .trim()
-    .slice(0, max);
+    .trim(), max);
 }
 
 class HttpError extends Error {

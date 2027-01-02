@@ -65,7 +65,7 @@ class LiveSession {
     this.v = Date.now(); // 발표 화면용 버전
     this.pv = this.v; // 참가자용 버전 (슬라이드·단계가 바뀔 때 오른다)
     this.peopleV = 1; // 입장자 목록 버전
-    this.participants = new Map(); // pid -> {id, nickname, avatar, seq, lastPoll, rxAt}
+    this.participants = new Map(); // pid -> {id, nickname, avatar, seq, named(이름을 정한 때), lastPoll, rxAt}. 이름을 정한 순서로 둔다(마지막이 방금 들어온 사람)
     this.byToken = new Map(); // token_hash -> pid
     this.conns = new Map(); // pid -> Set(ws)
     this.responses = new Map(); // slideId -> Map(pid -> {id, pid, value, at})
@@ -78,19 +78,26 @@ class LiveSession {
     this.lastOnline = 0;
     this.boardCache = null;
 
-    for (const p of this.db.all('SELECT id, token_hash, nickname, avatar FROM participants WHERE session_id=? ORDER BY joined_at, rowid', this.id)) {
-      this.participants.set(p.id, { id: p.id, nickname: p.nickname, avatar: p.avatar, seq: this.participants.size + 1, lastPoll: 0, rxAt: 0 });
+    this.lastActive = this.startedAt; // 발표자나 참가자가 마지막으로 무언가 한 때. 방치된 진행을 가려낸다
+    const active = (t) => (this.lastActive = Math.max(this.lastActive, t || 0));
+    for (const p of this.db.all('SELECT id, token_hash, nickname, avatar, joined_at FROM participants WHERE session_id=? ORDER BY joined_at, rowid', this.id)) {
+      this.participants.set(p.id, { id: p.id, nickname: p.nickname, avatar: p.avatar, seq: this.participants.size + 1, named: p.nickname ? p.joined_at : 0, lastPoll: 0, rxAt: 0 });
       this.byToken.set(p.token_hash, p.id);
+      active(p.joined_at);
     }
     for (const r of this.db.all('SELECT id, slide_id, participant_id, value, created_at FROM responses WHERE session_id=?', this.id)) {
       this.bucket(r.slide_id).set(r.participant_id, { id: r.id, pid: r.participant_id, value: JSON.parse(r.value), at: r.created_at });
+      active(r.created_at);
     }
     for (const q of this.db.all('SELECT id, participant_id, text, status, votes, created_at FROM questions WHERE session_id=?', this.id)) {
       this.questions.set(q.id, { id: q.id, pid: q.participant_id, text: q.text, status: q.status, votes: new Set(JSON.parse(q.votes)), at: q.created_at });
+      active(q.created_at);
     }
     for (const r of this.db.all('SELECT participant_id, stars FROM ratings WHERE session_id=?', this.id)) this.ratings.set(r.participant_id, r.stars);
     this.state = Object.assign(newState(), row.state ? JSON.parse(row.state) : null);
     if (!row.state) this.state.phase = this.entryPhase(this.slides[0]);
+    // 서버가 다시 켜질 때 열려 있던 문제: 사람들이 하나둘 다시 붙는 동안에는 "모두 답했다"고 볼 수 없어 제한 시간까지 기다린다
+    this.noEarly = this.state.phase === 'open' && this.slide.type === 'quiz' ? this.slide.id : '';
     if (this.status === 'live') this.armTimer();
   }
 
@@ -120,6 +127,11 @@ class LiveSession {
     if (slide.type === 'quiz') return slide === this.slide ? st.phase : st.revealed.includes(slide.id) ? 'result' : 'wait';
     if (slide.type === 'content') return 'show';
     return st.closed[slide.id] ? 'closed' : 'open';
+  }
+  // 지금 장면의 이름(시작 여부·슬라이드·퀴즈 단계). 발표 화면과 리모컨의 spot()과 같은 글이다
+  spot() {
+    const st = this.state;
+    return `${st.started}|${st.index}|${this.slide.type === 'quiz' ? this.displayPhase(this.slide) : ''}`;
   }
   canAnswer(slide) {
     const st = this.state;
@@ -260,7 +272,11 @@ class LiveSession {
     clearTimeout(this.revealTimer);
     st.phase = 'result';
     st.deadline = 0;
-    if (!st.revealed.includes(this.slide.id)) st.revealed.push(this.slide.id);
+    if (!st.revealed.includes(this.slide.id)) {
+      st.revealed.push(this.slide.id);
+      st.revealedAt = st.revealedAt || {};
+      st.revealedAt[this.slide.id] = Date.now();
+    }
     this.armTimer();
   }
   advance() {
@@ -282,6 +298,10 @@ class LiveSession {
 
   command(cmd) {
     if (this.status !== 'live') throw new HttpError(409, '이미 끝난 발표예요.');
+    // from = 누른 사람이 보고 있던 장면. 그사이 장면이 넘어갔으면(느린 회선에서 거듭 눌렀거나, PC와 리모컨이 함께 눌렀거나,
+    // 모두 답해 정답이 막 공개됐으면) 아무것도 하지 않는다. 화면은 돌려받은 지금 장면을 그린다
+    if (cmd.from !== undefined && ['next', 'prev', 'reveal'].includes(cmd.type) && String(cmd.from) !== this.spot()) return;
+    this.lastActive = Date.now();
     const st = this.state;
     const slide = this.slide;
     const toggle = (map, want) => {
@@ -340,6 +360,7 @@ class LiveSession {
         if (!st.started || !this.isPoll(slide)) break;
         const sec = Math.min(MAX_TIMER_MS / 1000, Math.round(Number(cmd.seconds)));
         if (!Number.isFinite(sec)) throw bad('시간을 다시 골라 주세요.');
+        if (sec > 0 && (this.votingOf(slide) === 2 || this.answerShown(slide))) break; // 더 받을 것이 없는 장면에서는 세지 않는다
         if (sec <= 0) {
           st.deadline = 0;
           st.timerMs = 0;
@@ -360,6 +381,8 @@ class LiveSession {
         delete st.hiddenWords[slide.id];
         delete st.closed[slide.id];
         delete st.shown[slide.id];
+        if (st.revealedAt) delete st.revealedAt[slide.id];
+        if (this.noEarly === slide.id) this.noEarly = '';
         if (st.voting) delete st.voting[slide.id];
         if (slide.config.hideStart) st.hidden[slide.id] = true;
         st.deadline = 0;
@@ -493,8 +516,17 @@ class LiveSession {
     if (!name) throw bad('이름을 입력해 주세요.');
     if (this.mgr.isBanned(name)) throw bad('쓸 수 없는 이름이에요. 다른 이름을 적어 주세요.');
     for (const o of this.participants.values()) if (o.id !== pid && o.nickname === name) throw bad('이미 다른 사람이 쓰는 이름이에요.');
+    const face = cleanAvatar(avatar);
+    if (!p.nickname) {
+      // 처음 이름을 정한 순간이 입장이다: 목록의 맨 뒤로 옮겨, 큰 화면이 마지막 사람을 "들어왔어요"로 알리게 한다.
+      // (화면을 먼저 열어 두고 이름은 나중에 정하는 사람이 많아서, 접속한 순서와 다르다)
+      p.named = Date.now();
+      this.participants.delete(pid);
+      this.participants.set(pid, p);
+    }
+    this.lastActive = Date.now();
     p.nickname = name;
-    p.avatar = cleanAvatar(avatar);
+    p.avatar = face;
     this.db.run('UPDATE participants SET nickname=?, avatar=? WHERE id=?', name, p.avatar, pid);
     this.peopleV++;
     this.lastOnline = this.online();
@@ -515,6 +547,7 @@ class LiveSession {
     const prev = b.get(pid);
     const c = slide.config;
     const now = Date.now();
+    this.lastActive = now;
     let v = T.checkAnswer(slide, value);
     if (slide.type === 'quiz') {
       if (prev) throw new HttpError(409, '이미 응답했어요.');
@@ -544,20 +577,25 @@ class LiveSession {
     if (slide.type === 'quiz') this.maybeRevealEarly(slide);
     return this.mineOf(slide, b.get(pid));
   }
-  // 접속해 있는 사람이 모두 답했으면 시간을 기다리지 않고 정답을 공개한다.
-  maybeRevealEarly(slide) {
+  // 지금 접속해 있는 사람이 모두 이 문제에 답했는가
+  allAnswered(slide) {
     const t = Date.now() - POLL_ALIVE_MS;
     const b = this.bucket(slide.id);
     let players = 0;
     for (const p of this.participants.values()) {
       if (!p.nickname || !this.isOnline(p, t)) continue;
       players++;
-      if (!b.has(p.id)) return;
+      if (!b.has(p.id)) return false;
     }
-    if (!players) return;
+    return players > 0;
+  }
+  // 접속해 있는 사람이 모두 답했으면 시간을 기다리지 않고 정답을 공개한다.
+  // 잠깐 뒤에 한 번 더 센다: 회선이 끊겼다 돌아오는 때에는 먼저 붙은 몇 사람만 보고 닫아 버릴 수 있다.
+  maybeRevealEarly(slide) {
+    if (this.noEarly === slide.id || !this.allAnswered(slide)) return;
     clearTimeout(this.revealTimer);
     this.revealTimer = setTimeout(() => {
-      if (this.status === 'live' && this.slide === slide && this.state.phase === 'open') {
+      if (this.status === 'live' && this.slide === slide && this.state.phase === 'open' && this.allAnswered(slide)) {
         this.revealQuiz();
         this.save();
         this.bump(true);
@@ -587,6 +625,7 @@ class LiveSession {
     const p = this.participants.get(pid);
     if (!p || !p.nickname) throw bad('먼저 이름을 정하고 입장해 주세요.');
     if (!this.qnaVisible()) throw new HttpError(409, '지금은 질문을 받지 않아요.');
+    this.lastActive = Date.now();
     if (action === 'ask') {
       if (!this.qnaAccepting()) throw new HttpError(409, '지금은 질문을 받지 않아요.');
       const text = cleanText(payload, 150);
@@ -731,7 +770,7 @@ class LiveSession {
       voted: o.forExport ? this.votable(slide) : this.votingOf(slide) > 0,
       isBanned: this.mgr.isBanned,
       forHost: !!o.forHost, includeHidden: !!o.includeHidden,
-      maxItems: o.forExport ? 5000 : 150, maxWords: o.forExport ? 5000 : 70,
+      maxItems: o.forExport ? 5000 : 150, maxWords: o.forExport ? 5000 : 70, maxAnswers: o.forExport ? 5000 : 12,
     });
   }
   // 참가자에게 보내는 슬라이드 한 장
@@ -813,6 +852,8 @@ class LiveSession {
         answered: !!r, right: r ? T.quizRight(slide, r.value) : false, got: r ? T.quizScore(slide, r.value) : 0,
         total: me ? me.score : 0, rank: me ? me.rank : null, tie: !!me && me.tie, players: this.leaderboard().rows.length,
         final: st.phase === 'board' && st.index === this.lastQuiz,
+        last: st.index === this.lastQuiz, // 이 발표의 마지막 퀴즈: "다음 문제에서 만회" 같은 말을 하지 않는다
+        late: !r && !!p && p.named > ((st.revealedAt || {})[slide.id] || Infinity), // 정답이 나온 뒤에 들어온 사람: 시간 초과가 아니다
         ms: r ? Number(r.value.ms) || 0 : 0, // 이 문제에 답하기까지 걸린 시간
       };
       if (out.quiz.final) Object.assign(out.quiz, this.quizRecap(pid));

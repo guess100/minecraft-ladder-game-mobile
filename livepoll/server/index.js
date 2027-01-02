@@ -76,7 +76,16 @@ function createApp(opts = {}) {
   }
 
   // 주소 하나에서 많은 참가자가 들어올 수 있으므로(회사·통신사 공유 주소) 주소 기준 한도는 넉넉하게 둔다.
-  const wrongCode = new RateLimiter(40, 5 * 60 * 1000);
+  // 틀린 코드는 "서로 다른 코드"의 수만 센다. 사무실에서는 모두가 한 주소를 쓰므로, 지난주 코드를 함께 누른 백 명 때문에
+  // 오늘 코드까지 막히면 안 된다. 코드를 하나씩 바꿔 가며 찍어 보는 것은 그대로 막힌다.
+  const wrongCode = new RateLimiter(100, 5 * 60 * 1000);
+  const wrongSeen = new RateLimiter(1, 5 * 60 * 1000); // 주소+코드마다 처음 한 번만
+  const WRONG_LIMIT = '지금은 코드를 확인할 수 없어요. 큰 화면의 QR을 찍어 주세요.';
+  const countWrong = (ip, code) => {
+    if (!/^\d{6}$/.test(String(code))) return true; // 여섯 자리가 아니면 어떤 코드와도 맞을 수 없다
+    if (!wrongCode.peek(ip)) return false;
+    return !wrongSeen.hit(`${ip}:${code}`) || wrongCode.hit(ip);
+  };
   const playLimiter = new RateLimiter(240, 60 * 1000); // 기기 토큰당
   const authLimiter = new RateLimiter(60, 60 * 1000); // 로그인·가입 요청, 주소당
   const pairLimiter = new RateLimiter(20, 60 * 1000); // 리모컨 연결 요청, 주소당
@@ -213,18 +222,26 @@ function createApp(opts = {}) {
     const on = mgr.liveOf(p.id).at(-1); // 지금 이 자료로 진행 중인 발표: 편집 화면이 "발표 이어 하기"를 보여 준다
     return { ...presOut(p), live: on ? { id: on.id, code: on.code, startedAt: on.startedAt, joined: on.namedCount() } : null };
   });
+  const lastWriter = new Map(); // 자료 id -> {win, at}: 마지막으로 저장한 창. 메모리에만 둔다(서버가 다시 켜지면 한 번 더 물어볼 뿐이다)
   route('PUT', '/api/presentations/:id', { auth: 'user', limit: 512 * 1024 }, ({ user, params, body }) => {
     const p = ownPresentation(user, params.id);
     // base = 화면이 불러온 판의 updatedAt. 그사이 다른 창이 고쳤으면 덮어쓰지 않고 알려 준다. base 없이 보내면 그대로 저장한다
-    if (body.base !== undefined && Number(body.base) !== p.updated_at) throw new HttpError(409, '다른 창에서 이 자료를 고쳤어요.', { conflict: true, updatedAt: p.updated_at });
+    // win = 편집 창마다 다른 이름. 저장은 됐는데 답만 잃어버린 창이 다시 보낸 것이면(마지막으로 저장한 창이 바로 그 창이면) 그대로 받는다
+    const win = typeof body.win === 'string' ? body.win.slice(0, 40) : '';
+    const last = lastWriter.get(p.id);
+    const again = !!win && !!last && last.win === win && last.at === p.updated_at;
+    if (body.base !== undefined && Number(body.base) !== p.updated_at && !again) throw new HttpError(409, '다른 창에서 이 자료를 고쳤어요.', { conflict: true, updatedAt: p.updated_at });
     const slides = T.cleanSlides(body.slides);
     const title = cleanText(body.title, 80) || '제목 없는 발표';
-    db.run('UPDATE presentations SET title=?, settings=?, slides=?, updated_at=? WHERE id=?', title, JSON.stringify(cleanSettings(body.settings)), JSON.stringify(slides), Math.max(Date.now(), p.updated_at + 1), p.id);
+    const at = Math.max(Date.now(), p.updated_at + 1);
+    db.run('UPDATE presentations SET title=?, settings=?, slides=?, updated_at=? WHERE id=?', title, JSON.stringify(cleanSettings(body.settings)), JSON.stringify(slides), at, p.id);
+    lastWriter.set(p.id, { win, at });
     return presOut(db.get('SELECT * FROM presentations WHERE id=?', p.id));
   });
   route('DELETE', '/api/presentations/:id', { auth: 'user' }, ({ user, params }) => {
     const p = ownPresentation(user, params.id);
     db.run('DELETE FROM presentations WHERE id=?', p.id);
+    lastWriter.delete(p.id);
     db.audit(user.id, 'presentation.delete', `${p.id} ${p.title}`);
     return { ok: true };
   });
@@ -329,7 +346,7 @@ function createApp(opts = {}) {
     if (!s) {
       const why = mgr.goneFor(params.code);
       if (why.ended) throw new HttpError(410, why.message, { ended: true, title: why.title, theme: why.theme });
-      if (!wrongCode.hit(ip)) throw new HttpError(429, '코드를 너무 여러 번 틀렸어요. 잠시 뒤에 다시 해 주세요.');
+      if (!countWrong(ip, params.code)) throw new HttpError(429, WRONG_LIMIT);
       throw new HttpError(404, why.message);
     }
     return s;
@@ -343,7 +360,7 @@ function createApp(opts = {}) {
     return { s, pid };
   };
   route('GET', '/api/play/:code', {}, ({ req, params, ip }) => {
-    if (!wrongCode.peek(ip)) throw new HttpError(429, '코드를 너무 여러 번 틀렸어요. 잠시 뒤에 다시 해 주세요.');
+    if (!wrongCode.peek(ip)) throw new HttpError(429, WRONG_LIMIT);
     const s = playSession(req, params, ip);
     return { ok: true, title: s.title };
   });
@@ -616,7 +633,7 @@ function createApp(opts = {}) {
           if (done) return send(done.s.stateFor(done.pid));
           if (!s) {
             const why = mgr.goneFor(m.code);
-            if (!why.ended && !wrongCode.hit(ip)) why.message = '코드를 너무 여러 번 틀렸어요. 잠시 뒤에 다시 해 주세요.';
+            if (!why.ended && !countWrong(ip, m.code)) why.message = WRONG_LIMIT;
             return send({ type: 'gone', ...why });
           }
           pid = joinSession(s, m.token, ip);

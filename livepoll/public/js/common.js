@@ -384,10 +384,14 @@
   }
 
   // 버튼 옆에 뜨는 작은 메뉴. items: [{label, icon, danger, on, onclick}] (null은 건너뛰고, '-'는 구분선)
+  let opened = null; // 지금 열려 있는 메뉴 {anchor, shut}
   function menu(anchor, items) {
-    $$('.menu').forEach((m) => m.remove());
+    const again = !!opened && opened.anchor === anchor;
+    if (opened) opened.shut();
+    if (again) return null; // 같은 단추를 한 번 더 누르면 닫기만 한다
     const r = anchor.getBoundingClientRect();
     const shut = () => {
+      opened = null;
       m.remove();
       document.removeEventListener('mousedown', off, true);
       document.removeEventListener('keydown', onKey, true);
@@ -401,7 +405,7 @@
     if (cur) cur.scrollIntoView({ block: 'center' });
     m.style.left = Math.max(8, Math.min(window.innerWidth - w - 8, r.right - w)) + 'px';
     const off = (e) => {
-      if (!m.contains(e.target)) shut();
+      if (!m.contains(e.target) && !anchor.contains(e.target)) shut(); // 연 단추를 다시 누른 것은 menu()가 닫는다
     };
     const onKey = (e) => {
       if (!m.isConnected) return shut();
@@ -419,7 +423,8 @@
       }
       return undefined;
     };
-    setTimeout(() => document.addEventListener('mousedown', off, true), 0);
+    opened = { anchor, shut };
+    document.addEventListener('mousedown', off, true);
     document.addEventListener('keydown', onKey, true);
     return m;
   }

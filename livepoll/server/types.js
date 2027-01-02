@@ -345,7 +345,7 @@ const median = (arr) => {
 };
 const round2 = (n) => Math.round(n * 100) / 100;
 
-// 집계. list = [{id, pid, value, at}], opts = {reveal, forHost, includeHidden, hiddenWords:Set, isBanned, maxItems, maxWords}
+// 집계. list = [{id, pid, value, at}], opts = {reveal, forHost, includeHidden, hiddenWords:Set, isBanned, maxItems, maxWords, maxAnswers}
 function tally(slide, list, opts = {}) {
   const c = slide.config;
   const n = list.length;
@@ -368,8 +368,8 @@ function tally(slide, list, opts = {}) {
           e.count++;
           m.set(key, e);
         }
-        const answers = [...m.values()].filter((a) => a.ok || !banned(a.text)).sort((a, b) => b.ok - a.ok || b.count - a.count).slice(0, 12);
-        return { n, right, answers, accepted: c.answers };
+        const answers = [...m.values()].filter((a) => a.ok || !banned(a.text)).sort((a, b) => b.ok - a.ok || b.count - a.count);
+        return { n, right, answers: answers.slice(0, opts.maxAnswers || 12), distinct: answers.length, accepted: c.answers };
       }
       const counts = c.options.map(() => 0);
       for (const r of list) if (r.value.choice < counts.length) counts[r.value.choice]++;

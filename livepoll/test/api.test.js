@@ -1339,3 +1339,220 @@ test('읽을 수 없는 주소와 이상한 머리글에도 서버는 꺼지지 
   assert.doesNotMatch(odd, /script-src \*/, 'Host 머리글로 보안 정책을 덧붙일 수 없다');
   assert.equal((await fetch(base + '/')).status, 200, '서버는 살아 있다');
 });
+
+test('대기실: 화면을 먼저 연 사람이 아니라 방금 이름을 정한 사람이 마지막이고, 이름을 바꿔도 자리는 그대로다', async () => {
+  const s = await makeSession([{ type: 'content', question: '안내', config: {} }], {}, false);
+  const first = await player(s.code, 940); // 화면만 열어 둔 사람
+  const second = await player(s.code, 941);
+  await second.profile('둘째로 연 사람');
+  await first.profile('먼저 연 사람');
+  const names = async () => (await view(s.id)).json.people.map((p) => p[0]);
+  assert.deepEqual(await names(), ['둘째로 연 사람', '먼저 연 사람'], '큰 화면은 마지막 사람을 "들어왔어요"로 알린다');
+  await second.profile('이름을 바꾼 사람');
+  assert.deepEqual(await names(), ['이름을 바꾼 사람', '먼저 연 사람']);
+  await cmd(s.id, { type: 'end' });
+  closeAll(first, second);
+});
+
+test('보고 있던 장면이 이미 넘어갔으면 다음·뒤로·정답 공개를 흘려보낸다', async () => {
+  const s = await makeSession([
+    { type: 'content', question: '하나', config: {} },
+    { type: 'quiz', question: '둘', config: { options: ['a', 'b'], correct: [0] } },
+    { type: 'content', question: '셋', config: {} },
+  ], {}, false);
+  // 화면(stage.js, remote.js)의 spot()과 같은 글이다
+  const spot = (v) => `${v.started}|${v.index}|${v.slide && v.slide.type === 'quiz' ? v.phase : ''}`;
+  const lobby = (await view(s.id)).json;
+  let v = (await cmd(s.id, { type: 'next', from: spot(lobby) })).json;
+  assert.deepEqual([v.started, v.index], [true, 0]);
+  const again = await cmd(s.id, { type: 'next', from: spot(lobby) }); // 답이 늦어 한 번 더 누른 경우
+  assert.equal(again.status, 200);
+  assert.deepEqual([again.json.index, again.json.v], [0, v.v], '넘어가지 않고 지금 장면을 돌려준다');
+  const one = spot(v);
+  v = (await cmd(s.id, { type: 'next', from: one })).json;
+  assert.deepEqual([v.index, v.phase], [1, 'wait']);
+  const wait = spot(v);
+  v = (await cmd(s.id, { type: 'reveal', from: wait })).json;
+  assert.equal(v.phase, 'open');
+  assert.equal((await cmd(s.id, { type: 'reveal', from: wait })).json.phase, 'open', '시작을 두 번 눌러도 정답까지 공개되지 않는다');
+  const open = spot(v);
+  v = (await cmd(s.id, { type: 'reveal', from: open })).json;
+  assert.equal(v.phase, 'result');
+  assert.equal((await cmd(s.id, { type: 'next', from: open })).json.phase, 'result', '정답이 막 공개됐으면 순위로 건너뛰지 않는다');
+  assert.equal((await cmd(s.id, { type: 'prev', from: open })).json.index, 1);
+  v = (await cmd(s.id, { type: 'next', from: spot(v) })).json;
+  assert.equal(v.phase, 'board', '지금 장면에서 누른 것은 그대로 듣는다');
+  v = (await cmd(s.id, { type: 'next', from: spot(v) })).json;
+  assert.equal(v.index, 2);
+  assert.equal((await cmd(s.id, { type: 'prev' })).json.index, 1, 'from을 보내지 않으면 예전처럼 움직인다');
+  await cmd(s.id, { type: 'end' });
+});
+
+test('퀴즈: 마지막 문제인지, 정답이 나온 뒤에 들어온 사람인지 휴대폰이 안다', async () => {
+  const quiz = (question) => ({ type: 'quiz', question, config: { options: ['a', 'b'], correct: [0], seconds: 60 } });
+  const s = await makeSession([quiz('하나'), quiz('둘')], {}, false);
+  const a = await player(s.code, 950, '일찍 온 사람');
+  const early = await player(s.code, 951, '답하지 않은 사람');
+  const open = async () => { for (let i = 0; i < 5 && (await view(s.id)).json.phase !== 'open'; i++) await next(s.id); };
+  await open();
+  await a.next((m) => m.type === 'state' && m.phase === 'open');
+  await a.answer(0);
+  await cmd(s.id, { type: 'reveal' });
+  const ra = await a.next((m) => m.type === 'state' && m.phase === 'result');
+  assert.deepEqual([ra.quiz.last, ra.quiz.late], [false, false]);
+  const re = await early.next((m) => m.type === 'state' && m.phase === 'result');
+  assert.deepEqual([re.quiz.answered, re.quiz.late], [false, false], '보고도 답하지 않은 사람은 시간 초과다');
+  await sleep(5);
+  const late = await player(s.code, 952, '늦게 온 사람');
+  assert.deepEqual([late.state.phase, late.state.quiz.answered, late.state.quiz.late], ['result', false, true]);
+  await open();
+  const q2 = await late.next((m) => m.type === 'state' && m.phase === 'open');
+  await late.answer(0, q2.slide.id);
+  await cmd(s.id, { type: 'reveal' });
+  const rl = await late.next((m) => m.type === 'state' && m.phase === 'result' && m.slide.id === q2.slide.id);
+  assert.deepEqual([rl.quiz.last, rl.quiz.late, rl.quiz.right], [true, false, true]);
+  await cmd(s.id, { type: 'end' });
+  closeAll(a, early, late);
+});
+
+test('더 받을 것이 없는 장면에서는 카운트다운을 시작하지 않는다', async () => {
+  const s = await makeSession([
+    { type: 'open', question: '의견', config: { vote: true, votes: 1 } },
+    { type: 'choice', question: '정답 있는 투표', config: { options: ['a', 'b'], correct: [0] } },
+  ]);
+  const p = await player(s.code, 955, '한 사람');
+  await p.answer('좋아요');
+  assert.equal((await cmd(s.id, { type: 'reveal' })).json.voting, 1);
+  assert.ok((await cmd(s.id, { type: 'timer', seconds: 30 })).json.deadline > 0, '공감 투표를 받는 동안에는 셀 수 있다');
+  assert.equal((await cmd(s.id, { type: 'reveal' })).json.voting, 2);
+  assert.equal((await cmd(s.id, { type: 'timer', seconds: 30 })).json.deadline, 0, '공감 투표를 마감한 뒤');
+  await cmd(s.id, { type: 'goto', index: 1 });
+  assert.ok((await cmd(s.id, { type: 'timer', seconds: 30 })).json.deadline > 0);
+  assert.equal((await cmd(s.id, { type: 'timer', seconds: 0 })).json.deadline, 0);
+  assert.deepEqual((await cmd(s.id, { type: 'reveal' })).json.tally.correct, [0], '정답을 공개했다');
+  assert.equal((await cmd(s.id, { type: 'timer', seconds: 30 })).json.deadline, 0, '정답을 공개한 뒤');
+  await cmd(s.id, { type: 'end' });
+  closeAll(p);
+});
+
+test('잊힌 진행만 끝낸다: 전날 열어 둔 발표는 한창일 때 끝나지 않는다', () => other({}, async (a) => {
+  const fs = require('node:fs');
+  const { runMaintenance } = require('../server/maintenance');
+  const dir = fs.mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'livepoll-test-')); // 백업이 놓이는 곳
+  const s = await makeSession([{ type: 'content', question: '안내', config: {} }], {}, false);
+  const live = a.mgr.byCode.get(s.code);
+  const day = 86400000;
+  live.startedAt -= 3 * day; // 사흘 전에 열어 두었고
+  live.lastActive -= 3 * day;
+  runMaintenance(a.db, a.mgr, dir);
+  assert.equal(live.status, 'live');
+  await cmd(s.id, { type: 'next' });
+  assert.ok(Date.now() - live.lastActive < 5000, '조작하면 마지막 움직임이 바뀐다');
+  live.lastActive = Date.now() - 15 * day; // 2주 넘게 아무 일이 없었으면 잊힌 것이다
+  runMaintenance(a.db, a.mgr, dir);
+  assert.equal(live.status, 'ended');
+  fs.rmSync(dir, { recursive: true, force: true });
+}));
+
+test('참가 코드: 같은 틀린 코드는 몇 명이 눌러도 한 번만 세고, 하나씩 찍어 보면 막힌다', () => other({}, async () => {
+  const s = await makeSession([{ type: 'content', question: '안내', config: {} }]);
+  const ask = (c) => api('GET', `/api/play/${c}`, undefined, { cookie: false }).then((r) => r.status);
+  const wrong = (n) => String((Number(s.code) + 1 + n) % 1000000).padStart(6, '0');
+  for (let i = 0; i < 150; i++) assert.equal(await ask(wrong(0)), 404); // 지난주 코드를 사무실의 150명이 누른다
+  assert.equal(await ask('12345'), 404, '여섯 자리가 아니면 세지 않는다');
+  assert.equal(await ask(s.code), 200, '오늘 코드는 열린다');
+  const seen = [];
+  for (let i = 1; i <= 101; i++) seen.push(await ask(wrong(i)));
+  assert.equal(seen.filter((x) => x === 404).length, 99, '서로 다른 코드 100개까지');
+  assert.deepEqual(seen.slice(-2), [429, 429]);
+  assert.equal(await ask(s.code), 429, '찍어 보던 곳에서는 맞는 코드인지도 알려 주지 않는다');
+}));
+
+test('같은 창이 다시 보낸 저장은 충돌로 보지 않는다', async () => {
+  const { json: { id } } = await api('POST', '/api/presentations', { title: '끊긴 저장' });
+  const mine = (await api('GET', `/api/presentations/${id}`)).json;
+  const put = (title, base, win) => api('PUT', `/api/presentations/${id}`, { title, settings: mine.settings, slides: mine.slides, base, win });
+  const a = await put('저장은 됐는데 답을 못 받았다', mine.updatedAt, 'win-a');
+  assert.equal(a.status, 200);
+  const b = await put('그래서 다시 보냈다', mine.updatedAt, 'win-a');
+  assert.equal(b.status, 200, b.text);
+  assert.equal((await put('다른 창', a.json.updatedAt, 'win-b')).status, 409);
+  assert.equal((await put('다른 창이 새로 읽고 저장', b.json.updatedAt, 'win-b')).status, 200);
+  assert.equal((await put('처음 창의 옛 판', b.json.updatedAt, 'win-a')).status, 409, '그사이 다른 창이 고쳤으면 알려 준다');
+  assert.equal((await put('이름 없는 창', mine.updatedAt, '')).status, 409);
+});
+
+test('그림 글자: 이어 붙인 그림은 흩어지지 않고, 길이를 잘라도 반쪽이 남지 않는다', async () => {
+  const { cleanText, cleanMultiline } = require('../server/util');
+  const family = '👨\u200d👩\u200d👧';
+  assert.equal(cleanText(`우리 ${family} 집`, 30), `우리 ${family} 집`);
+  assert.equal(cleanText('👩🏽\u200d🚀 🤷\u200d♀️ ❤️\u200d🔥', 40), '👩🏽\u200d🚀 🤷\u200d♀️ ❤️\u200d🔥');
+  assert.equal(cleanText('김\u200d철수', 16), '김 철수', '글자 사이에 숨은 이음표는 지운다(똑같아 보이는 이름, 금칙어 피하기)');
+  assert.equal(cleanText('a\u200d', 16), 'a');
+  assert.equal(cleanText('가' + '🎉'.repeat(8), 16), '가' + '🎉'.repeat(7));
+  assert.equal(cleanText('abcdefghijklm👩\u200d💻', 16), 'abcdefghijklm👩');
+  assert.equal(cleanMultiline(`첫 줄\n${family}`, 200), `첫 줄\n${family}`);
+  const s = await makeSession([{ type: 'content', question: '안내', config: {} }], {}, false);
+  const p = await player(s.code, 960);
+  assert.equal((await p.profile(family)).me.name, family);
+  await cmd(s.id, { type: 'end' });
+  closeAll(p);
+});
+
+test('입력형 퀴즈는 답의 가짓수를 알려 주고 결과 파일에는 모두 담는다. 순위형의 같은 점수는 같은 순위다', async () => {
+  const s = await makeSession([
+    { type: 'quiz', question: '수도는?', config: { mode: 'type', answers: ['서울'], seconds: 60 } },
+    { type: 'ranking', question: '순서', config: { options: ['가', '나', '다', '라'] } },
+  ]);
+  const ps = [];
+  for (let i = 0; i < 15; i++) ps.push(await player(s.code, 970 + i, '답한 사람 ' + (i + 1)));
+  await cmd(s.id, { type: 'reveal' });
+  for (const [i, p] of ps.entries()) assert.equal((await p.answer(i ? '오답' + String.fromCharCode(0xac00 + i * 28) : '서울')).type, 'ack');
+  await cmd(s.id, { type: 'reveal' });
+  const v = (await view(s.id)).json;
+  assert.deepEqual([v.tally.answers.length, v.tally.distinct, v.tally.right], [12, 15, 1], '큰 화면에는 열두 가지까지, 모두 몇 가지인지도');
+  await cmd(s.id, { type: 'goto', index: 1 });
+  await ps[0].slideIs('ranking');
+  await ps[1].slideIs('ranking');
+  await ps[0].answer([0, 1, 2, 3]); // 가 4 · 나 3 · 다 2 · 라 1
+  await ps[1].answer([1, 0, 2, 3]); // 나 4 · 가 3 · 다 2 · 라 1
+  await cmd(s.id, { type: 'end' });
+  const res = (await api('GET', `/api/sessions/${s.id}/results`)).json;
+  assert.equal(res.slides[0].tally.answers.length, 15, '결과 화면에는 모두');
+  const csv = (await api('GET', `/api/sessions/${s.id}/export?kind=summary`)).text;
+  assert.equal(csv.split('\n').filter((l) => l.includes('오답')).length, 14);
+  const ranks = csv.split('\n').filter((l) => /^"?\d+"?,"?[가나다라]"?,/.test(l)).map((l) => l.replace(/"/g, '').split(',').slice(0, 3).join(' '));
+  assert.deepEqual(ranks, ['1 가 7', '1 나 7', '3 다 4', '4 라 2'], csv);
+  closeAll(...ps);
+});
+
+test('서버가 다시 켜질 때 열려 있던 문제는, 먼저 다시 붙은 몇 사람만 보고 닫지 않는다', async () => {
+  const os = require('node:os'); const fs = require('node:fs'); const path = require('node:path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'livepoll-test-'));
+  const env = { ADMIN_USER: 'admin', ADMIN_PASSWORD: 'admin-pass-1234' };
+  let a = createApp({ dataDir: dir, quiet: true, quizReadyMs: 0, env });
+  const u = a.db.get('SELECT * FROM users LIMIT 1');
+  const slides = require('../server/types').cleanSlides([1, 2].map((n) => ({ type: 'quiz', question: '문제 ' + n, config: { options: ['a', 'b'], correct: [0], seconds: 60 } })));
+  a.db.run('INSERT INTO presentations(id, owner_id, title, settings, slides, created_at, updated_at) VALUES(?,?,?,?,?,?,?)', 'p1', u.id, '재시작', '{}', JSON.stringify(slides), 1, 1);
+  let s = a.mgr.start(u, a.db.get("SELECT * FROM presentations WHERE id='p1'"));
+  const pids = [1, 2, 3].map((n) => { const pid = s.join(tok(980 + n)); s.setProfile(pid, '사람' + n, '1-1-1'); return pid; });
+  s.command({ type: 'next' });
+  s.command({ type: 'reveal' });
+  const { code } = s;
+  await a.close();
+  a = createApp({ dataDir: dir, quiet: true, quizReadyMs: 0, env });
+  s = a.mgr.byCode.get(code);
+  assert.equal(s.state.phase, 'open');
+  s.touchPoll(pids[0]); // 한 사람만 먼저 돌아와 답했다
+  s.answer(pids[0], s.slide.id, 0);
+  await sleep(900);
+  assert.equal(s.state.phase, 'open', '나머지가 돌아올 때까지 기다린다');
+  s.command({ type: 'reveal' });
+  while (s.state.index === 0 || s.state.phase !== 'open') s.command({ type: 'next' });
+  s.touchPoll(pids[0]);
+  s.answer(pids[0], s.slide.id, 0);
+  await sleep(900);
+  assert.equal(s.state.phase, 'result', '다음 문제부터는 모두 답하면 바로 공개한다');
+  await a.close();
+  fs.rmSync(dir, { recursive: true, force: true });
+});

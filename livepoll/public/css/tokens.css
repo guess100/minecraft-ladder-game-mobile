@@ -22,6 +22,7 @@
   --ink: #2b2d3a;              /* the only text/icon/keyline colour            12.6:1 on paper */
   --on-fill: #2b2d3a;          /* text on any colour fill; never changes with theme */
   --key-c: #2b2d3a;            /* keyline colour */
+  --key-hi: #2b2d3a;           /* highlight line, where an outline alone marks a neutral card: the keyline by day, light at night */
   --fill-paper: #fffdf8;       /* the light chip that sits ON a colour fill (number badge, QR card); never changes with theme */
   --paper: #faf5ea;            /* page */
   --card: #fffdf8;             /* raised surface, control fill */
@@ -125,7 +126,7 @@
   /* theme 종이 (default) */
   --st-bg: #faf5ea;       --st-ink: #2b2d3a;     --st-ink-2: #575661;
   --st-card: #fffdf8;     --st-sunken: #f1e9d9;  --st-line: #e4d9c4;
-  --st-key: #2b2d3a;      --st-on-fill: #2b2d3a;
+  --st-key: #2b2d3a;      --st-key-hi: #2b2d3a;  --st-on-fill: #2b2d3a;
   --st-primary: #ff8a3d;  --st-join: #ff8a3d;    --st-join-ink: #2b2d3a;
   --st-good: #6fd39b;     --st-bad: #e5484d;
   --st-gold: #ffcf3f;     --st-silver: #58c9e8;  --st-bronze: #ff9d42;
@@ -152,11 +153,12 @@
 .theme-room .stage[data-room="content"],
 .theme-room .stage[data-room="end"]    { --st-bg: #faf5ea; --st-sunken: #f1e9d9; --st-line: #e4d9c4; }
 
-/* theme 나이트: ink stage, luminous fills. The keyline is a dark lip, not a visible outline. */
+/* theme 나이트: ink stage, luminous fills. The keyline is a dark lip, not a visible outline;
+   where a line alone has to mark a card, --st-key-hi is light. */
 .theme-night .stage {
   --st-bg: #1e1c2a;       --st-ink: #fbf6ec;     --st-ink-2: #b7b1c4;
   --st-card: #2a2838;     --st-sunken: #171520;  --st-line: #45425a;
-  --st-key: #0d0c13;      --st-on-fill: #2b2d3a;
+  --st-key: #0d0c13;      --st-key-hi: #fbf6ec;  --st-on-fill: #2b2d3a;
   --st-primary: #ffb45e;  --st-join: #2a2838;    --st-join-ink: #fbf6ec;
   --st-good: #5fd68a;     --st-bad: #ff8f7a;
   --st-gold: #ffd866;     --st-silver: #58c9e8;  --st-bronze: #ffa94d;
@@ -180,7 +182,7 @@
 .theme-room .phone[data-room="qna"]   { --room: #d6ee9f; }
 /* night chrome: the phone, and the presenter's own tools on the stage (.st-chrome: toolbar, panels, dialogs) */
 .theme-night .phone, .theme-night .st-chrome {
-  --ink: #fbf6ec; --key-c: #0d0c13; --paper: #1e1c2a; --card: #2a2838; --sunken: #171520; --line: #45425a;
+  --ink: #fbf6ec; --key-c: #0d0c13; --key-hi: #fbf6ec; --paper: #1e1c2a; --card: #2a2838; --sunken: #171520; --line: #45425a;
   --outline: #8a84a0; --text-2: #b7b1c4; --text-3: #a39bb5; --focus: #fbf6ec;
   --primary: #ffa04d; --primary-soft: #4a3424; --good-soft: #1f3d2c; --good-text: #7fe0a4; --bad-soft: #4a2426; --bad-text: #ff9c94; --gold-soft: #4a3f1c;
   --c1: #58c9e8; --c2: #ffd866; --c3: #ff8f7a; --c4: #b79cff; --c5: #b7e06a; --c6: #ffa94d; --c7: #5fd6b0; --c8: #7ab8ff;

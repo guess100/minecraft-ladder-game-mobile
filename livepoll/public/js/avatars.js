@@ -238,7 +238,12 @@
     return span;
   }
   const face = (code, cls) => el(code, cls, { bare: true });
-  const random = () => `${rnd(CHARACTERS.length)}-${rnd(BGS.length)}-${rnd(JOIN_MOODS)}`;
+  // not = 지금 얼굴: 다시 뽑았는데 같은 캐릭터가 나오면 눌리지 않은 것처럼 보인다
+  const random = (not) => {
+    const now = not ? parse(not)[0] : -1;
+    const k = now < 0 ? rnd(CHARACTERS.length) : (now + 1 + rnd(CHARACTERS.length - 1)) % CHARACTERS.length;
+    return `${k}-${rnd(BGS.length)}-${rnd(JOIN_MOODS)}`;
+  };
   const kindName = (code) => CHARACTERS[parse(code)[0]][0];
   const nickname = (code) => `${ADJECTIVES[rnd(ADJECTIVES.length)]} ${kindName(code)}`;
 
