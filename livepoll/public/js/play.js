@@ -406,6 +406,7 @@
       stopped = true;
       state = null;
       paintOff();
+      if (msg.theme) applyTheme(msg.theme);
       viewGone(msg);
     }
   }

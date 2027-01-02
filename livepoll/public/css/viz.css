@@ -185,6 +185,7 @@
 .vz-card { position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: calc(var(--u) * 1.6); min-width: 0; padding: calc(var(--u) * var(--pad)) calc(var(--u) * (var(--pad) + .6)) calc(var(--u) * (var(--pad) + .2)); border-radius: calc(var(--u) * 2.4); background: var(--st-card); box-shadow: inset 0 0 0 1px var(--st-line); font-size: var(--fs); line-height: var(--flh); transition: box-shadow var(--t-base), opacity var(--t-base); }
 .vz-card::before { content: ""; flex: none; width: calc(var(--u) * 5); height: calc(var(--u) * .9); border-radius: 99px; background: var(--c, var(--c1)); }
 .vz-card > span { max-width: 100%; }
+.vz-open:is([data-size="z"], [data-size="a"], [data-size="b"]) .vz-card > span { text-wrap: balance; } /* 큰 글자 쪽지: '줄이기' 한 낱말만 다음 줄에 남지 않게 */
 /* 한 칸씩 쌓은 넓은 쪽지(1~3장): 색 막대를 왼쪽에 세우고, 공감 수는 오른쪽에 둔다 */
 .vz-open[data-cols="1"] .vz-card { flex-direction: row; align-items: center; gap: calc(var(--u) * 3.4); min-height: calc(var(--u) * 15); }
 .vz-open[data-cols="1"] .vz-card::before { align-self: stretch; width: calc(var(--u) * 1.1); height: auto; }

@@ -197,7 +197,7 @@ function prepareForStart(slides) {
           c.correct = r.correct;
           c.answers = [];
           need(c.options.length >= 2, '보기를 2개 이상 입력해 주세요.');
-          need(c.correct.length >= 1, '정답을 표시해 주세요.');
+          need(c.correct.length >= 1, '정답을 골라 주세요.');
         } else {
           c.options = [];
           c.correct = [];

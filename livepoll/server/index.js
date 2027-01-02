@@ -328,7 +328,7 @@ function createApp(opts = {}) {
     const s = mgr.byCode.get(params.code);
     if (!s) {
       const why = mgr.goneFor(params.code);
-      if (why.ended) throw new HttpError(410, why.message, { ended: true, title: why.title });
+      if (why.ended) throw new HttpError(410, why.message, { ended: true, title: why.title, theme: why.theme });
       if (!wrongCode.hit(ip)) throw new HttpError(429, '코드를 너무 여러 번 틀렸어요. 잠시 뒤에 다시 해 주세요.');
       throw new HttpError(404, why.message);
     }

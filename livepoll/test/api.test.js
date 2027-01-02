@@ -1266,7 +1266,7 @@ test('끝난 발표의 코드로 들어오면 잘못된 코드가 아니라 끝�
   await cmd(s.id, { type: 'end' });
   const r = await api('GET', `/api/play/${s.code}`, undefined, { cookie: false });
   assert.equal(r.status, 410);
-  assert.deepEqual(r.json, { ended: true, title: '시험 발표', error: '이미 끝난 발표예요.' });
+  assert.deepEqual(r.json, { ended: true, title: '시험 발표', theme: 'paper', error: '이미 끝난 발표예요.' });
   assert.equal((await api('GET', `/api/play/${s.code}/state`, undefined, { headers: { 'x-device-token': tok(921) }, cookie: false })).status, 410);
   const ws = new WebSocket(wsBase + '/ws');
   const gone = await new Promise((resolve, reject) => {

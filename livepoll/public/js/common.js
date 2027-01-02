@@ -613,7 +613,7 @@
       try {
         const view = Object.assign({}, s, { id: s.id || 'mini' + (++miniSeq), config: c, question: ownTitle ? question || fallbackTitle || '' : question });
         if (s.type === 'qna') V.qna(box, o.qna || SAMPLE_QNA, view.id + ':qna', { fit: true, mini: true });
-        else V.draw(box, view, o.tally !== undefined ? o.tally : V.sample(view, o.seed || 7), { fit: true, mini: true, reveal: s.type === 'choice' && (c.correct || []).length > 0, join: () => el('div', { class: 'mini-join' }, qrSvg(location.origin + '/')) });
+        else V.draw(box, view, o.tally !== undefined ? o.tally : V.sample(view, o.seed || 7), { fit: true, mini: true, small: wrap.clientWidth < 260, reveal: s.type === 'choice' && (c.correct || []).length > 0, join: () => el('div', { class: 'mini-join' }, qrSvg(location.origin + '/')) });
       } catch (e) {
         clear(box); // 그림을 못 그려도 쪽은 멈추지 않는다
       }

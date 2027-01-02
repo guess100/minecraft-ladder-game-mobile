@@ -951,7 +951,7 @@
     // 쪽 번호 줄. 넘침을 재기 전에 넣어야 그 높이도 셈에 든다.
     const foot = (cap, from) => {
       const pages = Math.ceil(all.length / cap);
-      if (pages <= 1 && total <= cap) {
+      if ((pages <= 1 && total <= cap) || (cx.mini && o.small)) {
         if (v.foot) v.foot.node.remove();
         v.foot = null;
         return;
@@ -972,7 +972,7 @@
     // 배치: 장수에 맞는 [칸 수, 글자 단계]를 큰 것부터 입혀 본다. 그래도 넘치면 쪽을 더 나눈다.
     const SIZES = ['z', 'a', 'b', 'c', 'd'];
     const fit = (n) => {
-      const first = n <= 2 ? 0 : n <= 3 ? 1 : n <= 4 ? 2 : 3;
+      const first = n <= 2 ? 0 : n <= 4 ? 1 : n <= 6 ? 2 : 3;
       const cols = bubbles ? [0] : n <= 2 ? [1, 2] : n === 3 ? [1, 3] : n === 4 ? [2, 4] : n <= 6 ? [3, 2] : [3, 4];
       grid.dataset.n = String(n);
       for (let f = Math.max(first, v.low); f < SIZES.length; f++) for (const c of cols) {
@@ -997,7 +997,7 @@
       v.sizeKey = sizeKey;
       v.count = all.length;
       const avg = all.length ? all.reduce((a, x) => a + String(x.text).length, 0) / all.length : 0;
-      let cap = avg > 110 ? 4 : avg > 60 || voted ? 6 : bubbles ? 12 : 9;
+      let cap = cx.mini && o.small ? 2 : avg > 110 ? 4 : avg > 60 || voted ? 6 : bubbles ? 12 : 9; // 손톱만 한 축소판에는 두 장만 크게: 여러 장이면 글이 점처럼 보인다
       let order = [];
       for (;;) {
         // 넘겨 보는 중에 새 응답이 와도 보던 쪽지가 그대로 있게 한다

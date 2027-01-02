@@ -1031,7 +1031,7 @@ class Manager {
   // 진행 중인 발표가 없는 코드에 알맞은 안내. 끝난 지 30분이 안 됐으면 잘못된 코드가 아니라 끝난 발표라고 알려 준다.
   goneFor(code) {
     const e = this.ended.get(String(code));
-    return e ? { ended: true, title: e.s.title, message: '이미 끝난 발표예요.' } : { ended: false, message: '진행 중인 발표를 찾지 못했어요. 코드를 다시 확인해 주세요.' };
+    return e ? { ended: true, title: e.s.title, theme: e.s.settings.theme, message: '이미 끝난 발표예요.' } : { ended: false, message: '진행 중인 발표를 찾지 못했어요. 코드를 다시 확인해 주세요.' };
   }
   // 방금 끝난 발표에 이미 참가했던 기기인지 확인한다. 맞으면 {s, pid}.
   endedFor(code, token) {
