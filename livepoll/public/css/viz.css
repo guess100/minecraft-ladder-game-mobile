@@ -79,6 +79,7 @@
 .vz-row-head { display: flex; align-items: center; min-width: 0; padding-right: calc(var(--u) * 3); }
 .vz-row-tag { flex: none; display: grid; grid-template: 100% / 100%; place-items: center; width: calc(var(--u) * var(--key)); height: calc(var(--u) * var(--key)); margin-right: calc(var(--u) * 1.8); }
 .vz-row-n { width: 100%; height: 100%; border-radius: calc(var(--u) * var(--key) * .28); font-size: calc(var(--u) * var(--no)); transition: background var(--t-base), border-color var(--t-base), color var(--t-base); }
+.vz-rows:not(.is-wait) .vz-row-n.is-two { font-size: calc(var(--u) * var(--no) * .86); letter-spacing: -.02em; } /* "10"이 번호판 테두리에 닿지 않게. 기다리는 동안의 번호표는 넓어서 그대로 둔다 */
 .vz-typed .vz-row-tag { display: none; } /* 사람들이 적은 답에는 번호가 없다 */
 .vz-row-label { min-width: 0; max-width: var(--labfit, var(--labw)); margin: var(--airy) 0; font-size: var(--lab); line-height: var(--lh); overflow: hidden; display: -webkit-box; -webkit-line-clamp: var(--lines); -webkit-box-orient: vertical; }
 .vz-row-cell { position: relative; display: flex; align-items: center; gap: calc(var(--u) * 2.2); min-width: 0; padding: var(--pad) 0 var(--pad) calc(var(--st-key-w) / 2); }
@@ -652,6 +653,7 @@
 .vz-ct li { display: flex; align-items: center; gap: calc(var(--u) * 3); }
 .vz-ct li > span { text-wrap: balance; } /* '자리예요' 한 낱말만 다음 줄에 남지 않고, 편집 화면과 무대에서 같은 곳에서 줄이 바뀐다 */
 .vz-ct li .vz-key { width: calc(var(--u) * var(--key)); height: calc(var(--u) * var(--key)); border-radius: calc(var(--u) * var(--key) * .28); font-size: calc(var(--u) * var(--key) * .64); }
+.vz-ct li .vz-key.is-two { font-size: calc(var(--u) * var(--key) * .56); letter-spacing: -.02em; }
 .vz-ct[data-step="a"] ul { --key: 8.4; gap: calc(var(--u) * 6.4); font-size: var(--st-q-m); }
 .vz-ct[data-step="c"] ul { --key: 6; gap: calc(var(--u) * 3.6); font-size: var(--st-label); }
 .vz-ct[data-step="k"] ul { --key: 5.8; gap: calc(var(--u) * 1.4); font-size: var(--st-label); }

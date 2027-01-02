@@ -350,6 +350,7 @@
   function fitScale(root, wrap) {
     if (!wrap || !wrap.isConnected) return;
     if (wrap.style.zoom) wrap.style.zoom = '';
+    wrap.style.removeProperty('--st-key-w');
     if (!cx.fit) return;
     let k = 1;
     for (let i = 0; i < 3; i++) {
@@ -358,6 +359,9 @@
       k = Math.max(0.4, (k / over) * 0.985);
       wrap.style.zoom = k.toFixed(3);
     }
+    // 테두리는 정수 픽셀로 내려 그려진다: 2px에 0.96을 곱하면 1px이 되어 반으로 얇아진다. 줄인 만큼 미리 늘려 옆 그림과 같은 굵기로 둔다
+    const line = k < 1 ? parseFloat(getComputedStyle(root).getPropertyValue('--st-key-w')) : 0;
+    if (line) wrap.style.setProperty('--st-key-w', (line / k + 0.02).toFixed(2) + 'px');
   }
   // 칸 안쪽 높이(안쪽 여백을 뺀)를 u 단위로
   function innerH(root, u) {
@@ -489,6 +493,7 @@
     for (const r of live) {
       r.row.classList.toggle('is-zero', wait || !!r.it.zero); // 0은 작은 글자로 쓴다. 아래에서 값의 너비를 재기 전에 정해 둔다
       setText(r.nEl, String(r.it.n));
+      r.nEl.classList.toggle('is-two', r.it.n > 9);
       setText(r.lab.firstChild, r.it.label);
       if (!r.st.cur) [r.numEl.textContent, r.unit.nodeValue, r.sub.textContent] = r.it.show(r.it.vals); // 값의 높이까지 셈에 넣어 단계를 고른다
     }
@@ -2651,7 +2656,7 @@
           side || el('div', { class: 'vz-hostfig' }, say ? el('div', { class: 'vz-bubble', text: say }) : null, face(LP.HOST)));
       } else if (layout === 'bullets') {
         body = el('div', { class: 'vz-ct ct-bullets' },
-          el('div', { class: 'vz-ct-main' }, el('ul', null, lines.map((x, i) => el('li', null, el('i', { class: 'vz-key', text: String(i + 1), style: { '--c': C(i) } }), el('span', { text: x.replace(/^[-•·*]\s*/, '') }))))), side);
+          el('div', { class: 'vz-ct-main' }, el('ul', null, lines.map((x, i) => el('li', null, el('i', { class: 'vz-key' + (i > 8 ? ' is-two' : ''), text: String(i + 1), style: { '--c': C(i) } }), el('span', { text: x.replace(/^[-•·*]\s*/, '') }))))), side);
       } else if (layout === 'image') {
         body = el('div', { class: 'vz-ct ct-image' }, img || el('div', { class: 'vz-pin-noimg', text: '이미지를 올려 주세요' }), c.body ? el('p', { class: 'vz-ct-cap', text: c.body }) : null);
       } else if (layout === 'quote') {
