@@ -21,6 +21,7 @@
   }
   const ACTIONS = {
     login: '로그인', 'login.fail': '로그인 실패', signup: '가입', 'invite.create': '초대 링크 만들기', 'password.change': '비밀번호 바꾸기',
+    'password.link': '비밀번호 링크 만들기', 'password.reset': '링크로 비밀번호를 다시 정함', 'password.server': '서버에서 비밀번호를 다시 정함',
     'session.start': '발표 시작', 'session.end': '발표 끝', 'session.end.admin': '관리자가 발표를 끝냄', 'session.autoend': '2주 동안 쓰지 않은 발표가 자동으로 끝남',
     'session.export': '결과 내려받기', 'session.delete': '결과 삭제', 'presentation.delete': '발표 자료 삭제', 'retention.delete': '보존 기간이 지난 결과 삭제',
     'user.update': '계정 바꾸기', 'settings.update': '설정 바꾸기',
@@ -49,24 +50,43 @@
     }
   }
 
+  // 한 사람에게 보낼 링크(초대, 비밀번호): 만들자마자 복사해 두고 주소도 보여 준다
+  async function linkDialog(title, url, { name, lead, hint }) {
+    const copied = await copyText(url);
+    const input = el('input', { class: 'input', type: 'text', readonly: true, value: url, id: 'invite-url', 'aria-label': name, onclick: (e) => e.target.select() });
+    const copy = el('button', { class: 'btn', type: 'button', onclick: async () => toast((await copyText(url)) ? '링크를 복사했어요' : '복사하지 못했어요. 주소를 직접 골라 복사해 주세요.') }, icon('copy', 18), '링크 복사');
+    modal(title, [
+      el('p', { text: (copied ? '링크를 복사해 뒀어요. ' : '') + lead }),
+      el('div', { class: 'invite-row' }, input, copy),
+      el('p', { class: 'hint', text: hint }),
+    ], [{ label: '닫기', value: true }]);
+    setTimeout(() => input.select(), 0);
+  }
   async function invite(btn) {
     btn.disabled = true;
     try {
       const r = await api('POST', '/api/admin/invites', {});
-      const url = `${location.origin}/signup?invite=${r.token}`;
-      const copied = await copyText(url);
-      const input = el('input', { class: 'input', type: 'text', readonly: true, value: url, id: 'invite-url', 'aria-label': '초대 링크', onclick: (e) => e.target.select() });
-      const copy = el('button', { class: 'btn', type: 'button', onclick: async () => toast((await copyText(url)) ? '초대 링크를 복사했어요' : '복사하지 못했어요. 주소를 직접 골라 복사해 주세요.') }, icon('copy', 18), '링크 복사');
-      modal('초대 링크를 만들었어요', [
-        el('p', { text: (copied ? '링크를 복사해 뒀어요. ' : '') + '가입할 분에게 이 주소를 보내 주세요.' }),
-        el('div', { class: 'invite-row' }, input, copy),
-        el('p', { class: 'hint', text: '이 링크로는 한 사람만 가입할 수 있고, 7일이 지나면 쓸 수 없어요. 가입한 분은 발표자 계정으로 시작해요.' }),
-      ], [{ label: '닫기', value: true }]);
-      setTimeout(() => input.select(), 0);
+      await linkDialog('초대 링크를 만들었어요', `${location.origin}/signup?invite=${r.token}`, {
+        name: '초대 링크',
+        lead: '가입할 분에게 이 주소를 보내 주세요.',
+        hint: '이 링크로는 한 사람만 가입할 수 있고, 7일이 지나면 쓸 수 없어요. 가입한 분은 발표자 계정으로 시작해요.',
+      });
     } catch (e) {
       fail(e);
     }
     btn.disabled = false;
+  }
+  async function passwordLink(u) {
+    try {
+      const r = await api('POST', `/api/admin/users/${u.id}/reset`, {});
+      await linkDialog(`${u.name} 님의 비밀번호 링크를 만들었어요`, `${location.origin}/login?reset=${r.token}`, {
+        name: '비밀번호 링크',
+        lead: `${u.name} 님에게만 이 주소를 보내 주세요. 열면 새 비밀번호를 정할 수 있어요.`,
+        hint: '한 번만 쓸 수 있고 하루가 지나면 못 써요. 새로 정하기 전까지는 지금 비밀번호도 쓸 수 있어요.',
+      });
+    } catch (e) {
+      fail(e);
+    }
   }
   async function setUser(u, patch, title, text, okLabel, okToast) {
     if (!(await confirmBox(title, text, okLabel, true))) return;
@@ -79,13 +99,14 @@
     }
   }
   const userMenu = (u) => (e) => menu(e.currentTarget, [
+    u.disabled ? null : { label: '비밀번호 링크 만들기', icon: 'link', onclick: () => passwordLink(u) },
     u.role === 'admin'
       ? { label: '발표자로 바꾸기', icon: 'user', onclick: () => setUser(u, { role: 'presenter' }, `${u.name} 님을 발표자로 바꿀까요?`, '이 화면(관리)에 들어올 수 없게 돼요. 만든 발표 자료와 결과는 그대로예요.', '발표자로 바꾸기', '발표자로 바꿨어요') }
       : { label: '관리자로 바꾸기', icon: 'sliders', onclick: () => setUser(u, { role: 'admin' }, `${u.name} 님을 관리자로 바꿀까요?`, '계정을 초대·중지하고, 설정과 사용 기록을 볼 수 있게 돼요.', '관리자로 바꾸기', '관리자로 바꿨어요') },
     u.disabled
       ? { label: '다시 쓰게 하기', icon: 'unlock', onclick: () => setUser(u, { disabled: false }, `${u.name} 님이 다시 쓸 수 있게 할까요?`, '바로 로그인할 수 있게 돼요.', '다시 쓰게 하기', '다시 쓸 수 있게 했어요') }
       : { label: '사용 중지', icon: 'lock', danger: true, onclick: () => setUser(u, { disabled: true }, `${u.name} 님의 계정을 중지할까요?`, '지금 바로 로그아웃되고 다시 로그인할 수 없어요. 만든 발표 자료와 결과는 지워지지 않아요.', '사용 중지', '계정을 중지했어요') },
-  ]);
+  ].filter(Boolean));
 
   function usersTab(sec) {
     put(sec, el('div', { class: 'sec-h' },

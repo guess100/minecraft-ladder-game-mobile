@@ -1,10 +1,11 @@
 'use strict';
-// 발표자 로그인(/login)과 가입(/signup). 왼쪽은 폼 하나, 오른쪽은 참가자가 코드를 넣는 자리.
+// 발표자 로그인(/login)과 가입(/signup?invite=), 비밀번호 다시 정하기(/login?reset=). 왼쪽은 폼 하나, 오른쪽은 참가자가 코드를 넣는 자리.
 // 잘못은 그 칸 바로 아래에 적고, 비밀번호 규칙은 틀리기 전에 보여 준다. 가입은 초대 링크로만 된다.
 (function () {
   const { $, el, api, qs, brand, icon } = LP;
   const isSignup = location.pathname.startsWith('/signup');
   const invite = qs('invite') || '';
+  const reset = !isSignup && qs('reset');
   const offline = '서버에 연결하지 못했어요. 인터넷 연결을 확인하고 다시 해 주세요.';
   // 로그인한 뒤 돌아갈 곳(?next=). 주소는 누구나 지어 보낼 수 있으므로 이 사이트 안의 쪽으로만 보낸다.
   // 브라우저가 실제로 읽는 방식(new URL)으로 풀어 출처를 견준다. 역슬래시와 제어 문자는 브라우저마다 달리 읽으니 아예 받지 않는다.
@@ -53,9 +54,10 @@
     const form = el('form', { class: 'door-form', novalidate: true },
       el('h1', { text: '발표자 로그인' }), el('p', { text: '발표 자료를 만들고 진행하려면 로그인해 주세요.' }),
       id.el, pw.el, err, btn,
-      el('p', { class: 'door-alt', text: '계정이 없으면 관리자에게 초대 링크를 요청해 주세요.' }),
-      el('details', { class: 'door-more' }, el('summary', { text: '처음 설치했나요?' }),
-        el('p', { text: '서버를 처음 켤 때 관리자 계정이 하나 만들어져요. 아이디와 비밀번호는 서버를 설치한 분이 정했거나, 서버를 처음 켠 화면에 한 번 표시돼요. 그 계정으로 로그인한 다음 ‘관리’에서 다른 발표자를 초대해 주세요.' })));
+      el('p', { class: 'door-alt', text: '계정이 없거나 비밀번호를 잊었다면 관리자에게 알려 주세요.' }),
+      el('details', { class: 'door-more' }, el('summary', { text: '관리자이신가요?' }),
+        el('p', null, el('b', { text: '처음 설치했다면 ' }), '서버를 처음 켤 때 관리자 계정이 하나 만들어져요. 아이디와 비밀번호는 서버를 설치한 분이 정했거나, 서버를 처음 켠 화면에 한 번 표시돼요. 그 계정으로 로그인한 다음 ‘관리’에서 다른 발표자를 초대해 주세요.'),
+        el('p', null, el('b', { text: '비밀번호를 잊었다면 ' }), '서버를 설치한 분이 서버에서 다시 정할 수 있어요. 방법은 설치 안내서에 있어요.')));
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
       if (btn.disabled) return;
@@ -89,6 +91,54 @@
   const noInvite = (title, text) => el('div', { class: 'door-state' }, Avatars.face('19-3-5'),
     el('h1', { text: title }), el('p', { text }),
     el('a', { class: 'btn primary lg', href: '/login', text: '로그인하러 가기' }));
+
+  // 비밀번호 다시 정하기: 누구의 계정인지 보여 주고 새 비밀번호 하나만 받는다
+  const deadReset = () => noInvite('이 링크는 쓸 수 없어요', '이미 썼거나 하루가 지난 링크예요. 관리자에게 새 링크를 부탁해 주세요.');
+  function resetPage() {
+    const box = el('div', { class: 'door-state' }, LP.loading('링크를 확인하고 있어요'));
+    api('GET', '/api/reset?reset=' + encodeURIComponent(reset), undefined, { auth: false }).then(
+      (u) => box.replaceWith(resetForm(u)),
+      (e) => box.replaceWith(e.status === 403 ? deadReset() : noInvite('링크를 확인하지 못했어요', e.status ? e.message : offline)),
+    );
+    return box;
+  }
+  function resetForm(u) {
+    const pw = field('새 비밀번호', el('input', { class: 'input lg', id: 'f-pw', type: 'password', autocomplete: 'new-password', maxlength: '100' }), '8자 이상으로 정해 주세요');
+    const err = el('p', { class: 'error-text form-err hidden', role: 'alert' });
+    const btn = el('button', { class: 'btn primary lg', type: 'submit', text: '이 비밀번호로 로그인' });
+    // 숨은 아이디 칸: 브라우저가 새 비밀번호를 어느 계정의 것으로 저장할지 안다
+    const form = el('form', { class: 'door-form', novalidate: true },
+      el('h1', { text: '새 비밀번호 정하기' }), el('p', null, el('b', { text: u.name }), ` 님의 계정이에요. 아이디는 ${u.login} 이에요.`),
+      el('input', { class: 'hidden', type: 'text', autocomplete: 'username', value: u.login, readonly: true, tabindex: '-1', 'aria-hidden': 'true' }),
+      pw.el, err, btn,
+      el('p', { class: 'door-alt', text: '새로 정하면 로그인해 둔 다른 기기에서는 모두 나가요.' }));
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (btn.disabled) return;
+      err.classList.add('hidden');
+      pw.set(pw.input.value.length >= 8 ? '' : pw.input.value ? `8자 이상으로 정해 주세요. 지금은 ${pw.input.value.length}자예요.` : '새 비밀번호를 넣어 주세요.');
+      if (pw.input.hasAttribute('aria-invalid')) return pw.input.focus();
+      btn.disabled = true;
+      try {
+        await api('POST', '/api/reset', { reset, password: pw.input.value }, { auth: false });
+        await api('POST', '/api/login', { login: u.login, password: pw.input.value }, { auth: false });
+        location.href = '/app';
+      } catch (ex) {
+        btn.disabled = false;
+        if (ex.status === 403) form.replaceWith(deadReset());
+        else if (ex.status === 400) {
+          pw.set(ex.message);
+          pw.input.focus();
+        } else {
+          err.textContent = ex.status ? ex.message : offline;
+          err.classList.remove('hidden');
+        }
+      }
+      return undefined;
+    });
+    setTimeout(() => pw.input.focus(), 0);
+    return form;
+  }
 
   const deadInvite = () => noInvite('이 초대 링크는 쓸 수 없어요', '이미 다른 분이 가입했거나 7일이 지난 링크예요. 관리자에게 새 초대 링크를 받아 주세요.');
   // 링크가 살아 있는지 먼저 물어본다: 못 쓰는 링크인데 이름과 비밀번호까지 적게 하지 않는다.
@@ -202,6 +252,6 @@
   }
 
   $('#root').append(el('div', { class: 'door' },
-    el('main', { class: 'door-l' }, brand('/'), isSignup ? signup() : loginForm()),
+    el('main', { class: 'door-l' }, brand('/'), isSignup ? signup() : reset ? resetPage() : loginForm()),
     joinSide()));
 })();

@@ -196,6 +196,16 @@ function createApp(opts = {}) {
     auth.changePassword(user, body.old, body.new);
     return { ok: true };
   });
+  // 비밀번호를 잊은 사람: 관리자가 만들어 준 링크로만 다시 정한다. 누구의 계정인지 먼저 보여 준다
+  route('GET', '/api/reset', {}, ({ query, ip }) => {
+    if (!authLimiter.hit(ip)) throw new HttpError(429, '요청이 너무 많아요. 잠시 뒤에 다시 해 주세요.');
+    const u = auth.openReset(query.get('reset'));
+    return { login: u.login, name: u.name, expiresAt: u.expires_at };
+  });
+  route('POST', '/api/reset', {}, ({ body, ip }) => {
+    if (!authLimiter.hit(ip)) throw new HttpError(429, '요청이 너무 많아요. 잠시 뒤에 다시 해 주세요.');
+    return { login: auth.useReset(body.reset, body.password, ip) };
+  });
 
   // --- 발표 자료 ---
   route('GET', '/api/presentations', { auth: 'user' }, ({ user }) => ({
@@ -443,6 +453,7 @@ function createApp(opts = {}) {
     db.audit(user.id, 'user.update', `${u.login} ${JSON.stringify({ disabled: body.disabled, role: body.role })}`);
     return { ok: true };
   });
+  route('POST', '/api/admin/users/:id/reset', { auth: 'admin' }, ({ user, params }) => ({ token: auth.createReset(user, params.id) }));
   route('PUT', '/api/admin/settings', { auth: 'admin' }, ({ user, body }) => {
     const days = Math.round(Number(body.retentionDays));
     if (!Number.isFinite(days) || days < 1 || days > 3650) throw bad('보존 기간은 1~3650일로 입력해 주세요.');

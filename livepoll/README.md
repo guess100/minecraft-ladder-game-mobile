@@ -23,7 +23,7 @@
 | 편집 | 큰 화면 그대로의 슬라이드 위에서 바로 고치기, 자동 저장, 되돌리기(`Ctrl+Z`), 큰 화면에서 잘릴 글 표시, 다른 창에서 고친 자료를 덮어쓰기 전에 묻기 |
 | 관리 | 부적절한 응답·단어·질문 숨김, 금칙어 자동 가림, 보존 기간 자동 삭제, 사용 기록 |
 | 결과 | 발표마다 저장되는 결과 보고서(질문별 그림과 한 줄 요약), 표로 보기, 엑셀 파일(.xlsx: 질문별 집계 + 응답 목록)이나 CSV로 내려받기, 인쇄·PDF 저장, 종료 후 참가자 별점 |
-| 계정 | 발표자 로그인. 가입은 관리자가 만든 초대 링크로만 |
+| 계정 | 발표자 로그인. 가입은 관리자가 만든 초대 링크로만. 비밀번호를 잊으면 관리자가 만든 링크(하루, 한 번)로 본인이 다시 정함 |
 
 ## 내 PC에서 실행해 보기
 
@@ -46,7 +46,7 @@ npm start
 | `/present` | 발표 화면 (큰 화면에 띄움) |
 | `/remote` | 휴대폰 리모컨 |
 | `/results` | 결과 보기·내보내기 |
-| `/admin` | 관리자: 초대 링크, 계정, 보존 기간, 금칙어, 사용 기록 |
+| `/admin` | 관리자: 초대 링크, 계정, 비밀번호 링크, 보존 기간, 금칙어, 사용 기록 |
 | `/check` | **사내 접속 시험** |
 
 ## 가장 먼저 할 일: 사내 접속 시험
@@ -99,6 +99,35 @@ sudo systemctl reload caddy
 
 `TRUST_PROXY=1` 은 반드시 앞단 웹 서버가 있을 때만 켜세요. 직접 인터넷에 노출한 채 켜면 접속 주소를 속일 수 있습니다.
 
+## 운영하면서 생기는 일
+
+**발표자가 비밀번호를 잊었을 때**: `/admin` → 발표자 계정 → 그 사람의 `…` → "비밀번호 링크 만들기". 하루 동안 한 번만 쓸 수 있는 주소가 나옵니다. 본인에게만 보내세요.
+
+**관리자가 자기 비밀번호를 잊었을 때**: 서버에서 아래를 실행하면 새 비밀번호가 나옵니다. 서버가 켜져 있어도 됩니다.
+
+```bash
+sudo -u livepoll env DATA_DIR=/var/lib/livepoll node /opt/livepoll/server/reset-password.js admin
+```
+
+**새 판으로 바꾸기**: 진행 중인 발표도 저장되어 있어 다시 켜면 이어지지만, 발표가 없는 시간에 하는 편이 좋습니다.
+
+```bash
+sudo cp -r server public package.json package-lock.json /opt/livepoll/
+(cd /opt/livepoll && sudo npm ci --omit=dev)
+sudo chown -R livepoll: /opt/livepoll
+sudo systemctl restart livepoll
+```
+
+**백업에서 되돌리기**: 하루 한 번 만드는 백업 가운데 하나로 바꿉니다. 그 뒤에 생긴 자료와 결과는 사라집니다.
+
+```bash
+sudo systemctl stop livepoll
+sudo ls /var/lib/livepoll/backups
+sudo -u livepoll cp /var/lib/livepoll/backups/livepoll-2027-01-02.db /var/lib/livepoll/livepoll.db
+sudo rm -f /var/lib/livepoll/livepoll.db-wal /var/lib/livepoll/livepoll.db-shm
+sudo systemctl start livepoll
+```
+
 ## 진행 방법
 
 1. `/app` 에서 "새 발표 자료"(또는 템플릿을 눌러 안을 둘러본 뒤 "이 템플릿으로 시작") → 편집 화면의 슬라이드는 큰 화면에 나올 모습 그대로이고, 질문과 보기는 그 위에서 바로 고칩니다. 자동 저장됩니다.
@@ -137,7 +166,7 @@ sudo systemctl reload caddy
 - 응답에는 무작위 기기 토큰의 해시만 연결됩니다. 사번·접속 주소(IP)를 응답과 함께 저장하지 않습니다. 입장할 때 받는 이름(별명)은 대기실과 퀴즈 순위표에만 쓰이고, 내보낸 결과에는 "참가자 1"처럼 나옵니다. 이 번호는 들어온 순서와 상관없이 섞고, 퀴즈 줄에는 다른 번호를 써서 이름이 있는 순위표의 점수와 맞춰 볼 수 없게 했습니다. 설정에서 "응답에 이름 기록하기"를 켠 발표만 결과에 이름이 나오며, 이때는 입장 화면에서 참가자에게 알립니다.
 - 비밀번호는 scrypt 해시로 저장합니다. 로그인 실패는 10분에 5번까지입니다.
 - 화면의 사용자 입력은 모두 글자로만 출력합니다(스크립트 삽입 방지). 콘텐츠 보안 정책(CSP)으로 다른 주소 호출을 막습니다.
-- 발표 자료와 결과는 만든 사람만 볼 수 있습니다. 관리자도 다른 사람의 결과 내용은 볼 수 없고, 진행 종료와 계정 관리만 할 수 있습니다.
+- 발표 자료와 결과는 만든 사람만 볼 수 있습니다. 관리자 화면에서도 다른 사람의 결과 내용은 보이지 않고, 진행 종료와 계정 관리만 할 수 있습니다. 비밀번호 링크를 만들고 쓴 것은 모두 사용 기록에 남습니다.
 - 종료된 결과는 보존 기간(기본 90일, 관리 화면에서 변경)이 지나면 자동 삭제됩니다. 하루 한 번 `DATA_DIR/backups` 에 백업하고 최근 7개만 남깁니다.
 - 2주 동안 아무도 손대지 않은 진행은 자동으로 종료합니다. 전날 미리 열어 둔 발표나 코드를 먼저 나눠 준 발표는 그대로 이어집니다.
 - 참여 코드를 하나씩 찍어 보는 것을 막습니다: 한 주소에서 5분 동안 서로 다른 틀린 코드 100개까지. 같은 옛 코드를 여러 사람이 누른 것은 한 번으로 셉니다.
@@ -146,7 +175,7 @@ sudo systemctl reload caddy
 ## 시험
 
 ```bash
-npm test                    # 서버 기능 시험 (44개, 약 12초)
+npm test                    # 서버 기능 시험 (45개, 약 12초)
 npm run e2e                 # 실제 브라우저로 처음부터 끝까지 진행 (Playwright 필요, 약 50초)
                             #   다섯 부분이 서버와 브라우저를 따로 띄워 동시에 돕니다
                             #   studio(로그인·편집·목록·관리)  polls(대기실~척도)  more(순위~숫자)
@@ -178,7 +207,7 @@ node test/gallery.js        # 모든 결과 그림을 테마 3종(paper room nig
 ```
 server/   index.js(요청 처리·WebSocket·정적 파일 압축)  live.js(진행 상태·집계)  types.js(유형별 규칙)
           auth.js(계정)  db.js(저장)  export.js(내보내기)  xlsx.js(엑셀 파일 만들기)
-          maintenance.js(보존·백업)  util.js
+          maintenance.js(보존·백업)  reset-password.js(서버에서 비밀번호 다시 정하기)  util.js
 public/   화면 파일 (빌드 과정 없음). 쪽마다 fonts/lineseed.css → tokens.css → ui.css → 그 쪽의 CSS 순서로 싣습니다
   *.html  index(참여 코드) login signup app edit present remote results admin check play(/j/코드) 404
   css/    tokens.css  색·크기·움직임 값과 테마 3종 (다른 파일은 이 값만 씁니다)

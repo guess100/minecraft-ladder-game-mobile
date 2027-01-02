@@ -24,6 +24,7 @@ function runMaintenance(db, mgr, dataDir, log = () => {}) {
   if (old.length) db.audit(null, 'retention.delete', `${old.length}건`);
   db.run('DELETE FROM auth_sessions WHERE expires_at < ?', now);
   db.run('DELETE FROM invites WHERE expires_at < ?', now - 30 * 86400000);
+  db.run('DELETE FROM resets WHERE expires_at < ?', now);
   db.run('DELETE FROM audit_log WHERE at < ?', now - 365 * 86400000);
   // 어느 발표 자료에서도 쓰지 않는 이미지 정리(올린 지 하루가 지난 것만).
   const used = new Set();

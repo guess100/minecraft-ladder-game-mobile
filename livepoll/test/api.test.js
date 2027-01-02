@@ -1594,3 +1594,63 @@ test('익명 발표의 응답 목록으로는 누가 답했는지 되짚을 수 
   assert.equal(num.filter((r) => r[5] === 'X').length, 5);
   closeAll(...ps);
 });
+
+test('비밀번호를 잊은 사람은 관리자가 만든 링크로 한 번만 다시 정하고, 관리자는 서버에서 다시 정한다', async () => {
+  const os = require('node:os'); const fs = require('node:fs'); const path = require('node:path');
+  const { spawnSync } = require('node:child_process');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'livepoll-test-'));
+  try {
+    await other({ memory: false, dataDir: dir }, async (a) => {
+      const id = a.auth.createUser('forgetful', '깜박이', 'first-pass-1', 'presenter');
+      const theirs = await loginAs('forgetful', 'first-pass-1');
+      const make = (opts) => api('POST', `/api/admin/users/${id}/reset`, {}, opts);
+      const ask = (t) => api('GET', '/api/reset?reset=' + encodeURIComponent(t), undefined, { cookie: false });
+      const use = (reset, password) => api('POST', '/api/reset', { reset, password }, { cookie: false });
+      assert.equal((await make({ cookie: theirs })).status, 403, '발표자는 만들 수 없다');
+      assert.equal((await make({ cookie: false })).status, 401);
+      const me = a.db.get("SELECT id FROM users WHERE login='admin'").id;
+      assert.equal((await api('POST', `/api/admin/users/${me}/reset`, {})).status, 400, '관리자 자신의 것은 계정 메뉴에서 바꾼다');
+
+      const first = (await make()).json.token;
+      const token = (await make()).json.token;
+      assert.equal((await ask(first)).status, 403, '새로 만들면 앞의 링크는 못 쓴다');
+      assert.deepEqual({ ...(await ask(token)).json, expiresAt: 0 }, { login: 'forgetful', name: '깜박이', expiresAt: 0 });
+      assert.equal((await api('GET', '/api/me', undefined, { cookie: theirs })).status, 200, '링크를 만든 것만으로는 아무것도 바뀌지 않는다');
+      assert.equal((await use(token, 'short')).status, 400);
+      for (let i = 0; i < 5; i++) await api('POST', '/api/login', { login: 'forgetful', password: 'wrong' }, { cookie: false });
+      assert.equal((await use(token, 'second-pass-2')).status, 200);
+      assert.equal((await use(token, 'third-pass-3')).status, 403, '한 번 쓴 링크는 쓸 수 없다');
+      assert.equal((await api('GET', '/api/me', undefined, { cookie: theirs })).status, 401, '다른 기기에서는 모두 나간다');
+      await loginAs('forgetful', 'second-pass-2'); // 여러 번 틀린 뒤라도 바로 들어온다
+      assert.equal((await api('POST', '/api/login', { login: 'forgetful', password: 'first-pass-1' }, { cookie: false })).status, 401);
+
+      const old = (await make()).json.token;
+      a.db.run('UPDATE resets SET expires_at=?', Date.now() - 1);
+      assert.equal((await ask(old)).status, 403, '하루가 지난 링크는 쓸 수 없다');
+      const last = (await make()).json.token;
+      await api('PUT', `/api/admin/users/${id}`, { disabled: true });
+      assert.equal((await use(last, 'fourth-pass-4')).status, 403, '사용을 중지한 계정은 링크로도 살아나지 않는다');
+      assert.equal((await make()).status, 400);
+      const log = (await api('GET', '/api/admin/overview')).json.audit.map((x) => x.action);
+      assert.ok(log.includes('password.link') && log.includes('password.reset'), '누가 만들고 썼는지 기록에 남는다');
+
+      // 서버가 켜져 있는 채로 관리자 비밀번호를 새로 정한다
+      const run = (...args) => spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', path.join(__dirname, '../server/reset-password.js'), ...args], { env: { ...process.env, DATA_DIR: dir }, encoding: 'utf8' });
+      assert.equal(run().status, 1);
+      assert.match(run('nobody').stderr, /관리자 아이디: admin/);
+      const out = run('admin');
+      assert.equal(out.status, 0, out.stderr);
+      const made = /새 비밀번호: (\S+)/.exec(out.stdout)[1];
+      assert.equal((await api('GET', '/api/me')).status, 401);
+      assert.equal((await api('POST', '/api/login', { login: 'admin', password: 'admin-pass-1234' }, { cookie: false })).status, 401);
+      cookie = await loginAs('admin', made);
+      assert.equal((await api('GET', '/api/admin/overview')).status, 200);
+    });
+    fs.rmSync(path.join(dir, 'livepoll.db'));
+    const none = spawnSync(process.execPath, [path.join(__dirname, '../server/reset-password.js'), 'admin'], { env: { ...process.env, DATA_DIR: dir }, encoding: 'utf8' });
+    assert.match(none.stderr, /저장 파일이 없어요/);
+    assert.equal(fs.existsSync(path.join(dir, 'livepoll.db')), false, '빈 저장 파일을 새로 만들지 않는다');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
