@@ -324,7 +324,8 @@ function createApp(opts = {}) {
     const body = kind === 'xlsx' ? resultXlsx(s, protect) : kind === 'summary' ? summaryCsv(s) : rawCsv(s, protect);
     db.audit(user.id, 'session.export', `${s.id} ${kind}`);
     const ext = kind === 'xlsx' ? 'xlsx' : 'csv';
-    const name = encodeURIComponent(`${s.title}-${{ xlsx: '결과', summary: '집계', raw: '응답목록' }[kind]}.${ext}`).replace(/['()*]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase());
+    const day = new Date(s.startedAt + 9 * 3600000).toISOString().slice(0, 10).replace(/-/g, ''); // 한국 날짜. 같은 자료를 여러 번 진행해도 파일이 구별된다
+    const name = encodeURIComponent(`${s.title}-${day}-${{ xlsx: '결과', summary: '집계', raw: '응답목록' }[kind]}.${ext}`).replace(/['()*]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase());
     res.writeHead(200, {
       'Content-Type': kind === 'xlsx' ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : 'text/csv; charset=utf-8',
       'Content-Disposition': `attachment; filename="result.${ext}"; filename*=UTF-8''${name}`, 'Cache-Control': 'no-store',

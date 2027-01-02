@@ -65,7 +65,7 @@ class LiveSession {
     this.v = Date.now(); // 발표 화면용 버전
     this.pv = this.v; // 참가자용 버전 (슬라이드·단계가 바뀔 때 오른다)
     this.peopleV = 1; // 입장자 목록 버전
-    this.participants = new Map(); // pid -> {id, nickname, avatar, seq, named(이름을 정한 때), lastPoll, rxAt}. 이름을 정한 순서로 둔다(마지막이 방금 들어온 사람)
+    this.participants = new Map(); // pid -> {id, nickname, avatar, named(이름을 정한 때), lastPoll, rxAt}. 이름을 정한 순서로 둔다(마지막이 방금 들어온 사람)
     this.byToken = new Map(); // token_hash -> pid
     this.conns = new Map(); // pid -> Set(ws)
     this.responses = new Map(); // slideId -> Map(pid -> {id, pid, value, at})
@@ -81,7 +81,7 @@ class LiveSession {
     this.lastActive = this.startedAt; // 발표자나 참가자가 마지막으로 무언가 한 때. 방치된 진행을 가려낸다
     const active = (t) => (this.lastActive = Math.max(this.lastActive, t || 0));
     for (const p of this.db.all('SELECT id, token_hash, nickname, avatar, joined_at FROM participants WHERE session_id=? ORDER BY joined_at, rowid', this.id)) {
-      this.participants.set(p.id, { id: p.id, nickname: p.nickname, avatar: p.avatar, seq: this.participants.size + 1, named: p.nickname ? p.joined_at : 0, lastPoll: 0, rxAt: 0 });
+      this.participants.set(p.id, { id: p.id, nickname: p.nickname, avatar: p.avatar, named: p.nickname ? p.joined_at : 0, lastPoll: 0, rxAt: 0 });
       this.byToken.set(p.token_hash, p.id);
       active(p.joined_at);
     }
@@ -466,7 +466,7 @@ class LiveSession {
       if (this.participants.size >= MAX_PARTICIPANTS) throw new HttpError(429, '참가 인원이 가득 찼어요.');
       pid = rid(9);
       this.db.run('INSERT INTO participants(id, session_id, token_hash, nickname, joined_at, avatar) VALUES(?,?,?,?,?,?)', pid, this.id, th, null, Date.now(), null);
-      this.participants.set(pid, { id: pid, nickname: null, avatar: null, seq: this.participants.size + 1, lastPoll: 0, rxAt: 0 });
+      this.participants.set(pid, { id: pid, nickname: null, avatar: null, lastPoll: 0, rxAt: 0 });
       this.byToken.set(th, pid);
     }
     return pid;

@@ -1,5 +1,6 @@
 'use strict';
 // 결과 내보내기: 엑셀 파일 하나(질문별 집계 + 응답 목록), 또는 CSV(한글이 깨지지 않도록 UTF-8 BOM을 붙인다).
+const crypto = require('crypto');
 const T = require('./types');
 const { workbook, head, title } = require('./xlsx');
 
@@ -35,39 +36,51 @@ function valueText(slide, value) {
   }
 }
 
+// 이름 대신 쓸 번호. 들어온 순서로 매기면 대기실에 서 있던 순서와 같아져 누구인지 드러나므로 뒤섞는다.
+// 해시로 섞어서 언제 다시 내려받아도 같은 사람은 같은 번호다. salt가 다르면 번호끼리 이어지지 않는다.
+function numbers(s, salt) {
+  const key = (pid) => crypto.createHash('sha256').update(`${s.id}:${salt}:${pid}`).digest('hex');
+  const order = [...s.participants.keys()].map((pid) => [key(pid), pid]).sort((a, b) => (a[0] < b[0] ? -1 : 1));
+  return new Map(order.map(([, pid], i) => [pid, i + 1]));
+}
+
 // 응답 한 건이 한 줄. protect=true면 참가자가 5명 미만일 때 글로 쓴 응답을 뺀다.
-// 이름은 "응답에 이름 기록" 설정을 켠 발표에서만 붙는다. 그 밖에는 "참가자 N"으로 나온다.
+// 이름은 "응답에 이름 기록" 설정을 켠 발표에서만 붙는다. 그 밖에는 "참가자 N"으로 나오고, 누구인지 되짚을 수 없어야 한다:
+// - 퀴즈 줄에는 다른 번호를 쓴다(점수를 더하면 이름이 있는 순위표와 맞춰 볼 수 있기 때문).
+// - 한 질문 안의 줄은 낸 순서가 아니라 번호 순서이고, 시각은 분까지만 적는다(방금 답한 얼굴이 큰 화면에 나왔다).
 function rawRows(s, protect) {
   const small = protect && s.participants.size < SMALL_GROUP;
   const named = s.settings.names;
-  const who = (pid) => {
-    const p = s.participants.get(pid);
-    if (!p) return '';
-    return named && p.nickname ? p.nickname : `참가자 ${p.seq}`;
-  };
+  const no = named ? null : numbers(s, 'answer');
+  const quizNo = named ? null : numbers(s, 'quiz');
+  const nameOf = (pid) => (s.participants.get(pid) || {}).nickname || '이름 없음';
+  const who = (pid, quiz) => (!s.participants.has(pid) ? '' : named ? nameOf(pid) : quiz ? `퀴즈 참가자 ${quizNo.get(pid)}` : `참가자 ${no.get(pid)}`);
+  const when = (t) => (named ? stamp(t) : stamp(t).slice(0, 16));
+  const inOrder = (quiz) => (named ? (a, b) => a.at - b.at : (a, b) => ((quiz ? quizNo : no).get(a.pid) || 0) - ((quiz ? quizNo : no).get(b.pid) || 0));
   const rows = [head(['슬라이드', '유형', '질문', '참가자', '응답', '정답 여부', '점수', '숨김', '응답 시각'])];
   const qnaRows = (label, question) => {
     for (const q of [...s.questions.values()].sort((a, b) => a.at - b.at)) {
-      rows.push([label, 'Q&A', question, who(q.pid), small ? '(인원이 적어 제외)' : q.text, '', `공감 ${q.votes.size}`, q.status === 'hidden' ? '숨김' : q.status === 'answered' ? '답변 완료' : q.status === 'pending' ? '승인 안 됨' : '', stamp(q.at)]);
+      rows.push([label, 'Q&A', question, who(q.pid), small ? '(인원이 적어 제외)' : q.text, '', `공감 ${q.votes.size}`, q.status === 'hidden' ? '숨김' : q.status === 'answered' ? '답변 완료' : q.status === 'pending' ? '승인 안 됨' : '', when(q.at)]);
     }
   };
   let qnaDone = false;
   s.slides.forEach((slide, i) => {
-    const list = [...s.bucket(slide.id).values()].sort((a, b) => a.at - b.at);
     const isQuiz = slide.type === 'quiz';
+    const list = [...s.bucket(slide.id).values()].sort(inOrder(isQuiz));
     const hiddenWords = new Set(s.state.hiddenWords[slide.id] || []);
     for (const r of list) {
-      const base = [i + 1, T.TYPE_NAMES[slide.type], slide.question, who(r.pid)];
+      const base = [i + 1, T.TYPE_NAMES[slide.type], slide.question, who(r.pid, isQuiz)];
       if (slide.type === 'open') {
-        for (const e of r.value) rows.push([...base, small ? '(인원이 적어 제외)' : e.t, '', slide.config.vote ? `공감 ${(e.v || []).length}` : '', e.h ? '숨김' : '', stamp(e.a || r.at)]);
+        for (const e of r.value) rows.push([...base, small ? '(인원이 적어 제외)' : e.t, '', slide.config.vote ? `공감 ${(e.v || []).length}` : '', e.h ? '숨김' : '', when(e.a || r.at)]);
         continue;
       }
       const free = slide.type === 'wordcloud' || (isQuiz && slide.config.mode === 'type');
+      const right = isQuiz ? T.quizRight(slide, r.value) : T.pollRight(slide, r.value); // 정답이 없는 질문이면 null
       rows.push([
         ...base, small && free ? '(인원이 적어 제외)' : valueText(slide, r.value),
-        isQuiz ? (T.quizRight(slide, r.value) ? 'O' : 'X') : '',
+        right === null ? '' : right ? 'O' : 'X',
         isQuiz ? T.quizScore(slide, r.value) : '',
-        slide.type === 'wordcloud' && r.value.some((w) => hiddenWords.has(w)) ? '일부 단어 숨김' : '', stamp(r.at),
+        slide.type === 'wordcloud' && r.value.some((w) => hiddenWords.has(w)) ? '일부 단어 숨김' : '', when(r.at),
       ]);
     }
     if (slide.type === 'qna' && !qnaDone) {

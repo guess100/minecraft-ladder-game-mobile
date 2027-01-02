@@ -374,7 +374,7 @@ test('투표형: 바로 응답 받기, 실시간 결과, 다음 슬라이드로 
   assert.match(sum.text, /일식,0,0,정답/);
   const book = await fetch(base + `/api/sessions/${s.id}/export?kind=xlsx&protect=0`, { headers: { cookie } });
   assert.match(book.headers.get('content-type'), /spreadsheetml\.sheet$/);
-  assert.match(decodeURIComponent(book.headers.get('content-disposition')), /-결과\.xlsx$/);
+  assert.match(decodeURIComponent(book.headers.get('content-disposition')), /-20\d{6}-결과\.xlsx$/);
   const sheets = unzip(Buffer.from(await book.arrayBuffer()));
   assert.match(sheets['xl/workbook.xml'], /질문별 집계.*응답 목록/);
   assert.match(sheets['xl/worksheets/sheet1.xml'], />한식<\/t><\/is><\/c><c r="B\d+" s="0"><v>3<\/v><\/c><c r="C\d+" s="0"><v>75<\/v>/, '숫자는 숫자 칸으로 들어간다');
@@ -1562,4 +1562,35 @@ test('서버가 다시 켜질 때 열려 있던 문제는, 먼저 다시 붙은 
   assert.equal(s.state.phase, 'result', '다음 문제부터는 모두 답하면 바로 공개한다');
   await a.close();
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('익명 발표의 응답 목록으로는 누가 답했는지 되짚을 수 없다', async () => {
+  const s = await makeSession([
+    { type: 'open', question: '회사에 바라는 점은?', config: {} },
+    { type: 'number', question: '몇 층?', config: { min: 1, max: 20, step: 1, correct: 7, margin: 0 } },
+    { type: 'quiz', question: '문제', config: { options: ['a', 'b'], correct: [0], seconds: 60 } },
+  ]);
+  const ps = [];
+  for (let i = 0; i < 9; i++) ps.push(await player(s.code, 990 + i, '들어온 사람 ' + (i + 1)));
+  for (const [i, p] of ps.entries()) assert.equal((await p.answer('의견 ' + (i + 1))).type, 'ack');
+  await next(s.id);
+  for (const [i, p] of ps.entries()) { await p.slideIs('number'); await p.answer(i < 4 ? 7 : 8); }
+  await next(s.id);
+  await cmd(s.id, { type: 'reveal' });
+  for (const [i, p] of ps.entries()) { await p.slideIs('quiz'); await p.answer(i % 3 ? 0 : 1); }
+  await cmd(s.id, { type: 'end' });
+  const get = async () => (await api('GET', `/api/sessions/${s.id}/export?kind=raw`)).text.replace(/^\ufeff/, '').trim().split('\r\n').slice(1).map((l) => l.split(','));
+  const rows = await get();
+  const [open, num, quiz] = [0, 1, 2].map((k) => rows.slice(k * 9, k * 9 + 9));
+  assert.equal(rows.length, 27);
+  assert.doesNotMatch(rows.flat().join(), /들어온 사람/, '이름은 어디에도 없다');
+  assert.deepEqual(open.map((r) => r[3]), Array.from({ length: 9 }, (_, i) => `참가자 ${i + 1}`), '낸 순서가 아니라 번호 순서');
+  assert.notDeepEqual(open.map((r) => r[4]), Array.from({ length: 9 }, (_, i) => `의견 ${i + 1}`), '번호는 들어온 순서가 아니다');
+  assert.ok(quiz.every((r) => /^퀴즈 참가자 \d$/.test(r[3]) && r[6] !== ''), '점수가 있는 줄은 다른 번호를 써서, 이름이 있는 순위표와 맞춰 볼 수 없다');
+  assert.ok(rows.every((r) => /^\d{4}-\d\d-\d\d \d\d:\d\d$/.test(r[8])), '시각은 분까지만');
+  assert.deepEqual(await get(), rows, '다시 내려받아도 같은 번호');
+  // 정답을 정해 둔 질문은 퀴즈가 아니어도 맞았는지 나온다. 정답이 없는 질문은 비워 둔다
+  assert.deepEqual([open, num].map((l) => l.filter((r) => r[5] === 'O').length), [0, 4]);
+  assert.equal(num.filter((r) => r[5] === 'X').length, 5);
+  closeAll(...ps);
 });
