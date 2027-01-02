@@ -53,6 +53,7 @@ body.present { --pu: min(1vh, .5625vw); --tb-h: max(48px, calc(var(--pu) * 6)); 
 .st-main[data-kind="tiles"] .st-viz { padding: 0; } /* 퀴즈 타일은 제 여백을 갖고 있다 */
 .st-main[data-kind="tiles"][data-phase="result"] .st-viz { padding-top: calc(var(--u) * 1); }
 .st-main[data-kind="final"] .st-viz { padding-bottom: 0; margin-bottom: calc(var(--u) * -6.5); } /* 시상대: 4위·5위 줄이 아랫줄(진행 점 오른쪽)에 놓이고 블록이 바닥 가까이 선다 */
+.st-main[data-kind="final"] .vz-runners { padding-left: calc(var(--prog-w, 0px) + var(--u) * 3); } /* 쪽수와 질문 수가 쓰는 왼쪽(present.js가 잰다)은 비운다: 질문 목록을 열어 좁아지면 두 줄로 선다 */
 .st-main.is-veiled .st-viz { visibility: hidden; }
 .st-main[data-collect="center"] .st-viz { opacity: 0; pointer-events: none; }
 .st-main[data-collect="side"] .st-viz .vz-empty { display: none; }

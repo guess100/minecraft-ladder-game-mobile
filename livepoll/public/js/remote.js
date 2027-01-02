@@ -152,24 +152,14 @@
   const stepBtn = el('button', { class: 'btn block', type: 'button' }, el('span', { class: 'ic' }), stepLabel);
   const step = el('div', { class: 'rm-step hidden' }, stepBtn);
   // 켜고 끄는 일은 누를 때 보이던 글대로 "켜라/꺼라"로 보낸다: 두 번 눌리거나 반응이 늦어 한 번 더 눌러도 제자리로 돌아오지 않는다.
-  // 방금 글이 바뀐 줄 모르고 누른 것(큰 화면에서 막 바꿨다)도 흘려보낸다.
-  // 누른 것은 보던 슬라이드(slide)의 것이다: 그새 큰 화면에서 넘어갔으면 서버가 흘려보낸다. 앞서 내가 누른 '다음'이 가는 중이었을 때만 넘어간 슬라이드의 것으로 본다
-  const aim = () => {
-    const seen = view;
-    const moving = moves > 0;
-    return (v) => (moving && v.slide.id !== seen.slide.id ? v : seen);
-  };
+  // 방금 글이 바뀐 줄 모르고 누른 것(큰 화면에서 막 바꿨다)도 흘려보낸다. 어느 슬라이드의 것인지(slide)도 함께 보낸다
   const FLIPS = { hide: (v) => v.hidden, close: (v) => v.closed + '|' + v.voting, reveal: (v) => v.shown + '|' + v.voting };
   const flipped = {}; // 저마다 마지막으로 바뀐 때
   const flip = (kind, want) => () => {
     if (!view || Date.now() - (flipped[kind] || 0) < TWICE_MS) return undefined;
-    const at = aim();
-    return command(kind, (v) => ({ on: want(at(v)), slide: at(v).slide.id }));
+    return command(kind, (v) => ({ on: want(v), slide: v.slide.id }));
   };
-  const addTime = (seconds) => { // 0이면 끈다
-    const at = aim();
-    return command('timer', (v) => ({ seconds, slide: at(v).slide.id }));
-  };
+  const addTime = (seconds) => command('timer', (v) => ({ seconds, slide: v.slide.id })); // 0이면 끈다
   const tResult = makeTool(flip('hide', (v) => !v.hidden));
   const tClose = makeTool(flip('close', (v) => !isShut(v)));
   const tTimer = makeTool(() => openTimer(), { sheet: true });
@@ -199,6 +189,7 @@
   let ended = false;
   const TWICE_MS = 350; // 이보다 빨리 거듭된 '다음'은 한 번 누른 것으로 본다
   const SKIP_MS = 1500; // 이 안에 이어 누르면 장을 잇달아 넘기는 중이다: 앞서 누른 것이 이제야 바뀌었더라도 막지 않는다
+  const RETRY_MS = 700; // 이보다 늦게 다시 눌렀는데 앞서 누른 것의 답이 아직 없으면, 반응이 없어 한 번 더 누른 것이다
   const WAIT_MS = 6000; // 답이 오지 않는 요청은 이만큼만 기다린다
   const open = { peek: null, qna: null, timer: null, slides: null }; // 열려 있는 시트(새 상태가 오면 그 안도 고친다)
 
@@ -284,39 +275,45 @@
     const soon = view && view.phase === 'ready' && view.readyAt ? view.readyAt - Date.now() + 80 : 1000;
     setTimeout(loop, offline ? Math.min(5000, 1000 + offline * 500) : Math.max(60, Math.min(1000, soon)));
   }
-  // 조작은 차례로 보낸다: 앞서 누른 것이 가는 동안 누른 것은 말없이 버리지 않고, 그 답을 받은 뒤의 모습에 맞춰 보낸다.
-  // extra는 함께 보낼 값이거나, 보내는 순간의 모습을 받아 그것을 정하는 함수. 끝까지 갔으면 true로 끝난다
+  // 조작은 차례로 보낸다: 앞서 누른 것이 가는 동안 누른 것도 말없이 버리지 않는다.
+  // 누른 것은 누를 때 보던 장면(seen)의 것이다. 그때 내가 먼저 누른 '다음'(after)이 가는 중이었으면 그것이 데려다준 장면(landed)의 것이다.
+  // 큰 화면에서 넘긴 장면으로는 옮겨 타지 않는다: 그럴 때는 서버가 하지 않고(late) 알려 준다.
+  // extra는 함께 보낼 값이거나, 그 장면을 받아 값을 정하는 함수. 서버가 했으면 true로 끝난다
   const STEPS = ['next', 'prev', 'reveal'];
+  const MOVES = ['next', 'prev', 'goto'];
   let line = Promise.resolve();
-  let waiting = 0;
-  let moves = 0; // 그 가운데 슬라이드를 옮기는 것
+  const sending = []; // 가는 중이거나 차례를 기다리는 것 {type, at, landed}
+  const lastOf = (test) => sending.filter(test).pop();
   let lostAt = 0; // 못 보낸 것이 있으면 그 뒤에 줄 서 있던 것도 함께 버린다
   function command(type, extra) {
-    if (ended || !view || waiting >= 6) return Promise.resolve(false);
-    const seen = spot(view);
+    if (ended || !view || sending.length >= 6) return Promise.resolve(false);
+    const now = Date.now();
+    // 반응이 없어 한참 뒤에 다시 누른 '다음'은 한 번 누른 것이다: 느린 회선에서 한 장을 건너뛰지 않는다. 바로 이어 누른 것은 잇달아 넘기는 것이다
+    const before = (type === 'next' || type === 'prev') && lastOf((j) => j.type === type);
+    if (before && now - before.at > RETRY_MS) return Promise.resolve(false);
+    const seen = view;
     const mine = lostAt;
-    const moving = ['next', 'prev', 'goto'].includes(type) ? 1 : 0;
-    waiting++;
-    moves += moving;
+    const after = lastOf((j) => MOVES.includes(j.type));
+    const job = { type, at: now, landed: null };
+    sending.push(job);
     line = line.then(async () => {
       try {
-        // 넘기는 조작은 누른 장면의 것이다: 앞의 것으로 퀴즈가 나왔으면 보내지 않는다(아직 못 본 문제가 시작되지 않게).
-        // 다른 기기에서 그새 넘겼으면 서버가 from을 보고 아무것도 하지 않는다
+        const v = (after && after.landed) || seen;
         const step = STEPS.includes(type);
-        if (ended || mine !== lostAt || (step && spot(view) !== seen && view.slide.type === 'quiz')) return false;
-        const more = typeof extra === 'function' ? extra(view) : extra;
-        const cmd = Object.assign({ type, from: step ? spot(view) : undefined }, more);
+        // 내가 먼저 누른 것으로 퀴즈가 나왔으면 이어서 넘기지 않는다(아직 못 본 문제가 시작되지 않게)
+        if (ended || mine !== lostAt || (step && spot(v) !== spot(seen) && v.slide.type === 'quiz')) return false;
+        const cmd = Object.assign({ type, from: step ? spot(v) : undefined }, typeof extra === 'function' ? extra(v) : extra);
         const r = await call('POST', `/api/host/sessions/${SID}/command?peek=1&pk=${encodeURIComponent(pk)}`, cmd);
+        if (!r.late) job.landed = r;
         apply(r);
         LP.passedBy(cmd, r);
-        return true;
+        return !r.late;
       } catch (e) {
         lostAt++;
         toast(e.status ? e.message : '연결이 끊겨서 보내지 못했어요. 잠시 뒤에 다시 눌러 주세요.', true);
         return false;
       } finally {
-        waiting--;
-        moves -= moving;
+        sending.splice(sending.indexOf(job), 1);
       }
     });
     return line;
@@ -359,7 +356,7 @@
       } else if (s.type === 'qna') Viz.qna(stage._box, (v.qna || []).filter((q) => q.status === 'visible' || q.status === 'answered'), s.id + ':mini', { fit: true, mini: true, highlight: v.highlight, closed: !v.qnaOpen });
       else if (s.type === 'quiz' && v.phase === 'board') Viz.board(stage._box, v.board || [], s.id + ':board', { fit: true, mini: true, final: !!v.final });
       else if (before) Viz.options(stage._box, s, { fit: true, mini: true });
-      else Viz.draw(stage._box, s, v.tally, { fit: true, mini: true, reveal: !!v.shown, join: { url: `${location.origin}/j/${v.code}`, code: v.code } });
+      else Viz.draw(stage._box, s, v.tally, { fit: true, mini: true, reveal: !!v.shown, empty: isShut(v) ? '받은 응답이 없어요' : '', join: { url: `${location.origin}/j/${v.code}`, code: v.code } });
     } catch (e) { /* 그림을 못 그려도 조작은 된다 */ }
     // 큰 화면과 다른 점을 축소판 위에 알린다: 리모컨은 숨긴 결과도 미리 본다
     const tag = v.started && POLL.includes(s.type) && v.hidden ? '큰 화면에는 숨긴 결과예요' : '';
@@ -502,7 +499,7 @@
         else if (sl.type === 'qna') { if (listFresh) put(clear(chart), qList(v)); }
         else if (sl.type === 'content') { if (listFresh) put(clear(chart), el('p', { class: 'rm-none', text: '응답을 받지 않는 슬라이드예요.' })); }
         else if (sl.type === 'open' || !v.tally) clear(chart); // 주관식은 아래 목록이 곧 결과다
-        else Viz.draw(chart, sl, v.tally, { compact: true, reveal: !!v.shown });
+        else Viz.draw(chart, sl, v.tally, { compact: true, reveal: !!v.shown, empty: isShut(v) ? '받은 응답이 없어요' : '' });
       } catch (e) { /* 그림은 덤이다 */ }
       // 응답 가리기: 주관식은 글마다, 워드클라우드는 단어마다
       if (listFresh && sl.type === 'open' && v.tally) {

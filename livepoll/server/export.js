@@ -79,7 +79,7 @@ function rawRows(s, protect) {
       rows.push([
         ...base, small && free ? '(인원이 적어 제외)' : valueText(slide, r.value),
         right === null ? '' : right ? 'O' : 'X',
-        isQuiz ? T.quizScore(slide, r.value) : '',
+        isQuiz && s.state.revealed.includes(slide.id) ? T.quizScore(slide, r.value) : '', // 정답을 공개하지 않고 건너뛴 문제는 점수에 들지 않는다: 이 칸을 더하면 퀴즈 순위의 점수와 같다
         slide.type === 'wordcloud' && r.value.some((w) => hiddenWords.has(w)) ? '일부 단어 숨김' : '', when(r.at),
       ]);
     }
@@ -172,7 +172,7 @@ function summaryRows(s) {
   }
   if (res.board) {
     rows.push(title(['퀴즈 순위']), head(['순위', '이름', '점수']));
-    for (const r of res.board) rows.push([r.rank, r.name, r.score]);
+    for (const r of res.board) rows.push([r.score > 0 ? r.rank : '', r.name, r.score]); // 점수가 없는 사람에게는 순위가 없다(큰 화면, 휴대폰과 같게)
   }
   return rows;
 }

@@ -322,9 +322,8 @@
     card.update = () => {
       const board = r.board || [];
       const scored = board.filter((x) => x.score > 0);
-      const quizzes = r.slides.filter((s) => s.type === 'quiz').length;
       card.title.textContent = '퀴즈 최종 순위';
-      card.meta.textContent = [`퀴즈 ${fmtNum(quizzes)}문제`, `${fmtNum(board.length)}명 참여`, scored.length !== board.length ? `점수를 얻은 사람 ${fmtNum(scored.length)}명` : null].filter(Boolean).join(' · ');
+      card.meta.textContent = [`퀴즈 ${fmtNum(r.quizzes)}문제`, `${fmtNum(board.length)}명 참여`, scored.length !== board.length ? `점수를 얻은 사람 ${fmtNum(scored.length)}명` : null].filter(Boolean).join(' · ');
       card.setTake(scored.length ? { label: '1위', value: board[0].name, extra: fmtNum(board[0].score) + '점' } : null);
       card.table = null;
       card.setEmpty(scored.length ? '' : isLive() ? '아직 점수를 얻은 사람이 없어요' : '점수를 얻은 사람이 없었어요');

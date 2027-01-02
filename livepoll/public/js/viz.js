@@ -995,7 +995,7 @@
     }
     if (v.book && placed.length) cloudBook(v.book, { big: v.big, W, H, at: placed.map((p) => [p.word, +p.x.toFixed(2), +p.y.toFixed(2), v.col.has(p.word) ? v.col.get(p.word) : null]) });
     v.first = false;
-    setEmpty(box, !words.length, '단어가 들어오면 여기에 나타나요');
+    setEmpty(box, !words.length, v.empty || '단어가 들어오면 여기에 나타나요');
   }
   function cloud(root, slide, t, key, o) {
     const v = ensure(root, key, () => {
@@ -1030,8 +1030,9 @@
     });
     v.cx = cx;
     v.onWord = o.onWord;
+    v.empty = o.empty;
     v.words = t && t.words ? t.words.filter((w) => !w.hidden) : [];
-    const sig = v.words.map((w) => w.word + ':' + w.count).join('|') + '@' + v.box.clientWidth + 'x' + v.box.clientHeight;
+    const sig = v.words.map((w) => w.word + ':' + w.count).join('|') + '@' + v.box.clientWidth + 'x' + v.box.clientHeight + '|' + (o.empty || '');
     if (sig === v.sig && !v.first) return;
     v.sig = sig;
     cloudPaint(v);
@@ -2356,11 +2357,18 @@
         const score = el('b', { class: 'vz-bscore' });
         const move = el('span', { class: 'vz-bmove' });
         const gain = el('span', { class: 'vz-bgain' });
-        const node = el('div', { class: 'vz-brow' }, rank, avatar(r.avatar, 'vz-bava'), el('span', { class: 'vz-bname', text: r.name }), move, gain, score);
-        row = { node, rank, score, move, gain };
+        const ava = avatar(r.avatar, 'vz-bava');
+        const name = el('span', { class: 'vz-bname', text: r.name });
+        const node = el('div', { class: 'vz-brow' }, rank, ava, name, move, gain, score);
+        row = { node, name, rank, score, move, gain, ava, face: r.avatar };
         v.map.set(r.name, row);
         wrap.appendChild(node);
         made.push(row);
+      } else if (row.face !== r.avatar && row.ava) { // 보는 사이에 캐릭터를 바꾼 사람
+        const ava = avatar(r.avatar, 'vz-bava');
+        row.ava.replaceWith(ava);
+        row.ava = ava;
+        row.face = r.avatar;
       }
       row.r = r;
     });
@@ -2376,6 +2384,14 @@
     const before = v.hadPrev ? shown.map((r, i) => ({ r, i })).sort((a, b) => a.r.was - b.r.was || a.i - b.i) : [];
     v.startAt = new Map(before.map((p, k) => [p.r.name, k])); // 보이는 줄끼리의 처음 자리
     setEmpty(wrap, !list.length, all.length ? '아직 점수를 얻은 사람이 없어요' : '아직 점수가 없어요');
+    // 질문 목록을 열어 표가 좁아져 이름이 잘리면 "+924"(그 사람의 휴대폰에도 있다)가 이름에 자리를 내준다
+    wrap.classList.remove('is-tight');
+    if (cx.fit) {
+      const family = getComputedStyle(wrap).fontFamily;
+      const big = shown.length > 3 && !shown.some((r) => r.name.length > 9) ? 1.36 : 1; // 1위의 이름은 굵고, 긴 이름이 없으면 더 크다
+      wrap.classList.toggle('is-tight', v.live.some((row) => row.name.clientWidth > 0
+        && emWidth(row.r.name, family) * parseFloat(getComputedStyle(row.node).fontSize) * (row.r.rank === 1 ? big : 0.97) > row.name.clientWidth));
+    }
     if (v.busy) return undefined; // 등장하는 중이면 그 연출이 끝날 때 최신 자료로 마무리된다
     if (v.fresh && !cx.still && v.live.length) {
       // 1) 직전 순위와 직전 점수로 선다  2) 아래 줄부터 새 자리로 옮겨 가며 점수가 구른다  3) 마지막에 1위가 금빛이 된다
@@ -2386,9 +2402,9 @@
         const r = row.r;
         const at = v.hadPrev ? v.startAt.get(r.name) : i;
         row.node.style.order = at;
-        setRank(row.rank, v.hadPrev ? r.was : r.rank);
-        row.node.classList.toggle('is-top', at === 0);
         row.score._num = v.hadPrev ? r.score - (r.gain || 0) : 0;
+        setRank(row.rank, !v.hadPrev ? rankOf(r) : row.score._num > 0 ? r.was : NO_RANK);
+        row.node.classList.toggle('is-top', at === 0);
         row.score.textContent = boardScore(row.score._num);
         if (row.node.animate) row.node.animate([{ opacity: 0, transform: 'translateY(12px)' }, { opacity: 1, transform: 'none' }], { duration: 300, easing: EASE, delay: (n - 1 - at) * 70, fill: 'backwards' });
       });
@@ -2421,6 +2437,8 @@
     return undefined;
   }
   const boardScore = (x) => num(x) + '점';
+  const NO_RANK = '–'; // 아직 점수가 없는 사람에게는 순위가 없다: 그 사람의 휴대폰도 그렇게 말한다
+  const rankOf = (r) => (r.score > 0 ? r.rank : NO_RANK);
   const setRank = (node, n) => {
     setText(node, String(n));
     node.style.setProperty('--d', String(n).length); // 자릿수: 두세 자리도 같은 칸에 한 줄로 들어간다
@@ -2429,12 +2447,12 @@
     v.live.forEach((row, i) => {
       const r = row.r;
       row.node.style.order = i;
-      setRank(row.rank, r.rank);
+      setRank(row.rank, rankOf(r));
       const first = (x) => !!x && x.r.rank === 1 && x.r.score > 0; // 점수도 시간도 같으면 1위가 둘일 수 있다: 둘 다 금빛이다
       row.node.classList.toggle('is-first', withFirst && first(row));
       row.node.classList.toggle('is-second', withFirst && !first(row) && first(v.live[i - 1])); // 금빛 줄 바로 아래에는 가는 줄을 긋지 않는다
       row.node.classList.toggle('is-top', i === 0);
-      const moved = v.hadPrev ? r.was - r.rank : 0;
+      const moved = v.hadPrev && r.score > 0 ? r.was - r.rank : 0;
       row.move.className = 'vz-bmove' + (moved > 0 ? ' is-up' : '');
       clear(row.move);
       if (moved) row.move.append(ic(moved > 0 ? 'arrowUp' : 'arrowDown'), String(Math.abs(moved)));
@@ -2468,26 +2486,51 @@
   // 시상대의 빈 하늘: 왼쪽 위에는 제목과 안내 글이, 오른쪽 위에는 참여 코드와 QR이 있다. 색종이는 그 아래, 2위와 3위의 바깥쪽에서만 난다(이름과 점수를 가리지 않는다).
   const SKY = { l: 38, r: 24, rx: 70, rs: 84, end: 90 };
   // 시상대: 점수를 얻은 사람만 오른다. 3위 → 2위 → 1위 순서로 블록이 솟고, 캐릭터가 내려앉고, 왕관이 마지막에 떨어진다.
+  // 서 있는 사이에 누가 이름이나 캐릭터를 바꾸면 그 사람 것만 고친다: 시상식을 처음부터 다시 하지 않는다
   function podium(root, list, key) {
-    const sig = key + '|' + list.slice(0, 5).map((r) => `${r.name}:${r.score}:${r.rank}:${r.avatar}`).join('|');
+    const five = list.slice(0, 5);
+    const sig = key + '|' + five.map((r) => `${r.score}:${r.rank}`).join('|');
     const v = ensure(root, sig, () => {
       const top = list.slice(0, 3);
+      const people = []; // 자리마다 이름과 캐릭터를 그리는 함수. 순서는 순위 그대로
+      const person = (i, name, makeFace, onFace) => {
+        let pic = null;
+        people[i] = (r) => {
+          setText(name, r.name);
+          if (pic && pic._code === r.avatar) return;
+          const next = makeFace(r.avatar) || el('i');
+          next._code = r.avatar;
+          if (pic) pic.replaceWith(next);
+          pic = next;
+          if (onFace) onFace(r.avatar);
+        };
+        people[i](list[i]);
+        return pic;
+      };
       const seat = (place, delay) => {
         const r = top[place - 1];
         const on = !!r && r.score > 0;
         const rank = on ? Math.min(place, r.rank || place) : place; // 공동 순위는 높이도 색도 같은 자리에 선다
-        return el('div', { class: `vz-podium-seat p${rank}` + (on ? '' : ' is-vacant'), style: { '--d': delay + 'ms', '--own': on && g.Avatars ? g.Avatars.bg(r.avatar) : null } }, // 제 색 원판을 뒤에 깐다: 흰 캐릭터도 종이 위에서 윤곽이 선다
-          on ? el('div', { class: 'vz-podium-who' }, rank === 1 && LP.crown ? LP.crown() : null, face(r.avatar, 'vz-podium-ava'),
-            el('div', { class: 'vz-podium-name', text: r.name }), el('div', { class: 'vz-podium-score', text: num(r.score) + '점' })) : null,
-          el('div', { class: 'vz-podium-block' }, el('b', { text: String(rank) })));
+        const node = el('div', { class: `vz-podium-seat p${rank}` + (on ? '' : ' is-vacant'), style: { '--d': delay + 'ms' } });
+        if (on) {
+          const name = el('div', { class: 'vz-podium-name' });
+          const pic = person(place - 1, name, (code) => face(code, 'vz-podium-ava'), (code) => g.Avatars && node.style.setProperty('--own', g.Avatars.bg(code))); // 제 색 원판을 뒤에 깐다: 흰 캐릭터도 종이 위에서 윤곽이 선다
+          node.append(el('div', { class: 'vz-podium-who' }, rank === 1 && LP.crown ? LP.crown() : null, pic, name, el('div', { class: 'vz-podium-score', text: num(r.score) + '점' })));
+        }
+        node.append(el('div', { class: 'vz-podium-block' }, el('b', { text: String(rank) })));
+        return node;
       };
       const anyone = top.some((r) => r.score > 0);
       const pod = el('div', { class: 'vz-podium' + (top[1] && top[1].rank === 1 ? ' is-tied' : '') }, seat(2, 900), seat(1, 1800), seat(3, 0));
       const rest = list.slice(3, 5).filter((r) => r.score > 0);
-      const runners = el('div', { class: 'vz-runners' }, rest.map((r) => el('div', { class: 'vz-runner' }, el('em', { text: `${r.rank}위` }), avatar(r.avatar), el('span', { text: r.name }), el('b', { text: num(r.score) + '점' }))));
+      const runners = el('div', { class: 'vz-runners' }, rest.map((r, i) => {
+        const name = el('span');
+        const pic = person(3 + i, name, (code) => avatar(code));
+        return el('div', { class: 'vz-runner' }, el('em', { text: `${r.rank}위` }), pic, name, el('b', { text: num(r.score) + '점' }));
+      }));
       const wrap = el('div', { class: 'vz-final' }, anyone ? null : el('div', { class: 'vz-podium-note', text: '이번에는 점수를 얻은 사람이 없어요' }), pod, runners);
       root.appendChild(wrap);
-      const st = { wrap, pod, anyone };
+      const st = { wrap, pod, anyone, people };
       if (anyone && !reduced()) {
         if (cx.still) wrap.insertBefore(confettiField(40, 5, SKY), wrap.firstChild);
         else {
@@ -2503,6 +2546,7 @@
       }
       return st;
     });
+    v.people.forEach((draw, i) => draw(five[i]));
     // 칸이 낮으면 통째로 줄인다. 칸이 넘침을 허락하면(overflow: visible) 위쪽 빈 하늘을 조금 빌린다.
     if (cx.fit) {
       const u = unitOf(v.wrap);
@@ -2511,12 +2555,23 @@
       const names = [...v.pod.querySelectorAll('.vz-podium-name')];
       const tied = v.pod.classList.contains('is-tied'); // 공동 1위: 글자 크기도 얼굴 높이도 나란해야 같은 순위로 보인다
       const long = (n) => emWidth(n.textContent, getComputedStyle(n).fontFamily) > 8.6;
-      const anyLong = tied && names.some((n) => n.closest('.p1') && long(n));
+      const over = (n) => n.scrollHeight > n.clientHeight * 1.25; // 글꼴의 위아래 여분(몇 px)은 넘친 것이 아니다
       v.pod.classList.remove('has-two');
       for (const n of names) {
-        n.classList.toggle('is-long', anyLong || long(n));
-        n.classList.add('is-words'); // 줄은 띄어쓰기에서 나눈다. 그러면 세 줄이 되는 이름만 글자 사이에서 나눈다
-        if (n.scrollHeight > n.clientHeight * 1.25) n.classList.remove('is-words'); // 글꼴의 위아래 여분(몇 px)은 넘친 것이 아니다
+        n.style.removeProperty('--fit');
+        n.classList.remove('is-long');
+        n.classList.add('is-words'); // 줄은 띄어쓰기에서 나눈다
+      }
+      // 긴 이름과, 두 줄에 들지 않는 이름은 한 단계 작게 쓴다. 공동 1위는 모두 같은 크기로 쓴다
+      const firsts = names.filter((n) => n.closest('.p1'));
+      const small = names.filter((n) => long(n) || over(n));
+      for (const n of tied && small.some((x) => firsts.includes(x)) ? [...new Set([...firsts, ...small])] : small) n.classList.add('is-long');
+      // 그래도 세 줄이면 글자 사이에서도 나눈다. 그것으로도 모자란 이름은 두 줄에 들 때까지 줄인다: 이름의 앞이나 뒤가 잘리지 않는다
+      for (const n of names) if (over(n)) n.classList.remove('is-words');
+      let fit = 1;
+      while (fit > 0.6 && names.some(over)) {
+        fit -= 0.08;
+        for (const n of names) if (over(n) || (tied && firsts.includes(n))) n.style.setProperty('--fit', fit.toFixed(2));
       }
       const extra = Math.max(0, ...names.map((n) => (n.offsetHeight > parseFloat(getComputedStyle(n).lineHeight) * 1.5 ? (n.closest('.p1') ? 5.2 : 0) : 0)));
       v.pod.classList.toggle('has-two', tied && extra > 0);

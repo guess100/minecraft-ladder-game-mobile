@@ -255,9 +255,10 @@
     return t;
   }
 
-  // 발표 조작 하나(cmd)가 서버에 닿기 전에 다른 기기에서 슬라이드가 넘어갔다: 서버는 하지 않았다. 한 것으로 알지 않게 말해 준다. r은 돌려받은 지금 장면
+  // 발표 조작 하나(cmd)가 서버에 닿기 전에 다른 기기에서 슬라이드가 넘어갔다: 서버는 하지 않았다(r.late). 한 것으로 알지 않게 말해 준다. r은 돌려받은 지금 장면.
+  // 같은 슬라이드에서 장면만 바뀐 것(시간이 다 되어 정답이 막 나왔다)은 말하지 않는다: 누른 사람이 바란 일이 이미 일어났다
   function passedBy(cmd, r) {
-    if (!cmd.slide || !r.slide || r.slide.id === cmd.slide) return;
+    if (!r.late || !cmd.slide || !r.slide || r.slide.id === cmd.slide) return;
     toast(cmd.type === 'reset' ? '그사이 슬라이드가 넘어가서 응답은 지우지 않았어요' : '그사이 슬라이드가 넘어가서 누른 것은 하지 않았어요', { bad: true });
   }
 

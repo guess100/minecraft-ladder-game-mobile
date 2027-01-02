@@ -77,7 +77,7 @@ class LiveSession {
     this.revealTimer = null;
     this.lastOnline = 0;
     this.boardCache = null;
-    this.done = []; // 최근에 한 조작의 번호(메모리에만 둔다)
+    this.done = []; // 최근에 받은 조작 [번호, 지나간 장면의 것이라 하지 않았나](메모리에만 둔다)
 
     this.lastActive = this.startedAt; // 발표자나 참가자가 마지막으로 무언가 한 때. 방치된 진행을 가려낸다
     const active = (t) => (this.lastActive = Math.max(this.lastActive, t || 0));
@@ -321,19 +321,22 @@ class LiveSession {
     return undefined;
   }
 
+  // 돌려주는 값: 누른 장면이 이미 지나가서 하지 않았으면 true. 누른 화면이 그것을 보고 "하지 않았어요"라고 말한다
   command(cmd) {
     if (this.status !== 'live') throw new HttpError(409, '이미 끝난 발표예요.');
-    // once = 조작의 번호. 답이 오는 길에 끊겨 같은 조작이 다시 오면 두 번 하지 않는다(그사이 새로 받은 응답을 또 지우거나 시간을 두 번 더하지 않는다)
-    if (cmd.once) {
-      if (this.done.includes(cmd.once)) return;
-      this.done.push(cmd.once);
-      if (this.done.length > 60) this.done.shift();
-    }
+    // once = 조작의 번호. 답이 오는 길에 끊겨 같은 조작이 다시 오면 두 번 하지 않고 처음과 같은 답을 준다(그사이 새로 받은 응답을 또 지우거나 시간을 두 번 더하지 않는다)
+    const before = cmd.once && this.done.find((d) => d[0] === cmd.once);
+    if (before) return before[1];
     // from = 누른 사람이 보고 있던 장면. 그사이 장면이 넘어갔으면(느린 회선에서 거듭 눌렀거나, PC와 리모컨이 함께 눌렀거나,
     // 모두 답해 정답이 막 공개됐으면) 아무것도 하지 않는다. 화면은 돌려받은 지금 장면을 그린다
-    if (cmd.from !== undefined && ['next', 'prev', 'goto', 'reveal'].includes(cmd.type) && String(cmd.from) !== this.spot()) return;
     // slide = 누른 사람이 보고 있던 슬라이드. 한 기기에서 "응답을 지울까요?"를 띄워 둔 사이 다른 기기로 넘어갔으면 엉뚱한 슬라이드의 응답을 지우거나 닫지 않는다
-    if (cmd.slide !== undefined && cmd.slide !== this.slide.id) return;
+    const late = (cmd.from !== undefined && ['next', 'prev', 'goto', 'reveal'].includes(cmd.type) && String(cmd.from) !== this.spot())
+      || (cmd.slide !== undefined && cmd.slide !== this.slide.id);
+    if (cmd.once) {
+      this.done.push([cmd.once, late]);
+      if (this.done.length > 60) this.done.shift();
+    }
+    if (late) return true;
     this.lastActive = Date.now();
     const st = this.state;
     const slide = this.slide;
@@ -405,8 +408,8 @@ class LiveSession {
           }
         }
         break;
-      case 'hide': // 결과 숨기기/보이기
-        if (this.isPoll(slide)) toggle(st.hidden, cmd.on);
+      case 'hide': // 결과 숨기기/보이기. 시작하기 전에는 아직 보이는 결과가 없다: 대기실에서 잘못 누른 것이 첫 질문의 결과를 가리지 않게
+        if (st.started && this.isPoll(slide)) toggle(st.hidden, cmd.on);
         break;
       case 'timer': { // 카운트다운 더하기(초). 0이면 취소
         if (!st.started || !this.isPoll(slide)) break;
@@ -489,12 +492,13 @@ class LiveSession {
         break;
       case 'end':
         this.end();
-        return;
+        return false;
       default:
         throw bad('알 수 없는 조작이에요.');
     }
     this.save();
     this.bump(true);
+    return false;
   }
 
   end() {
@@ -1102,6 +1106,7 @@ class LiveSession {
         qna: slide.type === 'qna' ? this.qnaList(null, true) : undefined,
       })),
       qna: this.settings.qna === 'all' && !this.slides.some((s) => s.type === 'qna') ? this.qnaList(null, true) : undefined,
+      quizzes: this.quizzesDone(),
       board: this.slides.some((s) => s.type === 'quiz') ? this.leaderboard().rows.map((r) => ({ name: r.name, avatar: r.avatar, score: r.score, rank: r.rank })) : null,
     };
   }

@@ -312,14 +312,24 @@
   // 연결이 끊겨 못 간 조작은 맨 앞에 그대로 두었다가, 다음 갱신이 성공하면 다시 보낸다(15초까지).
   const KEEP_MS = 15000;
   // 답만 못 받았을 뿐 서버에는 닿은 조작일 수도 있다: 조작마다 번호(once)를 붙여, 서버가 같은 번호를 두 번 하지 않게 한다(두 번 넘어가거나 두 번 지우지 않는다)
-  const queue = []; // {make() → [type, extra] | null, at, kind, cmd, seen(보낼 때 보던 장면)}
+  // 누른 것은 누를 때 보던 장면(seen)의 것이다. 그때 내가 먼저 누른 '다음'(after)이 가는 중이었으면 그것이 데려다준 장면(landed)의 것이다.
+  // 다른 기기가 넘긴 장면으로는 옮겨 타지 않는다: 본 적 없는 질문의 정답이 나오거나 한 장을 건너뛰지 않게. 그럴 때는 서버가 하지 않고(late) 알려 준다
+  const queue = []; // {kind, at, seen, after, make(장면, 옮겨졌나) → [type, extra] | null, cmd, base(가리키는 장면), landed}
+  const MOVES = ['next', 'prev', 'goto'];
+  const RETRY_MS = 700;
   const TAG = Math.random().toString(36).slice(2, 10);
   let sent = 0;
   let busy = false;
   let stalled = false;
+  const adds = (kind) => /^(next|prev|timer)/.test(kind); // 누른 만큼 쌓이는 것. 켜고 끄는 것은 거듭 눌러도 한 번과 같다
+  const lastOf = (test) => queue.filter(test).pop();
   function enqueue(make, kind) {
     if (ended || !view || queue.length >= 6) return;
-    queue.push({ make, kind, at: Date.now() });
+    const now = Date.now();
+    // 바로 이어 누른 '다음'은 잇달아 넘기는 것이다. 반응이 없어 한참 뒤에 다시 누른 것은 한 번 누른 것이다: 이어졌을 때 여러 장을 건너뛰지 않는다
+    const before = adds(kind) && lastOf((j) => j.kind === kind);
+    if (before && (stalled || now - before.at > RETRY_MS)) return;
+    queue.push({ make, kind, at: now, seen: view, after: lastOf((j) => MOVES.includes(j.kind)) });
     pump();
   }
   async function pump() {
@@ -328,20 +338,21 @@
     while (queue.length && !ended) {
       const job = queue[0];
       if (!job.cmd) {
-        const c = job.make();
+        job.base = (job.after && job.after.landed) || job.seen;
+        const c = job.make(job.base, spot(job.base) !== spot(job.seen));
         if (!c) {
           queue.shift();
           continue;
         }
         job.cmd = Object.assign({ type: c[0], once: TAG + ++sent }, c[1]);
-        job.seen = spot(view);
       }
       let r = null;
       try {
         r = await call('POST', `/api/host/sessions/${sid}/command?pk=${pk}`, job.cmd);
       } catch (e) {
         if (isOffline(e)) {
-          if (job.cmd.type === 'goto') job.cmd.from = job.seen; // 못 가고 있던 사이 리모컨으로 넘겼으면, 이어진 뒤에 도로 끌고 가지 않는다
+          if (job.cmd.type === 'goto') job.cmd.from = spot(job.base); // 못 가고 있던 사이 리모컨으로 넘겼으면, 이어진 뒤에 도로 끌고 가지 않는다
+          queue.splice(0, queue.length, ...queue.filter((j, i) => !adds(j.kind) || queue.findIndex((x) => x.kind === j.kind) === i)); // 끊긴 줄 모르고 잇달아 누른 것도 하나만 남긴다
           stalled = true;
           missed(true);
           break;
@@ -352,6 +363,7 @@
       }
       if (queue[0] === job) queue.shift();
       if (!r) continue;
+      if (!r.late) job.landed = r;
       take(r);
       LP.passedBy(job.cmd, r);
     }
@@ -369,51 +381,37 @@
     pump();
   }
   const command = (type, extra) => enqueue(() => [type, extra], type);
-  // 다음 · 이전 · 정답 보기는 누른 장면의 것이다. 그 장면(from)을 함께 보내면, 그새 장면이 바뀐 서버는 아무것도 하지 않는다:
+  // 다음 · 이전 · 정답 보기는 가리키는 장면(from)을 함께 보낸다. 그새 장면이 바뀐 서버는 아무것도 하지 않는다:
   // 답을 못 받아 다시 보냈거나, 리모컨과 함께 눌렸거나, 시간이 다 되어 정답이 막 나온 때에도 한 번 누른 것은 한 걸음이다.
-  // 앞서 누른 것이 가는 동안 또 누른 것은 이어서 넘기되, 그새 퀴즈가 나왔으면 버린다(아직 못 본 문제가 시작되지 않게).
+  // 내가 먼저 누른 것에 이어 넘기다가 퀴즈가 나왔으면 버린다(아직 못 본 문제가 시작되지 않게).
   function step(kind, make) {
-    if (!view) return;
-    const seen = spot(view);
-    enqueue(() => {
-      if (spot(view) !== seen && view.slide.type === 'quiz') return null;
-      const c = make ? make() : [kind];
-      return c && [c[0], Object.assign({ from: spot(view) }, c[1])];
+    enqueue((v, moved) => {
+      if (moved && v.slide.type === 'quiz') return null;
+      const c = make ? make(v) : [kind];
+      return c && [c[0], Object.assign({ from: spot(v) }, c[1])];
     }, kind);
   }
   const prev = () => step('prev');
   // 켜고 끄는 조작은 누를 때 보이던 모습을 뒤집어 "켜라" 또는 "꺼라"로 보낸다: 두 번 눌리거나 반응이 늦어 한 번 더 눌러도 제자리로 돌아오지 않는다.
-  // 방금 바뀐 줄 모르고 누른 것(리모컨으로 막 바꿨다)도 흘려보낸다.
-  // 누른 것은 보던 슬라이드(slide)의 것이다: 그새 리모컨으로 넘어갔으면 서버가 흘려보낸다. 앞서 내가 누른 '다음'이 가는 중이었을 때만 넘어간 슬라이드의 것으로 본다
-  const MOVES = ['next', 'prev', 'goto'];
-  const aim = () => { // 지금 누른 것이 가리키는 모습. 보내는 순간에 부른다
-    const seen = view;
-    const moving = queue.some((j) => MOVES.includes(j.kind));
-    return () => (moving && view.slide.id !== seen.slide.id ? view : seen);
-  };
+  // 방금 바뀐 줄 모르고 누른 것(리모컨으로 막 바꿨다)도 흘려보낸다. 어느 슬라이드의 것인지(slide)도 함께 보낸다
   const FLIPS = { hide: (v) => v.hidden, close: (v) => v.closed + '|' + v.voting, reveal: (v) => v.shown + '|' + v.voting };
   const flipped = {}; // 저마다 마지막으로 바뀐 때
   function flip(kind, make, send) {
     if (!view || Date.now() - (flipped[kind] || 0) < TWICE_MS) return;
-    const at = aim();
-    (send || enqueue)(() => make(at()), kind);
+    (send || enqueue)(make, kind);
   }
   const hasAnswer = (v) => !!v.slide.config.hasCorrect && v.slide.type !== 'quiz' && !v.votable;
   const answerShown = (v) => hasAnswer(v) && v.shown; // 정답을 보여 주는 동안에는 답을 받지 않는다
-  const toggleHide = () => flip('hide', (v) => (POLL.includes(v.slide.type) ? ['hide', { on: !v.hidden, slide: v.slide.id }] : null));
+  const toggleHide = () => flip('hide', (v) => (v.started && POLL.includes(v.slide.type) ? ['hide', { on: !v.hidden, slide: v.slide.id }] : null));
   const voteOver = (v) => v.voting === 2; // 공감 투표까지 끝난 주관식: 응답도 투표도 더 받지 않는다. 마감을 풀면("다시 받기") 응답을 받던 때로 돌아간다
   const isShut = (v) => (v.voting ? voteOver(v) : v.closed);
   const toggleClose = () => flip('close', (v) => (answerShown(v) ? null : ['close', { on: !isShut(v), slide: v.slide.id }]));
   const noVote = (v) => v.votable && v.voting !== 1 && !v.canVote; // 고를 의견이 없다
   const reveal = () => {
     if (view && noVote(view)) return toast('응답이 들어오면 공감 투표를 시작할 수 있어요', true);
-    return flip('reveal', (v) => ['reveal', hasAnswer(v) ? { on: !v.shown } : v.votable ? { on: v.voting !== 1 } : {}], (make, kind) => step(kind, make));
+    return flip('reveal', (v) => ['reveal', Object.assign({ slide: v.slide.id }, hasAnswer(v) ? { on: !v.shown } : v.votable ? { on: v.voting !== 1 } : null)], (make, kind) => step(kind, make));
   };
-  const setTimer = (seconds) => {
-    if (!view) return;
-    const at = aim();
-    enqueue(() => (answerShown(at()) || (seconds && voteOver(at())) ? null : ['timer', { seconds, slide: at().slide.id }]), 'timer');
-  };
+  const setTimer = (seconds) => enqueue((v) => (answerShown(v) || (seconds && voteOver(v)) ? null : ['timer', { seconds, slide: v.slide.id }]), 'timer' + seconds);
 
   async function loadTitles() {
     if (!titles) titles = (await call('GET', `/api/host/sessions/${sid}/view?peek=1&pk=${pk}`)).slideTitles || [];
@@ -883,6 +881,7 @@
     }
     if (quiz && v.phase === 'board') {
       if (changed('main', base.concat(v.final, v.tie, JSON.stringify(v.board)).join('|'))) {
+        viz.style.setProperty('--prog-w', foot.firstChild.offsetWidth + 'px');
         Viz.board(viz, v.board, s.id + ':board', { fit: true, final: v.final, tie: v.tie });
         clearLane();
       }
@@ -1791,8 +1790,8 @@
     // 시작하기와 퀴즈의 한 걸음은 되돌릴 수 없으니, 앞서 누른 것이 아직 가는 중이면 더 쌓지 않는다
     const careful = !view.started || view.slide.type === 'quiz';
     if (careful && queue.some((j) => j.kind === 'next')) return;
-    step('next', () => {
-      if (!view.atEnd) return ['next'];
+    step('next', (v) => {
+      if (!v.atEnd) return ['next'];
       wake('full', 5000); // 더 넘길 것이 없다: '발표 마치기'가 있는 도구 모음을 연다
       return null;
     });

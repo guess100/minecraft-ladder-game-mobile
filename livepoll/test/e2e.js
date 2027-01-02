@@ -1198,7 +1198,7 @@ const PARTS = {
     t.step = '가장 빽빽한 화면';
     const many = ['고객에게 먼저 묻고 빠르게 고치기', '반복되는 일을 자동으로 바꾸기', '새로 온 동료가 빨리 자리 잡게 돕기', '회의를 줄이고 글로 남기기', '자리를 바꿔 앉아 보기', '점심시간 산책 모임 만들기', '보고서 양식을 하나로 맞추기', '칭찬을 나누는 시간 갖기', '신규 입사자 안내 영상 만들기', '부서끼리 서로의 일을 소개하는 날'];
     const longQ = '다음 분기에 우리 팀이 가장 먼저 힘을 모아야 할 일은 무엇이라고 생각하시나요? 지난 분기에 나온 이야기와 올해 목표를 함께 떠올리며 골라 주세요';
-    const fullDeck = await t.hostApi('POST', '/api/presentations', { title: '빽빽한 화면', settings: { theme: 'paper', quizBoard: 'final' }, slides: [
+    const fullDeck = await t.hostApi('POST', '/api/presentations', { title: '빽빽한 화면', settings: { theme: 'paper', quizBoard: 'final', qna: 'all' }, slides: [
       { type: 'choice', question: '찬성하시나요?', config: { options: ['네', '아니요'] } },
       { type: 'choice', question: longQ, config: { options: many } },
       { type: 'scale', question: longQ, config: { items: many.slice(0, 8), max: 5 } },
@@ -1256,6 +1256,28 @@ const PARTS = {
     await host.mouse.move(700, 60);
     await host.waitForFunction(() => !document.querySelector('.st.tools-on'), null, { timeout: 9000 });
     assert.deepEqual(await runners(), [2, 0]);
+    // 시상대에 서 있는 사이에 이름을 바꾸면 그 이름만 바뀐다: 시상식이 처음부터 다시 시작되지 않는다
+    await host.evaluate(() => { document.querySelector('.vz-podium').dataset.same = '1'; });
+    for (const [seat, nickname] of [['.p1', '전략기획실 김민수 대리'], ['.p2', '품질보증팀 한지우 책임연구원']]) {
+      const i = Number((await host.textContent(`.vz-podium-seat${seat} .vz-podium-name`)).replace(/\D/g, '')) - 1;
+      await fetch(`${t.base}/api/play/${fullRun.code}/profile`, { method: 'POST', headers: { 'x-device-token': `guest-${fullRun.code}-${i}-0000000000`, 'Content-Type': 'application/json' }, body: JSON.stringify({ nickname, avatar: '5-1-0' }) });
+      await host.waitForSelector(`.vz-podium[data-same] ${seat} .vz-podium-name:has-text("${nickname}")`);
+    }
+    // 질문 목록을 열어 좁아진 4:3 화면: 4위·5위가 쪽수와 질문 수를 덮지 않고, 긴 이름도 두 줄 안에 다 보인다
+    await host.setViewportSize({ width: 1024, height: 768 });
+    await host.keyboard.press('q');
+    await host.waitForSelector('.qpanel');
+    await host.waitForTimeout(900);
+    const clash = await host.evaluate(() => {
+      const ink = (n) => { const r = document.createRange(); r.selectNodeContents(n); return r.getBoundingClientRect(); };
+      const foot = document.querySelector('.st-prog').getBoundingClientRect();
+      const over = [...document.querySelectorAll('.vz-runner')].filter((n) => ink(n).left < foot.right && ink(n).bottom > foot.top && ink(n).top < foot.bottom);
+      const cut = [...document.querySelectorAll('.vz-podium-name')].filter((n) => ink(n).height > n.getBoundingClientRect().height * 1.25);
+      return [...over, ...cut].map((n) => n.textContent);
+    });
+    assert.deepEqual(clash, []);
+    await host.keyboard.press('q');
+    await host.setViewportSize({ width: 1440, height: 810 });
     await host.goto(`${t.base}/present?s=${ringRun.id}`);
     await host.waitForSelector('.st-viz .vz-donut-chart');
 
@@ -1928,6 +1950,39 @@ const PARTS = {
     await host.waitForSelector('.modal-back', { state: 'detached' });
     assert.equal(await host.locator('.qpanel, .st-menu, .st-spot').count(), 0, '마무리 장면 위에 아무것도 남지 않는다');
     await rm.waitForSelector('text=발표가 끝났어요');
+
+    // 누른 것은 누를 때 보던 장면의 것이다: 회선이 끊긴 사이에 누른 것이 나중에 엉뚱한 슬라이드에 닿지 않는다
+    t.step = '큰 화면의 회선이 끊긴 사이에 누르기';
+    const two = await hostApi('POST', '/api/presentations', { title: '끊김', settings: { theme: 'paper' }, slides: [vote('첫째', { correct: [0] }), vote('둘째', { correct: [1] }), vote('셋째', { correct: [0] }), vote('넷째')] });
+    const run2 = await hostApi('POST', `/api/presentations/${two.id}/sessions`, {});
+    const tell = async (type, extra) => (await hostCtx.request.post(`${base}/api/host/sessions/${run2.id}/command`, { data: { type, ...extra } })).json(); // 큰 화면의 회선과 상관없이 간다
+    await tell('next');
+    await host.goto(`${base}/present?s=${run2.id}`);
+    await host.waitForSelector('.st-q:has-text("첫째")');
+    await host.waitForTimeout(1100);
+    const cut = () => host.route('**/api/host/**', (r) => r.abort());
+    const back = () => host.unroute('**/api/host/**');
+    await cut();
+    await host.keyboard.press('Enter'); // 정답 보기
+    await host.waitForTimeout(600);
+    await tell('next'); // 그사이 리모컨으로 넘겼다
+    await back();
+    await host.waitForSelector('.toast:has-text("그사이 슬라이드가 넘어가서")', { timeout: 8000 });
+    await host.waitForSelector('.st-q:has-text("둘째")');
+    const peek = async () => (await hostCtx.request.get(`${base}/api/host/sessions/${run2.id}/view?peek=1`)).json();
+    assert.deepEqual([(await peek()).index, (await peek()).shown], [1, false], '새 슬라이드의 정답이 나오지 않는다');
+
+    t.step = '끊긴 동안 "다음"을 거듭 누르기';
+    await host.waitForTimeout(1100);
+    await cut();
+    for (let i = 0; i < 3; i++) {
+      await host.keyboard.press('ArrowRight');
+      await host.waitForTimeout(900);
+    }
+    await back();
+    await host.waitForSelector('.st-q:has-text("셋째")', { timeout: 8000 });
+    await host.waitForTimeout(1500);
+    assert.equal((await peek()).index, 2, '답이 없어 거듭 누른 것은 한 번이다');
   },
 
   // 휴대폰: 신호가 끊겼다 이어지거나, 쓰는 중에 발표가 넘어갈 때

@@ -1472,7 +1472,8 @@ test('보고 있던 장면이 이미 넘어갔으면 다음·뒤로·정답 공�
   assert.deepEqual([v.started, v.index], [true, 0]);
   const again = await cmd(s.id, { type: 'next', from: spot(lobby) }); // 답이 늦어 한 번 더 누른 경우
   assert.equal(again.status, 200);
-  assert.deepEqual([again.json.index, again.json.v], [0, v.v], '넘어가지 않고 지금 장면을 돌려준다');
+  assert.deepEqual([again.json.index, again.json.v, again.json.late], [0, v.v, true], '넘어가지 않고 지금 장면을 돌려주며, 지나간 장면의 것이라 하지 않았다고 답한다');
+  assert.equal(v.late, false, '한 것은 했다고 답한다');
   const one = spot(v);
   v = (await cmd(s.id, { type: 'next', from: one })).json;
   assert.deepEqual([v.index, v.phase], [1, 'wait']);
@@ -1507,7 +1508,7 @@ test('PC와 리모컨을 함께 쓸 때: 보던 슬라이드가 아니면 지우
   for (const c of [{ type: 'reset' }, { type: 'hide', on: true }, { type: 'close', on: true }, { type: 'timer', seconds: 30 }, { type: 'hideWord', word: '신뢰' }]) {
     const r = await cmd(s.id, { ...c, slide: first });
     assert.equal(r.status, 200, c.type);
-    assert.deepEqual([r.json.answered, r.json.hidden, r.json.closed, r.json.deadline, r.json.index], [1, false, false, 0, 1], c.type);
+    assert.deepEqual([r.json.answered, r.json.hidden, r.json.closed, r.json.deadline, r.json.index, r.json.late], [1, false, false, 0, 1, true], c.type);
   }
   const after = (await view(s.id, '', true)).json;
   assert.deepEqual([after.v, after.tally.words.length], [before.v, 1], '아무것도 바뀌지 않았다');
@@ -1533,8 +1534,53 @@ test('답이 오는 길에 끊겨 다시 보낸 조작은 두 번 하지 않는�
   const spot = 'true|1|';
   await cmd(s.id, { type: 'next' }); // 못 가고 있던 사이 다른 기기로 넘겼다
   assert.equal((await cmd(s.id, { type: 'goto', index: 0, from: spot, once: 'x5' })).json.index, 2, '목록에서 고른 이동이 뒤늦게 닿아도 도로 끌고 가지 않는다');
+  // 같은 번호로 다시 물으면 처음과 같은 답이다: 이미 한 것을 "하지 않았어요"라고 말하거나, 하지 않은 것을 했다고 말하지 않는다
+  const last = (await cmd(s.id, { type: 'goto', index: 0 })).json;
+  const wipe = { type: 'reset', slide: last.slide.id, once: 'x6' };
+  assert.equal((await cmd(s.id, wipe)).json.late, false);
+  await cmd(s.id, { type: 'next' });
+  assert.equal((await cmd(s.id, wipe)).json.late, false, '지운 뒤에 슬라이드가 넘어갔어도, 지우기는 이미 했다');
+  assert.equal((await cmd(s.id, { ...wipe, once: 'x7' })).json.late, true);
+  await cmd(s.id, { type: 'goto', index: 0 });
+  assert.equal((await cmd(s.id, { ...wipe, once: 'x7' })).json.late, true, '하지 않은 것은 슬라이드가 돌아와도 하지 않는다');
   await cmd(s.id, { type: 'end' });
   closeAll(a);
+});
+
+test('대기실에서 누른 결과 가리기는 첫 질문의 결과를 가리지 않는다', async () => {
+  const s = await makeSession([{ type: 'choice', question: '하나', config: { options: ['a', 'b'] } }], {}, false);
+  assert.equal((await cmd(s.id, { type: 'hide', on: true })).json.hidden, false);
+  assert.equal((await next(s.id)).hidden, false);
+  assert.equal((await cmd(s.id, { type: 'hide', on: true })).json.hidden, true, '시작한 뒤에는 듣는다');
+  await cmd(s.id, { type: 'end' });
+});
+
+test('정답을 공개하지 않고 건너뛴 문제는 결과 화면과 내려받은 파일의 점수에도 들지 않는다', async () => {
+  const quiz = (question) => ({ type: 'quiz', question, config: { options: ['a', 'b'], correct: [0], seconds: 60 } });
+  const s = await makeSession([quiz('하나'), quiz('둘'), quiz('셋')]);
+  const a = await player(s.code, 63, '가나');
+  const b = await player(s.code, 64, '다라');
+  const play = async (question, reveal) => {
+    await cmd(s.id, { type: 'reveal' });
+    await a.next((m) => m.type === 'state' && m.slide && m.slide.question === question && m.slide.phase === 'open');
+    assert.equal((await a.answer(0)).type, 'ack');
+    if (reveal) await cmd(s.id, { type: 'reveal' }); // 둘째 사람은 답하지 않았다
+  };
+  await play('하나', true);
+  await cmd(s.id, { type: 'goto', index: 1 });
+  await play('둘', false);
+  await cmd(s.id, { type: 'goto', index: 2 }); // 답을 받다가 정답 없이 넘겼다
+  await play('셋', true);
+  await cmd(s.id, { type: 'end' });
+  const r = (await api('GET', `/api/sessions/${s.id}/results`)).json;
+  assert.deepEqual([r.quizzes, r.slides.length, r.board[0].name], [2, 3, '가나']);
+  const rows = (await api('GET', `/api/sessions/${s.id}/export?kind=raw`)).text.replace(/^\ufeff/, '').trim().split('\r\n').slice(1).map((l) => l.split(','));
+  const points = rows.map((x) => x[6]);
+  assert.deepEqual([points.length, points[1]], [3, ''], '건너뛴 문제의 응답은 남지만 점수는 비어 있다');
+  assert.equal(points.reduce((n, x) => n + Number(x), 0), r.board[0].score, '응답 목록의 점수를 더하면 순위의 점수와 같다');
+  const sum = (await api('GET', `/api/sessions/${s.id}/export?kind=summary`)).text;
+  assert.match(sum, /\r\n,다라,0(\r\n|$)/, '점수가 없는 사람에게는 순위를 적지 않는다');
+  closeAll(a, b);
 });
 
 test('휴대폰이 다시 보낸 답·질문·공감은 한 번만 담고, 그사이 닫혔어도 이미 받은 것은 받았다고 답한다', async () => {
@@ -2034,6 +2080,7 @@ test('익명 발표의 응답 목록으로는 누가 답했는지 되짚을 수 
   await next(s.id);
   await cmd(s.id, { type: 'reveal' });
   for (const [i, p] of ps.entries()) { await p.slideIs('quiz'); await p.answer(i % 3 ? 0 : 1); }
+  if ((await view(s.id)).json.phase === 'open') await cmd(s.id, { type: 'reveal' }); // 점수는 정답을 공개한 문제에만 있다
   await cmd(s.id, { type: 'end' });
   const get = async () => (await api('GET', `/api/sessions/${s.id}/export?kind=raw`)).text.replace(/^\ufeff/, '').trim().split('\r\n').slice(1).map((l) => l.split(','));
   const rows = await get();

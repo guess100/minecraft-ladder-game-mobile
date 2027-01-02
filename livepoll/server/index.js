@@ -333,10 +333,10 @@ function createApp(opts = {}) {
   });
   route('POST', '/api/host/sessions/:id/command', {}, ({ req, user, params, body, query }) => {
     const s = hostSession(req, user, params.id);
-    s.command(body || {});
+    const late = s.command(body || {});
     if (body.type === 'end') db.audit(s.ownerId, 'session.end', s.id);
     if (s.status !== 'live') return { v: s.v, id: s.id, status: 'ended', title: s.title };
-    return s.hostView(query.get('peek') === '1', query.get('pk'));
+    return Object.assign({ late }, s.hostView(query.get('peek') === '1', query.get('pk')));
   });
   route('GET', '/api/sessions/:id/results', { auth: 'user' }, ({ user, params }) => ownSession(user, params.id).results());
   route('GET', '/api/sessions/:id/export', { auth: 'user' }, ({ user, params, query, res }) => {

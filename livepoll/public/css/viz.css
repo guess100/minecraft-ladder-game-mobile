@@ -533,9 +533,11 @@
 .vz-bmove { flex: none; display: flex; align-items: center; gap: calc(var(--u) * .6); min-width: calc(var(--u) * 8); font-size: var(--st-body); color: var(--st-ink-2); transition: opacity var(--t-base); }
 .vz-bmove .ic svg { width: calc(var(--u) * 3.4); height: calc(var(--u) * 3.4); }
 .vz-bmove.is-up { color: var(--st-t7); font-weight: 700; }
-.vz-bgain { flex: none; width: calc(var(--u) * 14); text-align: right; font-size: var(--st-body); color: var(--st-ink-2); transition: opacity var(--t-base); }
+.vz-bgain { flex: none; width: max(calc(var(--u) * 14), 3.6em); white-space: nowrap; text-align: right; font-size: var(--st-body); color: var(--st-ink-2); transition: opacity var(--t-base); }
 .vz-board.is-pre .vz-bmove, .vz-board.is-pre .vz-bgain { opacity: 0; }
-.vz-bscore { flex: none; width: calc(var(--u) * 24); text-align: right; font-size: var(--st-h); line-height: 1; letter-spacing: var(--track-display); white-space: nowrap; }
+.vz-board.is-tight .vz-bgain { display: none; } /* 좁은 표: 늘어난 점수보다 이름이 먼저다 */
+.vz-board.is-tight .vz-bmove { min-width: calc(var(--u) * 6.4); justify-content: flex-end; }
+.vz-bscore { flex: none; width: max(calc(var(--u) * 24), 4.4em); text-align: right; font-size: var(--st-h); line-height: 1; letter-spacing: var(--track-display); white-space: nowrap; }
 .vz-brow.is-first { height: calc(var(--u) * 14 * var(--k, 1)); margin-bottom: calc(var(--u) * 1.6); background: var(--st-gold); color: var(--st-on-fill); border-color: var(--st-key); box-shadow: 0 var(--st-lift) 0 var(--st-key); }
 .vz-brow.is-first .vz-bava { width: calc(var(--u) * 11 * var(--k, 1)); height: calc(var(--u) * 11 * var(--k, 1)); box-shadow: 0 0 0 var(--st-key-w) var(--st-key); }
 .vz-brow.is-first .vz-bname { font-weight: 700; font-size: var(--st-h); }
@@ -551,16 +553,16 @@
 .vz-podium-ava { position: relative; width: calc(var(--u) * var(--k) * var(--a)); height: calc(var(--u) * var(--k) * var(--a)); }
 .vz-podium-ava::before { content: ""; position: absolute; inset: 8% 6% 4%; border-radius: 50%; background: var(--own); }
 .vz-podium-ava > svg { position: relative; }
-.vz-podium-name { width: max-content; max-width: calc(100% + var(--u) * 1); max-height: 2.4em; margin-top: calc(var(--u) * .6); font-size: var(--st-label); line-height: 1.2; word-break: normal; text-wrap: balance; overflow: hidden; }
+.vz-podium-name { width: max-content; max-width: calc(100% + var(--u) * 1); max-height: 2.4em; margin-top: calc(var(--u) * .6); font-size: calc(var(--st-label) * var(--fit, 1)); line-height: 1.2; word-break: normal; text-wrap: balance; overflow: hidden; }
 .vz-podium-name.is-words { word-break: keep-all; overflow-wrap: anywhere; }
 .vz-podium-score { font-size: var(--st-label); line-height: 1.3; color: var(--st-ink-2); }
 .vz-podium-block { display: flex; align-items: flex-start; justify-content: center; width: 100%; height: calc(var(--u) * var(--k) * var(--h)); margin-top: calc(var(--u) * 1.6); padding-top: calc(var(--u) * var(--k) * 1.8); border-radius: var(--st-r-tile) var(--st-r-tile) calc(var(--u) * 1) calc(var(--u) * 1); background: var(--c); color: var(--st-on-fill); border: var(--st-key-w) solid var(--st-key); box-shadow: 0 var(--st-lift) 0 var(--st-key); font-family: var(--font-display); font-weight: 700; font-size: calc(var(--u) * var(--k) * 12); line-height: 1; }
 .vz-podium-seat.p1 { --a: 29; --h: 31; --c: var(--st-gold); }
 .vz-podium-seat.p2 { --a: 19; --h: 21; --c: var(--st-silver); }
 .vz-podium-seat.p3 { --a: 17; --h: 14; --c: var(--st-bronze); }
-.vz-podium-seat.p1 .vz-podium-name { font-family: var(--font-display); font-weight: 700; font-size: var(--st-h); letter-spacing: var(--track-display); }
+.vz-podium-seat.p1 .vz-podium-name { font-family: var(--font-display); font-weight: 700; font-size: calc(var(--st-h) * var(--fit, 1)); letter-spacing: var(--track-display); }
 .vz-podium-seat.p1 .vz-podium-name { max-width: calc(var(--u) * 54); }
-.vz-podium-seat.p1 .vz-podium-name.is-long { font-size: var(--st-label); letter-spacing: 0; }
+.vz-podium-seat.p1 .vz-podium-name.is-long { font-size: calc(var(--st-label) * var(--fit, 1)); letter-spacing: 0; }
 /* 공동 1위: 옆자리도 높아서 이름을 옆으로 펼칠 데가 없다. 키가 낮아져도 자리는 좁히지 않고, 한 사람의 이름이 두 줄이면 모두 두 줄 자리를 잡아 얼굴 높이를 맞춘다 */
 .vz-podium.is-tied .vz-podium-seat { width: calc(var(--u) * 38); }
 .vz-podium.is-tied .p1 .vz-podium-name { max-width: calc(100% + var(--u) * 1); }
@@ -578,7 +580,9 @@
 .vz-final.is-play .vz-runners { animation: vz-fade var(--t-base) both; animation-delay: 2700ms; }
 @keyframes vz-fade { from { opacity: 0; } to { opacity: 1; } }
 .vz-runners { flex: none; position: relative; z-index: 1; display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: calc(var(--u) * .6) calc(var(--u) * 4); min-height: calc(var(--u) * 7); font-size: var(--st-body); }
-.vz-runner { display: flex; align-items: center; gap: calc(var(--u) * 1.2); white-space: nowrap; }
+.vz-runner { display: flex; align-items: center; gap: calc(var(--u) * 1.2); min-width: 0; max-width: 100%; white-space: nowrap; }
+.vz-runner > span:not(.ava) { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.vz-runner > :is(em, b, .ava) { flex: none; }
 .vz-runner em { font-style: normal; color: var(--st-ink-2); }
 .vz-runner b { font-weight: 400; color: var(--st-ink-2); }
 .vz-runner .ava { width: calc(var(--u) * 6); height: calc(var(--u) * 6); }

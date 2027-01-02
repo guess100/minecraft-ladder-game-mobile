@@ -1950,7 +1950,7 @@
     const rc = mainEl.querySelector('.result-card');
     if (!rc || !sl || !sl.tally || !window.Viz) return;
     try {
-      Viz.draw(rc, sl, sl.tally, { compact: true });
+      Viz.draw(rc, sl, sl.tally, { compact: true, empty: sl.open ? '' : '받은 응답이 없어요' });
     } catch (e) { /* 차트를 못 그려도 화면은 멈추지 않는다 */ }
   }
 
