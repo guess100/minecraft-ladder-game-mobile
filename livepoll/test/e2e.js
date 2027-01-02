@@ -1569,7 +1569,7 @@ const PARTS = {
       { type: 'number', question: '몇 년 다녔나요?', config: { min: 0, max: 30 } },
       { type: 'scale', question: '오늘 어땠나요?', config: { items: ['전체'], max: 5 } },
       { type: 'choice', question: '점심은?', config: { options: ['한식', '중식', '일식'] } },
-      { type: 'open', question: '의견을 적어 주세요', config: { multi: true } },
+      { type: 'open', question: '의견을 적어 주세요', config: { multi: true, vote: true, votes: 1 } },
       quiz('수도는?'), { type: 'choice', question: '다음 모임은?', config: { options: ['월요일', '금요일'] } },
     ], { qna: 'all' });
     const line = weakLine();
@@ -1620,6 +1620,23 @@ const PARTS = {
     await a.go(3);
     await me.click('text=하나 더 보내기');
     assert.equal(await me.inputValue('textarea'), '월요일 회의를 없애 주세요');
+
+    t.step = '공감은 누르는 순간 켜진다';
+    await you.fill('textarea', '재택을 늘려 주세요');
+    await submit(you);
+    await you.waitForSelector('text=잘 받았어요');
+    await a.order('reveal', { on: true });
+    const item = me.locator('.vote-item:has-text("재택을")');
+    await item.waitFor();
+    line.mute();
+    await item.click();
+    assert.equal(await item.getAttribute('aria-pressed'), 'true', '대답을 기다리지 않는다');
+    assert.match(await me.locator('.vote-left').innerText(), /모두 썼어요/);
+    line.cut();
+    line.up();
+    for (let i = 0; i < 40 && (await a.now()).tally.items.find((x) => x.text.includes('재택')).votes !== 1; i++) await me.waitForTimeout(200);
+    assert.equal((await a.now()).tally.items.find((x) => x.text.includes('재택')).votes, 1, '끊겨서 닿지 못한 공감은 이어지면 다시 보낸다');
+    assert.equal(await item.getAttribute('aria-pressed'), 'true');
 
     t.step = '창을 열어 둔 채 퀴즈가 시작된다';
     await me.click('.qna-fab');

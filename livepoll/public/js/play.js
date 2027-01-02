@@ -428,6 +428,11 @@
       o.late = true;
       post(id);
     }
+    for (const t of tapped.values()) {
+      if (t.by === route()) continue;
+      t.by = route();
+      send(t.msg);
+    }
     refreshSubmit();
   }
   function missed(id) {
@@ -648,13 +653,17 @@
         const late = shut && (outbox.get(id) || {}).late;
         outbox.delete(id);
         far = !!id && (here() || {}).id !== id;
-        if (far || late) text = missed(id); // 지금 질문의 오류처럼 보이지 않게 어느 질문인지 말한다
+        // 지금 질문의 오류처럼 보이지 않게 어느 질문인지 말한다. 다른 탭에서 이미 답했으면 마감된 것이 아니니 서버의 말을 그대로 둔다
+        const sl = slideOf(id);
+        if (shut && (far || late) && !(sl && isDone(sl))) text = missed(id);
+        else if (far && sl && state.deck) text = `${state.deck.indexOf(sl) + 1}번 질문: ${text}`;
       }
       if (msg.for === 'profile') profileWait = null;
       if (msg.for === 'qna' && asking && msg.once === asking.once) {
         if (shut && asking.late) text = '그사이 질문 받기가 끝나서 보내지 못했어요.';
         endAsk(false); // 쓴 글은 칸에 그대로 둔다
       }
+      if (msg.for === 'vote' || (msg.for === 'qna' && !msg.once)) unlike();
       if (far || shut || !showError(msg.for, text)) toast(text, true);
       paintJoining();
       refreshSubmit();
@@ -1403,7 +1412,7 @@
       } }, el('span', { class: 'n', text: String(i + 1) }), el('span', { class: 't', text: o })));
       footErr = el('p', { class: 'error-text p-tip hidden', role: 'alert' });
       return { body: bodyOf('tiles', el('div', { class: 'ptiles' + (enter ? ' in' : '') }, btns), footErr,
-        el('p', { class: 'p-tip', text: c.scoring === 'flat' ? '누르면 바로 보내요. 한 번만 고를 수 있어요.' : '누르면 바로 보내요. 빠를수록 점수가 커요.' })), foot: null, pick: btns };
+        el('p', { class: 'p-tip', text: c.scoring === 'flat' ? '누르면 바로 보내요. 한 번만 고를 수 있어요.' : '누르면 바로 보내요. 빠를수록 점수가 높아요.' })), foot: null, pick: btns };
     },
     wordcloud(sl) {
       const n = sl.config.maxWords;
@@ -1945,11 +1954,45 @@
   }
 
   // ----- 주관식 응답에 공감 투표 -----
+  // 공감은 누르는 순간 켜지거나 꺼져 보인다: 느린 회선에서 아무 변화가 없어 한 번 더 누르지 않게. 서버가 같은 말을 하면 잊고,
+  // 길이 바뀌면 다시 보낸다. 받아들이지 않았거나 한참 대답이 없으면 서버가 아는 대로 돌아간다
+  const tapped = new Map(); // 응답이나 질문의 id → {on, msg, by: 보낸 길}
+  const liked = (x) => {
+    const t = tapped.get(x.id);
+    if (!t) return !!x.voted;
+    if (t.on === !!x.voted) tapped.delete(x.id);
+    return t.on;
+  };
+  function like(x, msg) {
+    const t = { on: !liked(x), by: route() };
+    t.msg = Object.assign(msg, { id: x.id, on: t.on });
+    tapped.set(x.id, t);
+    setTimeout(() => tapped.get(x.id) === t && unlike(x.id), CALL_MS);
+    send(t.msg);
+    fillVotes();
+    fillQna();
+  }
+  function unlike(id) {
+    if (id) tapped.delete(id);
+    else tapped.clear();
+    fillVotes();
+    fillQna();
+  }
+  // 목록을 새로 그려도 누르고 있던 자리에 초점을 둔다(자판으로 고르는 사람)
+  function keepSpot(box, draw) {
+    const spot = [...box.querySelectorAll('button')].indexOf(document.activeElement);
+    draw();
+    const b = spot >= 0 && box.querySelectorAll('button')[spot];
+    if (b && !b.disabled) b.focus({ preventScroll: true });
+  }
   function fillVotes() {
     const sl = state && state.started && state.status === 'live' ? cur() : null;
-    if (!voteListEl || !sl || !sl.entries) return;
+    if (voteListEl && sl && sl.entries) keepSpot(voteListEl, () => drawVotes(sl));
+  }
+  function drawVotes(sl) {
     const voting = sl.voting === 1;
-    const left = sl.votesLeft || 0;
+    const on = new Set(sl.entries.filter(liked));
+    const left = Math.max(0, (sl.votesLeft || 0) + sl.entries.filter((e) => e.voted).length - on.size);
     const head = voteListEl.previousElementSibling;
     if (head && head.classList.contains('vote-left')) {
       head.classList.toggle('hidden', !voting);
@@ -1960,10 +2003,10 @@
     if (!sl.entries.length) voteListEl.append(el('p', { class: 'p-hint', text: '아직 응답이 없어요' }));
     const top = voting ? 0 : Math.max(0, ...sl.entries.map((e) => e.votes || 0));
     sl.entries.forEach((e) => {
-      const canPick = voting && !e.own && (e.voted || left > 0); // 내 응답에는 공감할 수 없다
+      const canPick = voting && !e.own && (on.has(e) || left > 0); // 내 응답에는 공감할 수 없다
       const isTop = !voting && top > 0 && e.votes === top;
-      voteListEl.append(el('button', { class: 'vote-item' + (e.voted ? ' on' : '') + (isTop ? ' top' : '') + (e.own ? ' own' : ''), type: 'button', disabled: !canPick, 'aria-pressed': e.voted ? 'true' : 'false',
-        onclick: () => send({ t: 'vote', slideId: sl.id, id: e.id, on: !e.voted }) },
+      voteListEl.append(el('button', { class: 'vote-item' + (on.has(e) ? ' on' : '') + (isTop ? ' top' : '') + (e.own ? ' own' : ''), type: 'button', disabled: !canPick, 'aria-pressed': on.has(e) ? 'true' : 'false',
+        onclick: () => like(e, { t: 'vote', slideId: sl.id }) },
         el('span', { class: 'txt' }, isTop ? el('span', { class: 'badge ink', text: '1위' }) : null, e.own ? el('span', { class: 'badge', text: '내 응답' }) : null, el('span', { text: e.text })),
         e.own && voting ? null : el('span', { class: 'like' }, icon('thumb', 20), voting ? null : el('b', { text: String(e.votes || 0) }))));
     });
@@ -1971,13 +2014,17 @@
 
   // ----- Q&A -----
   function fillQna() {
-    if (!qnaListEl || !state || !state.qna) return;
+    if (qnaListEl && state && state.qna) keepSpot(qnaListEl, drawQna);
+  }
+  function drawQna() {
     clear(qnaListEl);
     const sl = here();
     const open = !qnaSheet && sl && sl.type === 'qna' ? sl.open : state.qnaOpen; // 슬라이드에서는 그 슬라이드가 받고 있는지, 창에서는 발표가 받고 있는지
     if (!state.qna.length) qnaListEl.append(el('p', { class: 'p-hint', text: open ? '아직 질문이 없어요. 첫 질문을 남겨 보세요' : '아직 질문이 없어요' }));
     for (const q of state.qna) {
       const waiting = q.status === 'pending' || q.status === 'hidden';
+      const on = liked(q);
+      const votes = q.votes + (on ? 1 : 0) - (q.voted ? 1 : 0);
       qnaListEl.append(el('div', { class: 'q-item' + (q.status === 'answered' ? ' answered' : '') },
         el('div', { class: 'txt' }, el('span', { text: q.text }),
           q.mine ? el('span', { class: 'badge', text: '내 질문' }) : null,
@@ -1985,7 +2032,7 @@
           q.status === 'hidden' ? el('span', { class: 'badge gray', text: '숨겨짐' }) : null,
           q.status === 'answered' ? el('span', { class: 'badge good', text: '답변 완료' }) : null),
         // 내 질문에는 공감할 수 없다: 버튼이 아니라 받은 공감 수로 보인다.
-        q.mine ? el('span', { class: 'upv own', 'aria-label': `받은 공감 ${q.votes}개` }, icon('thumb', 18), String(q.votes)) : el('button', { class: 'upv' + (q.voted ? ' on' : ''), type: 'button', disabled: waiting, 'aria-label': `공감 ${q.votes}`, 'aria-pressed': q.voted ? 'true' : 'false', onclick: () => send({ t: 'qna', action: 'vote', id: q.id, on: !q.voted }) }, icon('thumb', 18), String(q.votes))));
+        q.mine ? el('span', { class: 'upv own', 'aria-label': `받은 공감 ${q.votes}개` }, icon('thumb', 18), String(q.votes)) : el('button', { class: 'upv' + (on ? ' on' : ''), type: 'button', disabled: waiting, 'aria-label': `공감 ${votes}`, 'aria-pressed': on ? 'true' : 'false', onclick: () => like(q, { t: 'qna', action: 'vote' }) }, icon('thumb', 18), String(votes))));
     }
     const scope = qnaListEl.closest('.sheet') || mainEl;
     const formEl = scope.querySelector('.q-form');
@@ -2403,7 +2450,7 @@
       const far = pace && !onStage(sl);
       scene({ id: 'qwait:' + sl.id, h: 42, hero: 184, mood: far ? 0 : 4, bubble: far ? '이따 만나요!' : '두근두근!' });
       return mount(copy(el('p', { class: 'pl-kicker p-eyebrow', text: `${index + 1} / ${s.total} · ${TYPES.quiz.name}` }), heading(far ? '발표자가 시작하면 열려요' : '곧 문제가 시작돼요', true),
-        para(far ? (last ? '시작하면 여기에 바로 나타나요.' : '먼저 다음 질문에 답해도 돼요. 시작하면 알려 드릴게요.') : c.scoring === 'flat' ? '맞히면 1,000점이에요. 문제가 열리면 보기가 여기에 나타나요.' : '빨리 맞힐수록 점수가 커요. 문제가 열리면 보기가 여기에 나타나요.')), footWait());
+        para(far ? (last ? '시작하면 여기에 바로 나타나요.' : '먼저 다음 질문에 답해도 돼요. 시작하면 알려 드릴게요.') : c.scoring === 'flat' ? '맞히면 1,000점이에요. 문제가 열리면 보기가 여기에 나타나요.' : '빨리 맞힐수록 점수가 높아요. 문제가 열리면 보기가 여기에 나타나요.')), footWait());
     }
 
     if (sl.type === 'quiz' && (sl.phase === 'wait' || sl.phase === 'ready') && answered) {

@@ -228,7 +228,7 @@
     });
     const form = el('form', { class: 'join-box', novalidate: true },
       el('h2', { text: '참여하러 오셨나요?' }),
-      el('p', { class: 'sub', text: '화면에 보이는 여섯 자리 코드를 넣어 주세요' }),
+      el('p', { class: 'sub', text: '큰 화면에 보이는 여섯 자리 숫자를 넣어 주세요' }),
       el('div', { class: 'codebox' }, input, btn, msg));
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
