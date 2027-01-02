@@ -80,6 +80,7 @@ input.title-input:focus { background: var(--card); border-color: var(--ink); }
 .cv-q { flex: none; align-self: flex-start; min-width: calc(var(--u) * 40); max-width: calc(100% - var(--u) * 42); margin-top: calc(var(--u) * 1.2); font-size: var(--st-q); letter-spacing: var(--track-display); }
 .cv-q.m { font-size: var(--st-q-m); }
 .cv-q.l { font-size: var(--st-q-l); }
+.cv-q.xl { font-size: var(--st-q-xl); }
 .stage.mini.has-ghost .cv-viz { padding-bottom: 0; }
 .cv-ghost { flex: none; align-self: flex-start; display: inline-flex; align-items: center; gap: calc(var(--u) * 1.4); height: calc(var(--u) * 7.2); margin: calc(var(--u) * 1.2) 0 calc(var(--u) * 2.5); padding: 0 calc(var(--u) * 3); border-radius: calc(var(--u) * 2); border: var(--edge) dashed var(--st-ink-2); font-size: calc(var(--u) * 2.8); color: var(--st-ink-2); white-space: nowrap; }
 .cv-ghost:hover { border-style: solid; border-color: var(--st-ink); color: var(--st-ink); }

@@ -89,9 +89,13 @@ module.exports = function createAuth(db) {
     db.audit(user.id, 'invite.create');
     return token;
   }
-  function signup(invite, loginId, name, password) {
+  function openInvite(invite) {
     const row = db.get('SELECT * FROM invites WHERE token_hash=?', sha(String(invite || '')));
     if (!row || row.used_by || row.expires_at < Date.now()) throw new HttpError(403, '초대 링크가 맞지 않거나 기한이 지났어요. 새 링크를 받아 주세요.');
+    return row;
+  }
+  function signup(invite, loginId, name, password) {
+    const row = openInvite(invite);
     const uid = createUser(loginId, name, password, 'presenter');
     db.run('UPDATE invites SET used_by=? WHERE token_hash=?', uid, row.token_hash);
     db.audit(uid, 'signup');
@@ -114,5 +118,5 @@ module.exports = function createAuth(db) {
     return { login: loginId, password, generated: !env.ADMIN_PASSWORD };
   }
 
-  return { userFromRequest, cookieFor, login, logout, createUser, createInvite, signup, changePassword, bootstrapAdmin, COOKIE };
+  return { userFromRequest, cookieFor, login, logout, createUser, createInvite, openInvite, signup, changePassword, bootstrapAdmin, COOKIE };
 };

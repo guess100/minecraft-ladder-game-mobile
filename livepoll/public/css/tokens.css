@@ -76,13 +76,13 @@
   --ph-5: 25px;   /* question, scene heading                    Bold */
   --ph-6: 44px;   /* score, final rank                          Bold */
 
-  /* ---- 7. type scale: studio (6 sizes) ---------------------------------------------- */
-  --sd-1: 12px;   /* helper, meta              Regular */
-  --sd-2: 13px;   /* field label, small button Regular */
-  --sd-3: 14px;   /* body, control text        Regular; Bold for buttons/selected */
-  --sd-4: 16px;   /* card title, section title Bold */
-  --sd-5: 20px;   /* modal title, logo word    Bold */
-  --sd-6: 28px;   /* page title, stat numeral  Bold */
+  /* ---- 7. type scale: studio (6 sizes). Nothing below 13px: LINE Seed is small for its size --- */
+  --sd-1: 13px;   /* helper, meta              Regular */
+  --sd-2: 14px;   /* field label, small button Regular */
+  --sd-3: 15px;   /* body, control text        Regular; Bold for buttons/selected */
+  --sd-4: 17px;   /* card title, section title Bold */
+  --sd-5: 21px;   /* modal title, logo word    Bold */
+  --sd-6: 30px;   /* page title, stat numeral  Bold */
   --h-sm: 32px;  --h-md: 40px;  --h-lg: 48px;  --h-xl: 56px;   /* control heights (xl = phone footer button) */
 
   /* ---- 8. motion -------------------------------------------------------------------- */
@@ -107,7 +107,8 @@
   --st-xl: calc(var(--u) * 12);                           /* join code, title slide, podium numeral, reveal count */
   --st-q: calc(var(--u) * 8);                             /* question, <= 20 characters */
   --st-q-m: calc(var(--u) * 6.4);                         /* question, 21-36 characters */
-  --st-q-l: calc(var(--u) * 5.2);                         /* question, > 36 characters (max 3 lines) */
+  --st-q-l: calc(var(--u) * 5.2);                         /* question, 37-90 characters (max 3 lines) */
+  --st-q-xl: calc(var(--u) * 4.3);                        /* question, > 90 characters (max 4 lines) */
   --st-h: calc(var(--u) * 5.8);                           /* value numeral, tile numeral, podium name */
   --st-label: max(calc(var(--u) * 4.3), 3.4vh);           /* option label, percentage, card text */
   --st-body: max(calc(var(--u) * 3.2), 2.8vh);            /* bubble, URL, runner-ups, helper lines */

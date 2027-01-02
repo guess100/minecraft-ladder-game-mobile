@@ -51,7 +51,13 @@
       headers['Content-Type'] = 'application/json';
       payload = JSON.stringify(body);
     }
-    const res = await fetch(url, { method, headers, body: payload, credentials: 'same-origin', cache: 'no-store' });
+    let res;
+    try {
+      res = await fetch(url, { method, headers, body: payload, credentials: 'same-origin', cache: 'no-store' });
+    } catch (e) {
+      // 브라우저가 주는 영어 문구("Failed to fetch")는 화면에 내보내지 않는다. 연결 문제는 err.offline으로 가려낸다(err.status는 없다)
+      throw Object.assign(new Error('서버에 연결하지 못했어요. 인터넷 연결을 확인해 주세요.'), { offline: true });
+    }
     if (res.status === 204) return null;
     let data = null;
     try {
@@ -64,6 +70,7 @@
       }
       const err = new Error((data && data.error) || '요청을 처리하지 못했어요. 잠시 뒤에 다시 해 주세요.');
       err.status = res.status;
+      err.data = data || {}; // 서버가 덧붙인 내용: { conflict }, { ended, title }, { problems: [{slide, text}] }
       throw err;
     }
     return data;
@@ -222,6 +229,38 @@
     return t;
   }
 
+  // ---------- 떠 있는 층(대화창·시트) 공통: 맨 위 층만 키를 받고, Tab은 그 안에서만 돌고, 닫으면 초점이 열기 전 자리로 돌아간다 ----------
+  const FOCUSABLE = 'a[href], button, input:not([type=hidden]), textarea, select, [tabindex], [contenteditable]';
+  const layers = [];
+  function openLayer(box, close) {
+    // 발표 화면에서는 Space·Enter가 곧 진행 단축키라서, 닫은 뒤 도구 버튼으로 초점을 되돌리지 않는다
+    const before = location.pathname === '/present' ? null : document.activeElement;
+    const me = {};
+    const onKey = (e) => {
+      if (layers[layers.length - 1] !== me) return;
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        close(null);
+      } else if (e.key === 'Tab') {
+        const list = $$(FOCUSABLE, box).filter((n) => !n.disabled && n.tabIndex >= 0 && n.getClientRects().length);
+        const at = list.indexOf(document.activeElement);
+        if (list.length && !(e.shiftKey ? at <= 0 : at < 0 || at === list.length - 1)) return;
+        e.preventDefault();
+        if (list.length) list[e.shiftKey ? list.length - 1 : 0].focus();
+      }
+    };
+    layers.push(me);
+    document.addEventListener('keydown', onKey, true);
+    box.tabIndex = -1;
+    return () => {
+      layers.splice(layers.indexOf(me), 1);
+      document.removeEventListener('keydown', onKey, true);
+      // 사라지는 동안 안쪽 버튼이 키 입력을 가로채지 않게 초점을 풀어 둔다
+      if (box.contains(document.activeElement)) document.activeElement.blur();
+      if (before && before.isConnected && before !== document.body && typeof before.focus === 'function') before.focus({ preventScroll: true });
+    };
+  }
+
   // ---------- 대화창 ----------
   // content는 요소(들), buttons는 [{label, kind, value, autofocus}]. 닫히면 고른 버튼의 value(그냥 닫으면 null)로 끝나는 Promise.
   // kind: 'primary'(하나만) · 'danger' · 'quiet' · ''. 중요한 버튼이 있으면 나머지는 조용한 버튼으로 그린다.
@@ -229,21 +268,16 @@
   function modal(title, content, buttons, opts) {
     return new Promise((resolve) => {
       const o = opts || {};
+      let leave;
+      let closed = false;
       const close = (v) => {
-        document.removeEventListener('keydown', onKey, true);
-        // 사라지는 동안 안쪽 버튼이 키 입력을 가로채지 않게 초점을 풀어 둔다.
-        // (닫은 뒤 초점을 연 버튼으로 되돌리지 않는다: 발표 화면에서는 Space·Enter가 곧 진행 단축키다.)
-        if (back.contains(document.activeElement)) document.activeElement.blur();
+        if (closed) return;
+        closed = true;
+        leave();
         back.style.pointerEvents = 'none';
         back.classList.add('out');
         setTimeout(() => back.remove(), 160);
         resolve(v);
-      };
-      const onKey = (e) => {
-        if (e.key === 'Escape') {
-          e.stopPropagation();
-          close(null);
-        }
       };
       const list = (buttons || []).filter(Boolean);
       const strong = list.some((b) => /\b(primary|danger)\b/.test(b.kind || ''));
@@ -253,10 +287,9 @@
         el('div', { class: 'modal-body' }, content),
         list.length ? el('div', { class: 'modal-foot' }, list.map((b) => el('button', { class: 'btn ' + kindOf(b), type: 'button', text: b.label, 'data-autofocus': b.autofocus, onclick: () => close(typeof b.value === 'function' ? b.value() : b.value) }))) : null);
       const back = el('div', { class: 'modal-back scrim', onmousedown: (e) => e.target === back && close(null) }, box);
+      leave = openLayer(box, close);
       (o.parent || document.body).appendChild(back);
-      document.addEventListener('keydown', onKey, true);
-      const focus = box.querySelector('[data-autofocus]') || box.querySelector('input, textarea, select, .btn.primary');
-      if (focus) focus.focus();
+      (box.querySelector('[data-autofocus]') || box.querySelector('input, textarea, select, .btn.primary') || box).focus();
       if (o.onOpen) o.onOpen(close);
     });
   }
@@ -269,29 +302,21 @@
   // opts: {foot(요소), onClose(value), parent, label}. 바깥을 누르거나, 80px 넘게 끌어내리거나, Esc를 누르면 닫힌다.
   function sheet(title, content, opts) {
     const o = opts || {};
-    const before = document.activeElement;
+    let leave;
     let finish;
     let closed = false;
     const done = new Promise((r) => { finish = r; });
     const close = (v) => {
       if (closed) return;
       closed = true;
-      document.removeEventListener('keydown', onKey, true);
-      if (back.contains(document.activeElement)) document.activeElement.blur();
+      leave();
       back.style.pointerEvents = 'none';
       back.classList.add('out');
       box.style.transform = '';
       box.classList.add('out');
       setTimeout(() => back.remove(), reducedMotion() ? 0 : 260);
-      if (before && before.isConnected && before !== document.body && typeof before.focus === 'function') before.focus({ preventScroll: true });
       if (o.onClose) o.onClose(v === undefined ? null : v);
       finish(v === undefined ? null : v);
-    };
-    const onKey = (e) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation();
-        close(null);
-      }
     };
     const body = el('div', { class: 'sheet-body' }, content);
     const head = el('div', { class: 'sheet-head' }, el('h2', { text: title }), el('button', { class: 'icon-btn', type: 'button', 'aria-label': '닫기', onclick: () => close(null) }, icon('x')));
@@ -321,20 +346,28 @@
     };
     head.addEventListener('pointerup', drop);
     head.addEventListener('pointercancel', drop);
+    leave = openLayer(box, close);
     (o.parent || document.body).appendChild(back);
-    document.addEventListener('keydown', onKey, true);
+    box.focus({ preventScroll: true }); // 글 칸이 아니라 시트 자체에 둔다: 열자마자 자판이 올라오지 않는다
     return { back, el: box, body, close, done };
   }
 
   // 발표 시작. 같은 자료로 진행 중인 발표가 있으면 이어서 할지 새로 시작할지 묻는다.
-  // 시작할 수 없는 자료면 이유를 보여 주고, onFix가 있으면 "편집하러 가기"를 함께 보인다.
+  // 시작할 수 없는 자료면 고칠 곳을 줄마다 보여 준다. 줄을 누르면 onFix(슬라이드 차례)를 부른다: 편집 화면이 그 슬라이드를 연다.
   async function startPresentation(id, onFix, fresh) {
     let r;
     try {
       r = await api('POST', `/api/presentations/${id}/sessions`, fresh ? { fresh: true } : {});
     } catch (e) {
-      const go = await modal('아직 발표를 시작할 수 없어요', el('p', { class: 'error-text', text: e.message, style: { whiteSpace: 'pre-line' } }), [{ label: onFix ? '편집하러 가기' : '확인', kind: 'primary', value: true }], { confirm: true });
-      if (go && onFix) onFix();
+      const list = (e.data && e.data.problems) || [];
+      if (!list.length || !onFix) {
+        await modal('아직 발표를 시작할 수 없어요', el('p', { class: 'error-text', text: e.message }), [{ label: '확인', kind: 'primary', value: null, autofocus: true }], { confirm: true });
+        return false;
+      }
+      let close;
+      const at = await modal('조금만 더 채우면 시작할 수 있어요', el('ul', { class: 'fix-list' }, list.map((x, i) => el('li', null, el('button', { class: 'fix-row', type: 'button', 'data-autofocus': i === 0, onclick: () => close(x.slide) },
+        el('b', { class: 'fix-no num', text: String(x.slide + 1) }), el('span', null, el('small', { text: x.type }), x.text), icon('right', 18))))), [], { onOpen: (c) => (close = c) });
+      if (typeof at === 'number') onFix(at);
       return false;
     }
     if (r.live) {
@@ -531,7 +564,8 @@
     g.addEventListener('resize', fit);
     return () => g.removeEventListener('resize', fit);
   }
-  const questionTier = (t) => (String(t).length <= 20 ? '' : String(t).length <= 36 ? ' m' : ' l');
+  // 질문 길이 → 크기 이름. 무대(.st-q)·편집 캔버스(.cv-q)·축소판(.mini-q)이 모두 이 함수로 정해서 셋의 줄바꿈이 같다
+  const questionTier = (t) => ((n) => (n <= 20 ? '' : n <= 36 ? ' m' : n <= 90 ? ' l' : ' xl'))(String(t).length);
   const SAMPLE_QNA = [
     { id: 'a', text: '참가자가 올린 질문이 공감 순으로 나타나요', votes: 8, status: 'visible', at: 1 },
     { id: 'b', text: '다음 일정은 언제인가요?', votes: 5, status: 'visible', at: 2 },

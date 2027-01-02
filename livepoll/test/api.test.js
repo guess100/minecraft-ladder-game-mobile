@@ -56,7 +56,7 @@ function player(code, n, name) {
 }
 
 test.before(async () => {
-  app = createApp({ memory: true, quiet: true, env: { ADMIN_USER: 'admin', ADMIN_PASSWORD: 'admin-pass-1234' } });
+  app = createApp({ memory: true, quiet: true, quizReadyMs: 0, env: { ADMIN_USER: 'admin', ADMIN_PASSWORD: 'admin-pass-1234' } }); // 준비 3·2·1은 따로 시험한다
   await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
   const port = app.server.address().port;
   base = `http://127.0.0.1:${port}`;
@@ -93,7 +93,7 @@ test('화면 파일, 글꼴, 보안 헤더', async () => {
   assert.equal((await fetch(base + '/j/123456')).status, 200);
   const font = await fetch(base + '/fonts/lineseed.css');
   assert.equal(font.status, 200);
-  assert.match(font.headers.get('cache-control'), /immutable/);
+  assert.equal(font.headers.get('cache-control'), 'no-cache', '글꼴 목록은 늘 새로 확인한다(글꼴 파일의 판 번호가 여기 적혀 있다)');
   for (const w of [400, 700]) {
     const slice = await fetch(base + `/fonts/lineseed.${w}.subset.0.woff2`);
     assert.equal(slice.headers.get('content-type'), 'font/woff2');
@@ -139,7 +139,7 @@ test('글자 파일은 압축해서 보내고, 글꼴과 그림은 그대로 보
   const br = await raw('/fonts/lineseed.css', { 'accept-encoding': 'gzip, deflate, br' });
   assert.equal(br.headers['content-encoding'], 'br', 'brotli를 먼저 고른다');
   assert.equal(br.headers.vary, 'Accept-Encoding');
-  assert.match(br.headers['cache-control'], /immutable/);
+  assert.match(br.headers['cache-control'], /no-cache/, '글꼴 목록은 늘 새로 확인한다');
   assert.equal(Number(br.headers['content-length']), br.body.length);
   assert.ok(br.body.length < plain.body.length / 5, `brotli ${br.body.length}바이트`);
   assert.deepEqual(zlib.brotliDecompressSync(br.body), plain.body);
@@ -277,6 +277,13 @@ test('투표형: 바로 응답 받기, 실시간 결과, 다음 슬라이드로 
   assert.deepEqual(v.tally.correct, [2]);
   const shown = await ps[0].next((m) => m.type === 'state' && m.slide.config.correct);
   assert.deepEqual(shown.slide.config.correct, [2]);
+  assert.deepEqual([shown.slide.shown, shown.slide.right, shown.slide.open], [true, false, false], '정답이 나오면 내 답이 맞았는지 알려 주고 응답을 마감한다');
+  assert.equal(v.accepting, false);
+  assert.equal((await ps[4].answer([2])).type, 'error', '정답을 본 뒤에는 답할 수 없다');
+  assert.equal(ps[4].state.slide.right, null, '답하지 않은 사람은 맞고 틀림이 없다');
+  v = (await cmd(s.id, { type: 'reveal' })).json; // 정답 공개를 거두면 다시 받는다
+  assert.equal(v.shown, false);
+  assert.equal(v.accepting, true);
   // C: 응답 닫기
   v = (await cmd(s.id, { type: 'close' })).json;
   assert.equal(v.closed, true);
@@ -368,7 +375,7 @@ test('투표형: 바로 응답 받기, 실시간 결과, 다음 슬라이드로 
 
   v = (await cmd(s.id, { type: 'end' })).json;
   assert.equal(v.status, 'ended');
-  assert.equal((await api('GET', `/api/play/${s.code}`, undefined, { cookie: false })).status, 404);
+  assert.equal((await api('GET', `/api/play/${s.code}`, undefined, { cookie: false })).status, 410, '끝난 발표의 코드');
   closeAll(...ps);
 });
 
@@ -589,6 +596,8 @@ test('퀴즈: 점수가 같으면 더 빨리 맞힌 사람이 위', async () => 
   const v = (await cmd(s.id, { type: 'next' })).json;
   assert.equal(v.phase, 'board');
   assert.deepEqual(v.board.map((r) => [r.name, r.score, r.rank]), [['하하하 빠름', 1000, 1], ['가나다 느림', 1000, 2], ['오답', 0, 3]]);
+  assert.equal(v.tie, true, '같은 점수의 순위가 시간으로 갈렸다고 화면에 알려 준다');
+  assert.equal(me.quiz.tie, true);
   await cmd(s.id, { type: 'end' });
   closeAll(slow, fast, wrong);
 });
@@ -1139,4 +1148,154 @@ test('한 주소에서 새 기기가 너무 많이 참가하면 막는다', asyn
   assert.equal(await st(3), 429, '세 번째 새 기기는 거절');
   assert.equal(await st(1), 200, '이미 참가한 기기는 계속 쓸 수 있다');
   await a3.close();
+});
+
+// 서버를 하나 더 띄워 쓰는 시험의 도우미
+async function other(opts, fn) {
+  const a = createApp({ memory: true, quiet: true, env: { ADMIN_USER: 'admin', ADMIN_PASSWORD: 'admin-pass-1234' }, ...opts });
+  await new Promise((r) => a.server.listen(0, '127.0.0.1', r));
+  const keep = { base, wsBase, cookie };
+  base = `http://127.0.0.1:${a.server.address().port}`;
+  wsBase = base.replace('http', 'ws');
+  try {
+    cookie = await loginAs('admin', 'admin-pass-1234');
+    await fn(a);
+  } finally {
+    ({ base, wsBase, cookie } = keep);
+    await a.close();
+  }
+}
+
+test('퀴즈: 준비 3·2·1이 끝나야 보기와 타이머가 열리고, 준비 중에 더 누른 것은 흘려보낸다', () => other({ quizReadyMs: 400 }, async () => {
+  const s = await makeSession([{ type: 'quiz', question: '준비', config: { options: ['a', 'b'], correct: [1], seconds: 20 } }, { type: 'content', question: '끝', config: {} }]);
+  const p = await player(s.code, 901, '준비생');
+  let v = (await cmd(s.id, { type: 'next' })).json;
+  assert.equal(v.phase, 'ready');
+  assert.ok(v.readyMs > 200 && v.readyMs <= 400, '남은 준비 시간을 알려 준다: ' + v.readyMs);
+  assert.equal(v.deadline, 0);
+  const st = await p.next((m) => m.type === 'state' && m.phase === 'ready');
+  assert.ok(st.readyMs > 0 && !st.deadline);
+  assert.equal((await p.answer(1)).type, 'error', '준비 중에는 답할 수 없다');
+  for (const type of ['next', 'reveal', 'next']) v = (await cmd(s.id, { type })).json; // 스페이스를 여러 번 눌러도
+  assert.equal(v.phase, 'ready', '정답이 공개되거나 다음으로 넘어가지 않는다');
+  const open = await p.next((m) => m.type === 'state' && m.phase === 'open');
+  assert.equal(open.timerMs, 20000);
+  assert.ok(open.deadline - open.now > 19000, '제한 시간은 보기가 열릴 때부터 센다');
+  assert.equal((await p.answer(1)).type, 'ack');
+  await p.next((m) => m.type === 'state' && m.phase === 'result');
+  // 준비 중에 뒤로 가면 시작이 취소된다
+  const s2 = await makeSession([{ type: 'content', question: '앞', config: {} }, { type: 'quiz', question: '취소', config: { options: ['a', 'b'], correct: [1] } }]);
+  await cmd(s2.id, { type: 'next' });
+  assert.equal((await cmd(s2.id, { type: 'next' })).json.phase, 'ready');
+  await cmd(s2.id, { type: 'prev' });
+  await sleep(500);
+  assert.equal((await cmd(s2.id, { type: 'next' })).json.phase, 'wait');
+  closeAll(p);
+}));
+
+test('정답이 있는 투표형: 핀과 숫자도 공개하면 마감되고 맞고 틀림을 알려 준다', async () => {
+  const img = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+  const im = await api('POST', '/api/images', img, { raw: true, headers: { 'content-type': 'image/png' } });
+  const s = await makeSession([
+    { type: 'pin', question: '어디?', config: { imageId: im.json.id, correct: { x: 0.5, y: 0.5, w: 0.3, h: 0.3 } } },
+    { type: 'number', question: '몇?', config: { min: 0, max: 100, step: 1, correct: 50, margin: 5 } },
+    { type: 'choice', question: '모두 고르기', config: { options: ['a', 'b', 'c'], multi: true, correct: [0, 2] } },
+  ]);
+  const ps = await Promise.all([911, 912].map((n, i) => player(s.code, n, '정답' + i)));
+  const round = async (values) => {
+    for (const [i, x] of values.entries()) assert.equal((await ps[i].answer(x)).type, 'ack');
+    await cmd(s.id, { type: 'reveal' });
+    const got = [];
+    for (const p of ps) got.push((await p.next((m) => m.type === 'state' && m.slide.shown)).slide.right);
+    await next(s.id);
+    return got;
+  };
+  assert.deepEqual(await round([{ x: 0.6, y: 0.6 }, { x: 0.1, y: 0.1 }]), [true, false]);
+  for (const p of ps) await p.slideIs('number');
+  assert.deepEqual(await round([55, 56]), [true, false]);
+  for (const p of ps) await p.slideIs('choice');
+  assert.deepEqual(await round([[0, 2], [0]]), [true, false], '여러 개 고르기는 모두 맞아야 정답이다');
+  closeAll(...ps);
+});
+
+test('투표형의 제한 시간: 처음 띄울 때 카운트다운이 시작되고, 다시 들어가면 시작하지 않는다', async () => {
+  const s = await makeSession([{ type: 'choice', question: '30초', config: { options: ['a', 'b'], seconds: 30 } }, { type: 'choice', question: '제한 없음', config: { options: ['a', 'b'] } }]);
+  let v = (await view(s.id)).json;
+  assert.ok(v.deadline - v.now > 28000 && v.timerMs === 30000);
+  v = await next(s.id);
+  assert.equal(v.deadline, 0);
+  v = (await cmd(s.id, { type: 'prev' })).json;
+  assert.equal(v.deadline, 0);
+  assert.equal((await cmd(s.id, { type: 'timer', seconds: 'NaN' })).status, 400);
+  v = (await cmd(s.id, { type: 'timer', seconds: 1e12 })).json;
+  assert.ok(v.timerMs <= 30 * 60 * 1000, '아무리 길어도 30분까지다');
+});
+
+test('끝난 발표의 코드로 들어오면 잘못된 코드가 아니라 끝났다고 알려 준다', async () => {
+  const s = await makeSession([{ type: 'content', question: '끝', config: {} }]);
+  await cmd(s.id, { type: 'end' });
+  const r = await api('GET', `/api/play/${s.code}`, undefined, { cookie: false });
+  assert.equal(r.status, 410);
+  assert.deepEqual(r.json, { ended: true, title: '시험 발표', error: '이미 끝난 발표예요.' });
+  assert.equal((await api('GET', `/api/play/${s.code}/state`, undefined, { headers: { 'x-device-token': tok(921) }, cookie: false })).status, 410);
+  const ws = new WebSocket(wsBase + '/ws');
+  const gone = await new Promise((resolve, reject) => {
+    ws.on('open', () => ws.send(JSON.stringify({ t: 'join', code: s.code, token: tok(921) })));
+    ws.on('message', (d) => resolve(JSON.parse(d)));
+    ws.on('error', reject);
+  });
+  assert.deepEqual([gone.type, gone.ended, gone.title], ['gone', true, '시험 발표']);
+  ws.close();
+  assert.equal((await api('GET', '/api/play/000000', undefined, { cookie: false })).status, 404);
+});
+
+test('두 창에서 같은 자료를 고치면 덮어쓰지 않고 알려 준다', async () => {
+  const { json: { id } } = await api('POST', '/api/presentations', { title: '두 창' });
+  const mine = (await api('GET', `/api/presentations/${id}`)).json;
+  const put = (title, base) => api('PUT', `/api/presentations/${id}`, { title, settings: mine.settings, slides: mine.slides, base });
+  const a = await put('첫째 창', mine.updatedAt);
+  assert.equal(a.status, 200);
+  assert.ok(a.json.updatedAt > mine.updatedAt, '저장할 때마다 판이 오른다');
+  const b = await put('둘째 창', mine.updatedAt);
+  assert.equal(b.status, 409);
+  assert.deepEqual([b.json.conflict, b.json.updatedAt], [true, a.json.updatedAt]);
+  assert.equal((await api('GET', `/api/presentations/${id}`)).json.title, '첫째 창');
+  assert.equal((await put('둘째 창', a.json.updatedAt)).status, 200);
+  assert.equal((await put('그대로 저장', undefined)).status, 200, '판을 보내지 않으면 그대로 저장한다');
+});
+
+test('초대 링크는 쓰기 전에 확인할 수 있고, 사용 기록에는 발표 제목이 붙는다', async () => {
+  const { json: { token } } = await api('POST', '/api/admin/invites', {});
+  const ask = (t) => api('GET', '/api/invite?invite=' + encodeURIComponent(t), undefined, { cookie: false });
+  assert.equal((await ask(token)).status, 200);
+  assert.equal((await ask('no-such-invite')).status, 403);
+  assert.equal((await api('POST', '/api/signup', { invite: token, login: 'invited1', name: '초대', password: 'guest-pass-99' }, { cookie: false })).status, 200);
+  assert.equal((await ask(token)).status, 403, '한 번 쓴 링크는 쓸 수 없다');
+  const s = await makeSession([{ type: 'content', question: '기록', config: {} }]);
+  await cmd(s.id, { type: 'end' });
+  const live = (await api('GET', '/api/admin/overview')).json.audit;
+  assert.equal(live.find((a) => a.action === 'session.end' && a.detail === s.id).title, '시험 발표');
+  await api('DELETE', `/api/sessions/${s.id}`);
+  const gone = (await api('GET', '/api/admin/overview')).json.audit;
+  assert.equal(gone.find((a) => a.action === 'session.delete' && a.detail.startsWith(s.id)).title, '시험 발표');
+});
+
+test('읽을 수 없는 주소와 이상한 머리글에도 서버는 꺼지지 않는다', async () => {
+  const net = require('node:net');
+  const { port } = new URL(base);
+  const raw = (lines) => new Promise((resolve) => {
+    let got = '';
+    const c = net.connect(Number(port), '127.0.0.1', () => c.write(lines.join('\r\n') + '\r\n\r\n'));
+    c.on('data', (d) => (got += d));
+    c.on('error', () => resolve(got));
+    c.on('close', () => resolve(got));
+  });
+  const up = ['Connection: Upgrade', 'Upgrade: websocket', 'Sec-WebSocket-Version: 13', 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ=='];
+  for (const path of ['//', '/%zz', '/ws%', '//ws']) assert.equal(await raw([`GET ${path} HTTP/1.1`, 'Host: x', ...up]), '', `${path}: 연결만 끊는다`);
+  for (const path of ['//', '/%zz', '/ws%']) {
+    assert.match(await raw([`GET ${path} HTTP/1.1`, 'Host: x', 'Connection: close']), /^HTTP\/1\.1 404/, `${path}: 없는 화면`);
+  }
+  const odd = await raw(['GET / HTTP/1.1', "Host: a; script-src *", 'Connection: close']);
+  assert.doesNotMatch(odd, /script-src \*/, 'Host 머리글로 보안 정책을 덧붙일 수 없다');
+  assert.equal((await fetch(base + '/')).status, 200, '서버는 살아 있다');
 });

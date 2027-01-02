@@ -97,7 +97,7 @@
       fail(e);
     }
   }
-  const start = (p) => LP.startPresentation(p.id, () => (location.href = '/edit?id=' + p.id));
+  const start = (p) => LP.startPresentation(p.id, (at) => (location.href = `/edit?id=${p.id}&slide=${at + 1}`));
 
   // 폼이 들어 있는 대화창: 잘못이 있으면 닫히지 않고 칸 아래에 이유를 보여 준다.
   function formDialog(title, fields, okLabel, onSubmit) {

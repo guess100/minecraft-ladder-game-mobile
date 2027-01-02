@@ -1,14 +1,14 @@
 'use strict';
 // 실제 브라우저로 발표자 1명 + 참가자 3명을 띄워 처음부터 끝까지 진행해 본다.
 // 참가자 한 명은 WebSocket 없이 HTTPS 폴링만 쓴다(사내 PC 상황).
-//   SHOT_SCALE=2 node test/e2e.js   (사람이 볼 선명한 그림)
+//   node test/e2e.js                 다섯 부분을 동시에 돌린다. 부분마다 서버와 브라우저를 따로 띄워 서로 기대지 않는다
+//   node test/e2e.js quiz survey     고른 부분만: studio(편집·목록·관리) polls(대기실~척도) more(순위~숫자) quiz(퀴즈~종료·결과) survey(설문·나이트)
+//   SHOT_SCALE=2 node test/e2e.js    사람이 볼 선명한 그림.  SHOTS_DIR=폴더 로 저장할 곳을 바꾼다
 const path = require('node:path');
 const fs = require('node:fs');
 const assert = require('node:assert/strict');
-const { chromium } = require('playwright');
-const { createApp } = require('../server/index.js');
 
-const SHOTS = process.env.SHOTS_DIR || path.join(__dirname, 'shots'); // SHOTS_DIR=다른 폴더 로 바꿔 저장할 수 있다
+const SHOTS = process.env.SHOTS_DIR || path.join(__dirname, 'shots');
 const SCALE = Number(process.env.SHOT_SCALE) || 1;
 const deck = (imageId) => [
   { type: 'choice', question: '오늘 워크숍에서 가장 기대하는 것은?', config: { options: ['새로운 아이디어', '팀과의 대화', '맛있는 점심', '일찍 끝나기'] } },
@@ -26,48 +26,137 @@ const deck = (imageId) => [
   { type: 'content', question: '오늘의 정리', config: { layout: 'bullets', body: '결과는 정리해서 공유합니다\n오후 일정은 2시에 시작합니다\n참여해 주셔서 감사합니다' }, notes: '마무리 인사 후 종료' },
 ];
 
-(async () => {
-  fs.rmSync(SHOTS, { recursive: true, force: true });
-  fs.mkdirSync(SHOTS, { recursive: true });
-  const app = createApp({ memory: true, quiet: true, env: { ADMIN_USER: 'admin', ADMIN_PASSWORD: 'admin-pass-1234' } });
+// 이미지에 핀 꽂기용 그림(사무실 배치도)을 그려 올린다
+const uploadPlan = async ({ hostCtx, host }) => {
+  const art = await hostCtx.newPage();
+  await art.setViewportSize({ width: 800, height: 500 });
+  await art.setContent('<body style="margin:0;background:#eef1f7;font:700 22px sans-serif;color:#5a5e7c"><div style="position:absolute;inset:24px;display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;gap:16px">' +
+    ['회의실', '창가 자리', '라운지', '집중 부스'].map((t, i) => `<div style="background:${['#dfe6ff', '#d8f3e6', '#ffe9d6', '#f3e1ff'][i]};border-radius:18px;display:flex;align-items:center;justify-content:center">${t}</div>`).join('') + '</div></body>');
+  const png = await art.screenshot();
+  await art.close();
+  const imageId = await host.evaluate(async (b64) => {
+    const bin = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    const r = await fetch('/api/images', { method: 'POST', headers: { 'Content-Type': 'image/png' }, body: bin });
+    return (await r.json()).id;
+  }, png.toString('base64'));
+  assert.match(imageId, /^[\w-]{8,}$/);
+  return imageId;
+};
+// 세 사람이 앞 장에 남기는 답. 화면으로 하나하나 답해 보는 일은 polls·more가 맡고, 뒷부분 시험은 이 답을 API로 빠르게 채운다
+const ANSWERS = [
+  [[0], [0], [1]],
+  [['신뢰', '도전', '유쾌'], ['신뢰', '도전'], ['신뢰', '끈기', '속도']],
+  ['회의 시간을 절반으로 줄이면 좋겠습니다', '문서화를 더 잘하고 싶어요', '재택 근무일을 유연하게'],
+  [[5, 4, 3], [4, 4, 2], [5, 3, 2]],
+  [[2, 0, 1, 3], [2, 1, 0, 3], [0, 2, 1, 3]],
+  [[50, 30, 20], [20, 80, 0], [100, 0, 0]],
+  [[[2, 9], [8, 3]], [[4, 9], [6, 3]], [[3, 6], [7, 3]]],
+  [{ x: 0.75, y: 0.3 }, { x: 0.7, y: 0.25 }, { x: 0.2, y: 0.75 }],
+  [7, 8, 12],
+];
+const NAMES = ['행복한 부엉이', '이두리', '박세찌'];
+
+// 시험 한 부분에 필요한 것: 메모리 서버, 브라우저, 로그인한 발표자, 자주 쓰는 도우미
+async function boot() {
+  const { chromium } = require('playwright');
+  const { createApp } = require('../server/index.js');
+  const app = createApp({ memory: true, quiet: true, quizReadyMs: 1500, env: { ADMIN_USER: 'admin', ADMIN_PASSWORD: 'admin-pass-1234' } });
   await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${app.server.address().port}`;
   const browser = await chromium.launch();
-  const problems = [];
-  const watch = (page, name) => {
-    page.on('pageerror', (e) => problems.push(`${name}: ${e.message}`));
-    page.on('console', (m) => m.type() === 'error' && !/Failed to load resource/.test(m.text()) && problems.push(`${name}: ${m.text()}`));
+  const t = { step: '준비', app, base, browser, problems: [], players: [] };
+  t.watch = (page, name) => {
+    page.on('pageerror', (e) => t.problems.push(`${name}: ${e.message}`));
+    page.on('console', (m) => m.type() === 'error' && !/Failed to load resource/.test(m.text()) && t.problems.push(`${name}: ${m.text()}`));
   };
-  const shot = async (page, name, wait = 450) => {
+  t.shot = async (page, name, wait = 450) => {
     await page.waitForTimeout(wait);
     await page.screenshot({ path: path.join(SHOTS, name + '.png') });
   };
   // 이름을 잘못 쓴 아이콘은 빈 그림이 된다: 화면마다 빈 아이콘이 없는지 본다
-  const iconsOk = async (page, where) => assert.equal(await page.evaluate(() => [...document.querySelectorAll('.ic > svg')].filter((x) => !x.childElementCount).length), 0, where + ': 그림이 빈 아이콘이 없어야 한다');
-  let step = '';
-  try {
-    // ================= 발표자: 로그인 =================
-    step = '로그인';
-    const hostCtx = await browser.newContext({ viewport: { width: 1440, height: 810 }, deviceScaleFactor: SCALE });
-    const host = await hostCtx.newPage();
-    watch(host, 'host');
-    await host.goto(base + '/app');
-    await host.waitForURL(/\/login/);
-    await shot(host, '01-login');
+  t.iconsOk = async (page, where) => assert.equal(await page.evaluate(() => [...document.querySelectorAll('.ic > svg')].filter((x) => !x.childElementCount).length), 0, where + ': 그림이 빈 아이콘이 없어야 한다');
+  t.hostCtx = await browser.newContext({ viewport: { width: 1440, height: 810 }, deviceScaleFactor: SCALE });
+  const host = (t.host = await t.hostCtx.newPage());
+  t.watch(host, 'host');
+  t.hostApi = (method, url, body) => host.evaluate(async ([m, u, b]) => {
+    const r = await fetch(u, { method: m, headers: b ? { 'Content-Type': 'application/json' } : {}, body: b ? JSON.stringify(b) : undefined });
+    return r.json();
+  }, [method, url, body]);
+  // 발표자 조작 도우미: 키를 누르고 화면이 갱신될 때까지 기다린다
+  t.key = async (k) => {
+    const before = await host.evaluate(() => window.__lpVersion);
+    await host.keyboard.press(k);
+    await host.waitForFunction((v) => window.__lpVersion !== v, before, { timeout: 4000 });
+  };
+  t.waitHost = (fn, arg) => host.waitForFunction(fn, arg, { timeout: 5000 });
+  t.submit = (p) => p.click('.pl-foot .btn.primary');
+  t.setRange = (p, nth, value) => p.locator('input[type=range]').nth(nth).evaluate((el, v) => {
+    el.value = String(v);
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  }, value);
+  t.slideIs = async (type) => {
+    for (const p of t.players) await p.waitForFunction((x) => document.querySelector('.pl-kicker') && document.querySelector('.pl-kicker').textContent.includes(x), type, { timeout: 6000 });
+  };
+  // 참가자 한 명이 휴대폰으로 들어온다
+  t.join = async (code, name, { poll = false } = {}) => {
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 800 }, deviceScaleFactor: SCALE });
+    const p = await ctx.newPage();
+    t.watch(p, name);
+    await p.goto(`${base}/j/${code}${poll ? '?net=poll' : ''}`);
+    await p.waitForSelector('.join-ava');
+    await p.fill('.name-row input', name);
+    await p.click('.join-form button[type=submit]');
+    await p.waitForSelector('text=환영해요');
+    return p;
+  };
+  // 시험용 전체 자료로 발표를 시작해 세 명을 들이고, 앞의 장은 답을 채워 넘긴 뒤 `to`번째 장(0부터)을 띄운다
+  t.startAt = async (to) => {
+    const DECK = deck(await uploadPlan(t));
+    const pres = await t.hostApi('POST', '/api/presentations', { title: '분기 워크숍', settings: { theme: 'paper', qna: 'all', quizBoard: 'each' }, slides: DECK });
+    const ses = await t.hostApi('POST', `/api/presentations/${pres.id}/sessions`, {});
+    t.players.push(...await Promise.all(NAMES.map((n, i) => t.join(ses.code, n, { poll: i === 2 }))));
+    const command = (type, extra) => t.hostApi('POST', `/api/host/sessions/${ses.id}/command`, { type, ...extra });
+    await command('next');
+    for (let s = 0; s < to; s++) {
+      const r = await Promise.all(t.players.map((p, i) => p.evaluate(async ([code, value]) => {
+        const headers = { 'x-device-token': localStorage.getItem('lp_token'), 'Content-Type': 'application/json' };
+        const { slide } = await (await fetch(`/api/play/${code}/state`, { headers })).json();
+        return (await fetch(`/api/play/${code}/answer`, { method: 'POST', headers, body: JSON.stringify({ slideId: slide.id, value }) })).status;
+      }, [ses.code, ANSWERS[s][i]])));
+      assert.deepEqual(r, [200, 200, 200], `${s + 1}번째 장의 답을 API로 채운다`);
+      await command('next');
+    }
+    // 두 번째 참가자가 미리 올려 둔 질문 하나(Q&A 장에서 공감을 받는다)
+    await t.players[1].evaluate((code) => fetch(`/api/play/${code}/qna`, { method: 'POST', headers: { 'x-device-token': localStorage.getItem('lp_token'), 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'ask', text: '오늘 자료는 공유되나요?' }) }), ses.code);
+    await host.goto(`${base}/present?s=${ses.id}`);
+    await host.waitForFunction(() => window.__lpVersion && !document.querySelector('.lobby'));
+    return { sid: ses.id, code: ses.code, DECK };
+  };
+  await host.goto(base + '/app');
+  await host.waitForURL(/\/login/);
+  t.login = async () => {
     await host.fill('input[autocomplete=username]', 'admin');
     await host.fill('input[type=password]', 'admin-pass-1234');
     await host.click('button[type=submit]');
     await host.waitForURL(/\/app/);
     await host.waitForSelector('text=내 발표 자료');
+  };
+  return t;
+}
+
+const PARTS = {
+  // 로그인, 편집 화면, 목록·템플릿·관리·접속 시험
+  async studio(t) {
+    const { base, browser, watch, shot, iconsOk, host, hostApi, submit } = t;
+    // ================= 발표자: 로그인 =================
+    t.step = '로그인';
+    await shot(host, '01-login');
+    await t.login();
     await iconsOk(host, '홈');
     assert.deepEqual(await host.locator('.topbar-nav a').allTextContents(), ['내 발표 자료', '템플릿', '지난 결과', '관리'], '머리글의 보기 메뉴는 어느 쪽에서나 같다');
-    const hostApi = (method, url, body) => host.evaluate(async ([m, u, b]) => {
-      const r = await fetch(u, { method: m, headers: b ? { 'Content-Type': 'application/json' } : {}, body: b ? JSON.stringify(b) : undefined });
-      return r.json();
-    }, [method, url, body]);
 
     // ================= 편집 화면 =================
-    step = '편집';
+    t.step = '편집';
     await host.click('#new-deck');
     await host.waitForURL(/\/edit\?id=/);
     const presId = new URL(host.url()).searchParams.get('id');
@@ -121,19 +210,7 @@ const deck = (imageId) => [
     await iconsOk(host, '편집');
 
     // 시험용 전체 자료로 바꿔 넣는다 (이미지에 핀 꽂기용 그림도 올린다)
-    const art = await hostCtx.newPage();
-    await art.setViewportSize({ width: 800, height: 500 });
-    await art.setContent('<body style="margin:0;background:#eef1f7;font:700 22px sans-serif;color:#5a5e7c"><div style="position:absolute;inset:24px;display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;gap:16px">' +
-      ['회의실', '창가 자리', '라운지', '집중 부스'].map((t, i) => `<div style="background:${['#dfe6ff', '#d8f3e6', '#ffe9d6', '#f3e1ff'][i]};border-radius:18px;display:flex;align-items:center;justify-content:center">${t}</div>`).join('') + '</div></body>');
-    const png = await art.screenshot();
-    await art.close();
-    const imageId = await host.evaluate(async (b64) => {
-      const bin = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-      const r = await fetch('/api/images', { method: 'POST', headers: { 'Content-Type': 'image/png' }, body: bin });
-      return (await r.json()).id;
-    }, png.toString('base64'));
-    assert.match(imageId, /^[\w-]{8,}$/);
-    const DECK = deck(imageId);
+    const DECK = deck(await uploadPlan(t));
     await hostApi('PUT', '/api/presentations/' + presId, { title: '분기 워크숍', settings: { theme: 'paper', qna: 'all', quizBoard: 'each' }, slides: DECK });
     await host.reload();
     await host.waitForSelector('.ed-thumb');
@@ -149,8 +226,80 @@ const deck = (imageId) => [
     await host.locator('.ed-thumb').nth(9).click();
     await shot(host, '06-edit-quiz', 700);
 
+    // 목록과 지난 진행이 채워진 홈: 두 자료를 한 번씩 진행해 둔다(참가자는 API로만 들어온다)
+    t.step = '지난 진행 채우기';
+    const event = await hostApi('POST', '/api/presentations', { title: '행사 만족도 조사', settings: { theme: 'night' }, slides: [
+      { type: 'choice', question: '오늘 행사는 어땠나요?', config: { options: ['아주 좋았다', '좋았다', '보통', '아쉬웠다'], layout: 'donut' } },
+      { type: 'open', question: '한마디 남겨 주세요', config: {} },
+    ] });
+    for (const [id, picks] of [[presId, [0, 0, 1]], [event.id, [0, 1]]]) {
+      const ses = await hostApi('POST', `/api/presentations/${id}/sessions`, {});
+      const headers = (i) => ({ 'x-device-token': `studio-seed-${id.slice(0, 6)}-${i}-0000000000`, 'Content-Type': 'application/json' });
+      const play = (i, path, body) => fetch(`${base}/api/play/${ses.code}${path}`, { method: body ? 'POST' : 'GET', headers: headers(i), body: body && JSON.stringify(body) }).then((r) => r.json());
+      for (const i of picks.keys()) { await play(i, '/state'); await play(i, '/profile', { nickname: NAMES[i], avatar: `${i * 5}-${i}-${i}` }); }
+      await hostApi('POST', `/api/host/sessions/${ses.id}/command`, { type: 'next' });
+      for (const [i, v] of picks.entries()) await play(i, '/answer', { slideId: (await play(i, '/state')).slide.id, value: [v] });
+      await hostApi('POST', `/api/host/sessions/${ses.id}/command`, { type: 'end' });
+    }
+
+    // ================= 목록, 템플릿, 관리, 접속 시험 =================
+    t.step = '목록·템플릿';
+    await host.goto(base + '/app');
+    await host.waitForSelector('.deck-title');
+    await shot(host, '47-app');
+    await host.click('text=템플릿으로 시작');
+    await host.waitForSelector('.tpl');
+    await shot(host, '48-templates');
+    await host.click('.tpl:has-text("교육 이해도 퀴즈")');
+    await host.waitForURL(/\/edit\?id=/);
+    await host.waitForSelector('.ed-thumb');
+    assert.equal(await host.locator('.ed-thumb').count(), 5);
+    await shot(host, '49-edit-template', 700);
+
+    t.step = '관리';
+    await host.goto(base + '/admin');
+    await host.waitForSelector('text=사용 기록');
+    await host.click('#invite-btn');
+    await host.waitForSelector('#invite-url');
+    const invite = await host.inputValue('#invite-url');
+    assert.match(invite, /\/signup\?invite=/);
+    await host.click('.modal-foot .btn');
+    await shot(host, '50-admin');
+    await iconsOk(host, '관리');
+    const guestCtx = await browser.newContext({ viewport: { width: 1280, height: 760 } });
+    const guest = await guestCtx.newPage();
+    watch(guest, 'guest');
+    await guest.goto(invite);
+    await guest.fill('input[autocomplete=username]', 'guest1');
+    await guest.fill('input[autocomplete=name]', '새 발표자');
+    await guest.fill('input[type=password]', 'guest-pass-99');
+    await guest.click('button[type=submit]');
+    await guest.waitForURL(/\/app/);
+    await guest.waitForSelector('text=새 발표 자료 만들기');
+    assert.equal(await guest.locator('.deck-title').count(), 0, '다른 사람의 자료는 보이지 않는다');
+    await guestCtx.close();
+
+    t.step = '접속 시험';
+    await host.goto(base + '/check');
+    await host.waitForFunction(() => /성공 [2-9]회/.test(document.body.textContent), null, { timeout: 6000 });
+    await host.waitForSelector('text=가능');
+    await shot(host, '51-check');
+    await iconsOk(host, '접속 시험');
+    // 계정 메뉴도 어느 쪽에서나 같다
+    await host.click('.user-chip');
+    assert.deepEqual(await host.locator('.menu .menu-item').allTextContents(), ['관리', '내 발표 자료', '비밀번호 바꾸기', '접속 시험', '로그아웃']);
+    await host.keyboard.press('Escape');
+  },
+  // 대기실, 객관식, 워드클라우드, 주관식과 공감 투표, 척도
+  async polls(t) {
+    const { base, browser, watch, shot, iconsOk, host, hostApi, key, waitHost, submit, slideIs, players } = t;
+    await t.login();
     // ================= 발표 시작: 대기실 =================
-    step = '대기실';
+    t.step = '대기실';
+    const made = await hostApi('POST', '/api/presentations', { title: '분기 워크숍', settings: { theme: 'paper', qna: 'all', quizBoard: 'each' }, slides: deck(await uploadPlan(t)) });
+    const DECK = deck('-');
+    await host.goto(`${base}/edit?id=${made.id}`);
+    await host.waitForSelector('.ed-thumb');
     await host.click('#start-btn');
     await host.waitForURL(/\/present\?s=/);
     const sid = new URL(host.url()).searchParams.get('s');
@@ -159,7 +308,6 @@ const deck = (imageId) => [
     assert.match(code, /^\d{6}$/);
     await shot(host, '07-lobby-empty');
 
-    const players = [];
     const names = ['', '이두리', '박세찌'];
     for (let i = 0; i < 3; i++) {
       const ctx = await browser.newContext({ viewport: { width: 390, height: 800 }, deviceScaleFactor: SCALE });
@@ -204,24 +352,8 @@ const deck = (imageId) => [
     await dup.waitForSelector('.join-form .error-text:not(.hidden)');
     await dupCtx.close();
 
-    // 발표자 조작 도우미: 키를 누르고 화면이 갱신될 때까지 기다린다
-    const key = async (k) => {
-      const before = await host.evaluate(() => window.__lpVersion);
-      await host.keyboard.press(k);
-      await host.waitForFunction((v) => window.__lpVersion !== v, before, { timeout: 4000 });
-    };
-    const waitHost = (fn, arg) => host.waitForFunction(fn, arg, { timeout: 5000 });
-    const submit = (p) => p.click('.pl-foot .btn.primary');
-    const setRange = (p, nth, value) => p.locator('input[type=range]').nth(nth).evaluate((el, v) => {
-      el.value = String(v);
-      el.dispatchEvent(new Event('input', { bubbles: true }));
-    }, value);
-    const slideIs = async (type) => {
-      for (const p of players) await p.waitForFunction((t) => document.querySelector('.pl-kicker') && document.querySelector('.pl-kicker').textContent.includes(t), type, { timeout: 6000 });
-    };
-
     // ================= 객관식 =================
-    step = '객관식';
+    t.step = '객관식';
     await host.click('#start-btn');
     await host.waitForSelector('.lobby', { state: 'detached' });
     await slideIs('객관식');
@@ -325,7 +457,7 @@ const deck = (imageId) => [
     await a.waitForSelector('text=잘 받았어요'); // 돌아와도 내 응답은 그대로
 
     // ================= 워드클라우드 (여러 번 제출) =================
-    step = '워드클라우드';
+    t.step = '워드클라우드';
     await key('Space');
     await slideIs('워드클라우드');
     for (const [p, words] of [[a, ['신뢰', '도전', '유쾌']], [b, ['신뢰', '도전']], [c, ['신뢰', '끈기', '속도']]]) {
@@ -346,7 +478,7 @@ const deck = (imageId) => [
     }
 
     // ================= 주관식 =================
-    step = '주관식';
+    t.step = '주관식';
     await key('Space');
     await slideIs('주관식');
     for (const [p, t] of [[a, '회의 시간을 절반으로 줄이면 좋겠습니다'], [b, '<img src=x onerror=alert(1)> 문서화를 더 잘하고 싶어요'], [c, '재택 근무일을 유연하게']]) {
@@ -385,7 +517,7 @@ const deck = (imageId) => [
     await shot(a, '19d-player-vote-result');
 
     // ================= 척도 =================
-    step = '척도';
+    t.step = '척도';
     await key('Space');
     await slideIs('척도');
     for (const [p, vals] of [[a, [5, 4, 3]], [b, [4, 4, 2]], [c, [5, 3, 2]]]) {
@@ -395,10 +527,17 @@ const deck = (imageId) => [
     await waitHost(() => [...document.querySelectorAll('.vz-avg')].map((x) => x.textContent).join(',') === '4.7,3.7,2.3');
     await shot(host, '20-scale', 900);
     await shot(a, '21-player-scale-done');
+  },
+  // 순위, 100점, 2x2, 핀, 숫자
+  async more(t) {
+    const { shot, host, key, waitHost, submit, setRange, slideIs, players } = t;
+    await t.login();
+    t.step = '앞 장 채우기';
+    await t.startAt(4);
+    const [a, b, c] = players;
 
     // ================= 순위 =================
-    step = '순위';
-    await key('Space');
+    t.step = '순위';
     await slideIs('순위 매기기');
     for (const [p, order] of [[a, [2, 0, 1, 3]], [b, [2, 1, 0, 3]], [c, [0, 2, 1, 3]]]) {
       for (const i of order) await p.locator('.rank-opt').nth(i).click();
@@ -409,7 +548,7 @@ const deck = (imageId) => [
     await shot(host, '23-ranking', 900);
 
     // ================= 100점 나누기 =================
-    step = '100점';
+    t.step = '100점';
     await key('Space');
     await slideIs('100점 나누기');
     for (const [p, pts] of [[a, [50, 30, 20]], [b, [20, 80, 0]], [c, [100, 0, 0]]]) {
@@ -425,7 +564,7 @@ const deck = (imageId) => [
     await shot(host, '25-points', 900);
 
     // ================= 2x2 =================
-    step = '2x2';
+    t.step = '2x2';
     await key('Space');
     await slideIs('2x2');
     for (const [p, v] of [[a, [2, 9, 8, 3]], [b, [4, 9, 6, 3]], [c, [3, 6, 7, 3]]]) {
@@ -436,7 +575,7 @@ const deck = (imageId) => [
     await shot(host, '26-grid', 900);
 
     // ================= 이미지에 핀 =================
-    step = '핀';
+    t.step = '핀';
     await key('Space');
     await slideIs('이미지에 핀');
     for (const [p, pos] of [[a, [0.75, 0.3]], [b, [0.7, 0.25]], [c, [0.2, 0.75]]]) {
@@ -452,7 +591,7 @@ const deck = (imageId) => [
     await shot(host, '28-pin', 600);
 
     // ================= 숫자 맞히기 =================
-    step = '숫자';
+    t.step = '숫자';
     await key('Space');
     await slideIs('숫자 맞히기');
     for (const [p, v] of [[a, 7], [b, 8], [c, 12]]) {
@@ -465,10 +604,18 @@ const deck = (imageId) => [
     await host.waitForSelector('.vz-stat.ok');
     assert.match(await host.textContent('.vz-stat.ok'), /2명 적중/);
     await shot(host, '30-number', 900);
+  },
+  // 퀴즈, 순위표와 시상대, Q&A, 리모컨, 종료와 결과
+  async quiz(t) {
+    const { base, watch, shot, iconsOk, host, hostCtx, key, waitHost, submit, slideIs, players } = t;
+    await t.login();
+    t.step = '앞 장 채우기';
+    const { sid, DECK } = await t.startAt(9);
+    const [a, b, c] = players;
+    const names = NAMES;
 
     // ================= 퀴즈: 보기에서 고르기 =================
-    step = '퀴즈';
-    await key('Space');
+    t.step = '퀴즈';
     await a.waitForSelector('text=곧 문제가 시작돼요');
     assert.equal(await a.locator('.opt').count(), 0, '시작 전에는 보기가 안 보인다');
     await shot(host, '31-quiz-wait');
@@ -498,7 +645,7 @@ const deck = (imageId) => [
     await a.waitForSelector('text=지금 1위');
 
     // ================= 퀴즈: 직접 입력 =================
-    step = '입력 퀴즈';
+    t.step = '입력 퀴즈';
     await key('Space');
     await a.waitForSelector('text=곧 문제가 시작돼요');
     await key('Space'); // 다음 키로도 시작된다
@@ -516,7 +663,7 @@ const deck = (imageId) => [
     await shot(a, '39-player-final', 600);
 
     // ================= Q&A 슬라이드 =================
-    step = 'Q&A';
+    t.step = 'Q&A';
     await key('Space');
     await slideIs('Q&A');
     await a.fill('textarea', '다음 워크숍은 언제 하나요?');
@@ -530,7 +677,7 @@ const deck = (imageId) => [
     await shot(c, '41-player-qna');
 
     // ================= 리모컨으로 넘기기 =================
-    step = '리모컨';
+    t.step = '리모컨';
     const remote = await hostCtx.newPage();
     watch(remote, 'remote');
     await remote.setViewportSize({ width: 390, height: 800 });
@@ -559,7 +706,7 @@ const deck = (imageId) => [
     await remote.close();
 
     // ================= 종료, 별점, 결과 =================
-    step = '종료와 결과';
+    t.step = '종료와 결과';
     // 참가자가 새로 고쳐도 이름을 다시 묻지 않고 같은 자리로 돌아온다
     await b.reload();
     await b.waitForSelector('text=큰 화면을 봐 주세요');
@@ -602,9 +749,14 @@ const deck = (imageId) => [
     assert.match(csv, /참가자 평점,4\.5 \/ 5 \(2명\)/);
     const raw = await host.evaluate((id) => fetch(`/api/sessions/${id}/export?kind=raw&protect=0`).then((r) => r.text()), sid);
     assert.doesNotMatch(raw, /이두리/, '익명 발표의 응답 목록에는 이름이 없다');
+  },
+  // 청중 속도(설문), 나이트 테마, 이름 기록, 질문 승인, 리모컨 연결
+  async survey(t) {
+    const { base, browser, watch, shot, host, hostCtx, hostApi, key, submit } = t;
+    await t.login();
 
     // ================= 두 번째 발표: 청중 속도(설문), 다크 테마, 이름 기록, 질문 승인 =================
-    step = '설문 모드';
+    t.step = '설문 모드';
     const made = await hostApi('POST', '/api/presentations', {
       title: '행사 만족도 조사',
       // 테마는 일부러 옛 이름(dark)으로 보낸다: 예전에 저장한 자료도 나이트를 입어야 한다
@@ -756,65 +908,47 @@ const deck = (imageId) => [
     assert.match(raw2, /김하나/, '이름 기록을 켠 발표는 응답 목록에 이름이 나온다');
     assert.match(raw2, /점심이 정말 맛있었어요/);
     for (const p of crew) await p.context().close();
+  },
+};
 
-    // ================= 목록, 템플릿, 관리, 접속 시험 =================
-    step = '목록·템플릿';
-    await host.goto(base + '/app');
-    await host.waitForSelector('.deck-title');
-    await shot(host, '47-app');
-    await host.click('text=템플릿으로 시작');
-    await host.waitForSelector('.tpl');
-    await shot(host, '48-templates');
-    await host.click('.tpl:has-text("교육 이해도 퀴즈")');
-    await host.waitForURL(/\/edit\?id=/);
-    await host.waitForSelector('.ed-thumb');
-    assert.equal(await host.locator('.ed-thumb').count(), 5);
-    await shot(host, '49-edit-template', 700);
-
-    step = '관리';
-    await host.goto(base + '/admin');
-    await host.waitForSelector('text=사용 기록');
-    await host.click('#invite-btn');
-    await host.waitForSelector('#invite-url');
-    const invite = await host.inputValue('#invite-url');
-    assert.match(invite, /\/signup\?invite=/);
-    await host.click('.modal-foot .btn');
-    await shot(host, '50-admin');
-    await iconsOk(host, '관리');
-    const guestCtx = await browser.newContext({ viewport: { width: 1280, height: 760 } });
-    const guest = await guestCtx.newPage();
-    watch(guest, 'guest');
-    await guest.goto(invite);
-    await guest.fill('input[autocomplete=username]', 'guest1');
-    await guest.fill('input[autocomplete=name]', '새 발표자');
-    await guest.fill('input[type=password]', 'guest-pass-99');
-    await guest.click('button[type=submit]');
-    await guest.waitForURL(/\/app/);
-    await guest.waitForSelector('text=새 발표 자료 만들기');
-    assert.equal(await guest.locator('.deck-title').count(), 0, '다른 사람의 자료는 보이지 않는다');
-    await guestCtx.close();
-
-    step = '접속 시험';
-    await host.goto(base + '/check');
-    await host.waitForFunction(() => /성공 [2-9]회/.test(document.body.textContent), null, { timeout: 6000 });
-    await host.waitForSelector('text=가능');
-    await shot(host, '51-check');
-    await iconsOk(host, '접속 시험');
-    // 계정 메뉴도 어느 쪽에서나 같다
-    await host.click('.user-chip');
-    assert.deepEqual(await host.locator('.menu .menu-item').allTextContents(), ['관리', '내 발표 자료', '비밀번호 바꾸기', '접속 시험', '로그아웃']);
-    await host.keyboard.press('Escape');
-
-    assert.deepEqual(problems, [], '브라우저 콘솔 오류가 없어야 한다');
-    console.log('브라우저 시험 통과. 화면 그림: ' + SHOTS);
+async function runPart(name) {
+  const t = await boot();
+  try {
+    await PARTS[name](t);
+    assert.deepEqual(t.problems, [], '브라우저 콘솔 오류가 없어야 한다');
   } catch (e) {
-    console.error(`실패한 단계: ${step}\n${e.stack || e}`);
-    if (problems.length) console.error('브라우저 오류:\n' + problems.join('\n'));
+    console.error(`[${name}] 실패한 단계: ${t.step}\n${e.stack || e}`);
+    if (t.problems.length) console.error('브라우저 오류:\n' + t.problems.join('\n'));
     let n = 0;
-    for (const ctx of browser.contexts()) for (const pg of ctx.pages()) await pg.screenshot({ path: path.join(SHOTS, `fail-${n++}.png`) }).catch(() => {});
+    for (const ctx of t.browser.contexts()) for (const pg of ctx.pages()) await pg.screenshot({ path: path.join(SHOTS, `fail-${name}-${n++}.png`) }).catch(() => {});
     process.exitCode = 1;
   } finally {
-    await browser.close();
-    await app.close();
+    await t.browser.close();
+    await t.app.close();
   }
+}
+
+(async () => {
+  const names = process.argv.slice(2).filter(Boolean);
+  for (const n of names) if (!PARTS[n]) { console.error(`모르는 부분: ${n} (있는 것: ${Object.keys(PARTS).join(', ')})`); process.exit(2); }
+  const t0 = Date.now();
+  fs.mkdirSync(SHOTS, { recursive: true });
+  if (process.env.E2E_CHILD) return runPart(names[0]);
+  const todo = names.length ? names : Object.keys(PARTS);
+  if (!names.length) for (const f of fs.readdirSync(SHOTS)) if (/^(\d\d[a-z]?-|fail-).*\.png$/.test(f)) fs.rmSync(path.join(SHOTS, f)); // 전체를 돌릴 때만 지난 그림을 치운다
+  const { spawn } = require('node:child_process');
+  const bad = [];
+  await Promise.all(todo.map((n) => new Promise((done) => {
+    const at = Date.now();
+    const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', __filename, n], { env: { ...process.env, E2E_CHILD: '1', SHOTS_DIR: SHOTS }, stdio: 'inherit' });
+    child.on('exit', (code) => {
+      if (code) bad.push(n);
+      console.log(`${code ? '실패' : '통과'}: ${n} (${Math.round((Date.now() - at) / 1000)}초)`);
+      done();
+    });
+  })));
+  if (bad.length) {
+    console.error(`브라우저 시험 실패: ${bad.join(', ')}`);
+    process.exitCode = 1;
+  } else console.log(`브라우저 시험 통과 (${Math.round((Date.now() - t0) / 1000)}초). 화면 그림: ${SHOTS}`);
 })();

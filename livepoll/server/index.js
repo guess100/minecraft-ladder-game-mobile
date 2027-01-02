@@ -62,7 +62,7 @@ function createApp(opts = {}) {
   if (!opts.memory) fs.mkdirSync(dataDir, { recursive: true });
   const db = dbOpen(opts.memory ? ':memory:' : path.join(dataDir, 'livepoll.db'));
   const auth = createAuth(db);
-  const mgr = new Manager(db);
+  const mgr = new Manager(db, { quizReadyMs: opts.quizReadyMs !== undefined ? opts.quizReadyMs : Number(env.QUIZ_READY_MS || NaN) });
   const trustProxy = env.TRUST_PROXY === '1';
   const log = opts.quiet ? () => {} : (m) => console.log(`[${new Date().toISOString()}] ${m}`);
 
@@ -79,6 +79,7 @@ function createApp(opts = {}) {
   const wrongCode = new RateLimiter(40, 5 * 60 * 1000);
   const playLimiter = new RateLimiter(240, 60 * 1000); // 기기 토큰당
   const authLimiter = new RateLimiter(60, 60 * 1000); // 로그인·가입 요청, 주소당
+  const pairLimiter = new RateLimiter(20, 60 * 1000); // 리모컨 연결 요청, 주소당
   // 한 주소에서 새로 참가할 수 있는 기기 수(10분당). 가짜 참가자로 자리를 채우는 것을 막는다.
   const joinLimiter = new RateLimiter(Number(env.JOIN_PER_IP) || 1000, 10 * 60 * 1000);
   const joinSession = (s, token, ip) => {
@@ -102,8 +103,9 @@ function createApp(opts = {}) {
   };
 
   function securityHeaders(req, res) {
-    const host = req.headers.host || '';
-    res.setHeader('Content-Security-Policy', `default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' ws://${host} wss://${host}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`);
+    // Host 머리글은 보내는 쪽이 정한다. 주소 모양이 아니면 정책에 끼워 넣지 않는다(정책 문구를 덧붙이는 것을 막는다)
+    const host = /^[A-Za-z0-9.-]+(:\d{1,5})?$|^\[[0-9A-Fa-f:.]+\](:\d{1,5})?$/.test(req.headers.host || '') ? req.headers.host : '';
+    res.setHeader('Content-Security-Policy', `default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'${host ? ` ws://${host} wss://${host}` : ''}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`);
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Referrer-Policy', 'no-referrer');
@@ -170,6 +172,11 @@ function createApp(opts = {}) {
     auth.signup(body.invite, body.login, body.name, body.password);
     return { ok: true };
   });
+  // 가입 화면이 먼저 물어본다: 쓸 수 없는 초대 링크라면 빈 칸 대신 안내를 보여 준다
+  route('GET', '/api/invite', {}, ({ query, ip }) => {
+    if (!authLimiter.hit(ip)) throw new HttpError(429, '요청이 너무 많아요. 잠시 뒤에 다시 해 주세요.');
+    return { ok: true, expiresAt: auth.openInvite(query.get('invite')).expires_at };
+  });
   route('POST', '/api/password', { auth: 'user' }, ({ user, body }) => {
     auth.changePassword(user, body.old, body.new);
     return { ok: true };
@@ -204,15 +211,17 @@ function createApp(opts = {}) {
   route('GET', '/api/presentations/:id', { auth: 'user' }, ({ user, params }) => presOut(ownPresentation(user, params.id)));
   route('PUT', '/api/presentations/:id', { auth: 'user', limit: 512 * 1024 }, ({ user, params, body }) => {
     const p = ownPresentation(user, params.id);
+    // base = 화면이 불러온 판의 updatedAt. 그사이 다른 창이 고쳤으면 덮어쓰지 않고 알려 준다. base 없이 보내면 그대로 저장한다
+    if (body.base !== undefined && Number(body.base) !== p.updated_at) throw new HttpError(409, '다른 창에서 이 자료를 고쳤어요.', { conflict: true, updatedAt: p.updated_at });
     const slides = T.cleanSlides(body.slides);
     const title = cleanText(body.title, 80) || '제목 없는 발표';
-    db.run('UPDATE presentations SET title=?, settings=?, slides=?, updated_at=? WHERE id=?', title, JSON.stringify(cleanSettings(body.settings)), JSON.stringify(slides), Date.now(), p.id);
+    db.run('UPDATE presentations SET title=?, settings=?, slides=?, updated_at=? WHERE id=?', title, JSON.stringify(cleanSettings(body.settings)), JSON.stringify(slides), Math.max(Date.now(), p.updated_at + 1), p.id);
     return presOut(db.get('SELECT * FROM presentations WHERE id=?', p.id));
   });
   route('DELETE', '/api/presentations/:id', { auth: 'user' }, ({ user, params }) => {
     const p = ownPresentation(user, params.id);
     db.run('DELETE FROM presentations WHERE id=?', p.id);
-    db.audit(user.id, 'presentation.delete', p.id);
+    db.audit(user.id, 'presentation.delete', `${p.id} ${p.title}`);
     return { ok: true };
   });
   route('POST', '/api/presentations/:id/duplicate', { auth: 'user' }, ({ user, params }) => {
@@ -264,7 +273,7 @@ function createApp(opts = {}) {
     return { key: s.newRemoteKey() };
   });
   route('POST', '/api/host/sessions/:id/pair', {}, ({ params, body, ip }) => {
-    if (!authLimiter.hit('pair:' + ip)) throw new HttpError(429, '요청이 너무 많아요. 잠시 뒤에 다시 해 주세요.');
+    if (!pairLimiter.hit(ip)) throw new HttpError(429, '요청이 너무 많아요. 잠시 뒤에 다시 해 주세요.');
     const s = mgr.load(params.id);
     if (!s) throw new HttpError(404, '발표를 찾지 못했어요.');
     return { token: s.pairRemote(body.key), title: s.title };
@@ -301,7 +310,7 @@ function createApp(opts = {}) {
     const s = ownSession(user, params.id);
     if (s.status === 'live') s.end();
     db.run('DELETE FROM sessions WHERE id=?', s.id);
-    db.audit(user.id, 'session.delete', s.id);
+    db.audit(user.id, 'session.delete', `${s.id} ${s.title}`);
     return { ok: true };
   });
 
@@ -309,8 +318,10 @@ function createApp(opts = {}) {
   const playSession = (req, params, ip) => {
     const s = mgr.byCode.get(params.code);
     if (!s) {
+      const why = mgr.goneFor(params.code);
+      if (why.ended) throw new HttpError(410, why.message, { ended: true, title: why.title });
       if (!wrongCode.hit(ip)) throw new HttpError(429, '코드를 너무 여러 번 틀렸어요. 잠시 뒤에 다시 해 주세요.');
-      throw new HttpError(404, '진행 중인 발표를 찾지 못했어요. 코드를 다시 확인해 주세요.');
+      throw new HttpError(404, why.message);
     }
     return s;
   };
@@ -371,11 +382,20 @@ function createApp(opts = {}) {
   });
 
   // --- 관리자 ---
+  // 사용 기록은 발표를 id로 적어 둔다. 사람이 읽을 수 있게 제목을 찾아 붙인다(지운 것은 지울 때 함께 적은 제목을 쓴다).
+  const auditTitle = (a) => {
+    if (!/^(session|presentation)\./.test(a.action)) return undefined;
+    const [, id, rest] = /^(\S+)\s*([\s\S]*)$/.exec(a.detail || '') || [];
+    if (!id) return undefined;
+    if (/\.delete$/.test(a.action)) return rest || undefined;
+    const row = a.action.startsWith('session.') ? db.get('SELECT title FROM sessions WHERE id=?', id) : db.get('SELECT title FROM presentations WHERE id=?', id);
+    return row ? row.title : undefined;
+  };
   route('GET', '/api/admin/overview', { auth: 'admin' }, () => ({
     users: db.all('SELECT id, login, name, role, disabled, created_at FROM users ORDER BY created_at').map((u) => ({ id: u.id, login: u.login, name: u.name, role: u.role, disabled: !!u.disabled, createdAt: u.created_at })),
     live: [...mgr.live.values()].map((s) => ({ id: s.id, title: s.title, code: s.code, owner: (db.get('SELECT login FROM users WHERE id=?', s.ownerId) || {}).login, participants: s.online(), startedAt: s.startedAt })),
     settings: { retentionDays: db.setting('retentionDays', DEFAULT_RETENTION_DAYS), bannedWords: db.setting('bannedWords', []) },
-    audit: db.all('SELECT a.at, a.action, a.detail, u.login FROM audit_log a LEFT JOIN users u ON u.id = a.user_id ORDER BY a.id DESC LIMIT 200').map((a) => ({ at: a.at, action: a.action, detail: a.detail, login: a.login })),
+    audit: db.all('SELECT a.at, a.action, a.detail, u.login FROM audit_log a LEFT JOIN users u ON u.id = a.user_id ORDER BY a.id DESC LIMIT 200').map((a) => ({ at: a.at, action: a.action, detail: a.detail, login: a.login, title: auditTitle(a) })),
   }));
   route('POST', '/api/admin/invites', { auth: 'admin' }, ({ user }) => ({ token: auth.createInvite(user) }));
   route('PUT', '/api/admin/users/:id', { auth: 'admin' }, ({ user, params, body }) => {
@@ -441,7 +461,7 @@ function createApp(opts = {}) {
     const enc = canZip ? pickEncoding(req.headers['accept-encoding']) : null;
     // 압축본과 원본은 서로 다른 표현이므로 ETag도 다르게 준다.
     const etag = `"${tag}${enc ? '-' + enc : ''}"`;
-    const headers = { 'Content-Type': MIME[ext] || 'application/octet-stream', 'Cache-Control': rel.startsWith('/fonts/') ? 'public, max-age=31536000, immutable' : 'no-cache', ETag: etag };
+    const headers = { 'Content-Type': MIME[ext] || 'application/octet-stream', 'Cache-Control': ext === '.woff2' ? 'public, max-age=31536000, immutable' : 'no-cache', ETag: etag };
     if (COMPRESSIBLE.has(ext)) headers.Vary = 'Accept-Encoding';
     if (req.headers['if-none-match'] === etag) {
       res.writeHead(304, headers);
@@ -463,10 +483,20 @@ function createApp(opts = {}) {
     return true;
   }
 
+  // 주소를 읽는다. 읽을 수 없는 주소(`//`, `/%zz` …)면 null: 부르는 쪽이 404로 답하거나 연결을 끊는다
+  const urlOf = (req) => {
+    try {
+      const u = new URL(req.url, 'http://x');
+      return { pathname: decodeURIComponent(u.pathname), query: u.searchParams };
+    } catch {
+      return null;
+    }
+  };
   async function handle(req, res) {
     securityHeaders(req, res);
-    const url = new URL(req.url, 'http://x');
-    const pathname = decodeURIComponent(url.pathname);
+    const url = urlOf(req);
+    if (!url) throw new HttpError(404, '찾는 화면이 없어요.');
+    const { pathname } = url;
     if (!pathname.startsWith('/api/')) {
       if (req.method !== 'GET' && req.method !== 'HEAD') throw new HttpError(405, '받을 수 없는 요청이에요.');
       if (await serveStatic(req, res, pathname)) return;
@@ -497,7 +527,7 @@ function createApp(opts = {}) {
           if (!body || typeof body !== 'object' || Array.isArray(body)) throw bad('요청 형식이 맞지 않아요.');
         }
       }
-      const out = await r.handler({ req, res, params, query: url.searchParams, body, user, ip: ipOf(req) });
+      const out = await r.handler({ req, res, params, query: url.query, body, user, ip: ipOf(req) });
       if (out !== undefined) sendJson(res, 200, out);
       return;
     }
@@ -507,18 +537,15 @@ function createApp(opts = {}) {
   // 확장자가 없는 GET 주소는 화면을 보려는 요청으로 본다.
   const wantsPage = (req) => {
     if (req.method !== 'GET' && req.method !== 'HEAD') return false;
-    try {
-      return !path.extname(new URL(req.url, 'http://x').pathname);
-    } catch {
-      return false;
-    }
+    const u = urlOf(req);
+    return !u || !path.extname(u.pathname);
   };
   const server = http.createServer((req, res) => {
     handle(req, res).catch((e) => {
       if (res.headersSent) return res.end();
       const status = e.status || 500;
       if (status >= 500) log(`오류: ${req.method} ${req.url} ${e.stack || e}`);
-      if (req.url.startsWith('/api/')) sendJson(res, status, { error: status >= 500 ? '서버에 문제가 생겼어요. 잠시 뒤에 다시 해 주세요.' : e.message });
+      if (req.url.startsWith('/api/')) sendJson(res, status, { ...(e.status ? e.data : null), error: status >= 500 ? '서버에 문제가 생겼어요. 잠시 뒤에 다시 해 주세요.' : e.message });
       else if (status === 404 && wantsPage(req)) {
         // 사람이 주소창으로 들어온 없는 주소: 안내 화면을 404로 보낸다. (파일 요청에는 아래의 짧은 글)
         fs.promises.readFile(path.join(PUBLIC_DIR, '404.html')).then((buf) => {
@@ -540,8 +567,9 @@ function createApp(opts = {}) {
   // ---------- 참가자 WebSocket ----------
   const wss = new WebSocketServer({ noServer: true, maxPayload: 8 * 1024 });
   server.on('upgrade', (req, socket, head) => {
-    const { pathname } = new URL(req.url, 'http://x');
-    if (pathname !== '/ws' || !sameOrigin(req)) {
+    socket.on('error', () => {}); // 연결을 맺는 도중에 끊긴 소켓 때문에 서버가 멈추지 않게 한다
+    const u = urlOf(req); // 여기서 난 예외는 아무도 잡지 않아 서버가 꺼진다: 반드시 urlOf로 읽는다
+    if (!u || u.pathname !== '/ws' || !sameOrigin(req)) {
       socket.destroy();
       return;
     }
@@ -578,8 +606,9 @@ function createApp(opts = {}) {
           const done = s ? null : mgr.endedFor(m.code, m.token);
           if (done) return send(done.s.stateFor(done.pid));
           if (!s) {
-            const allowed = wrongCode.hit(ip);
-            return send({ type: 'gone', message: allowed ? '진행 중인 발표를 찾지 못했어요. 코드를 다시 확인해 주세요.' : '코드를 너무 여러 번 틀렸어요. 잠시 뒤에 다시 해 주세요.' });
+            const why = mgr.goneFor(m.code);
+            if (!why.ended && !wrongCode.hit(ip)) why.message = '코드를 너무 여러 번 틀렸어요. 잠시 뒤에 다시 해 주세요.';
+            return send({ type: 'gone', ...why });
           }
           pid = joinSession(s, m.token, ip);
           session = s;

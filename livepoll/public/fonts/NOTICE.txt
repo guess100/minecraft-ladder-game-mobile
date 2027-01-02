@@ -1,0 +1,8 @@
+이 폴더의 글꼴은 LINE Seed Sans KR(© LY Corporation / © LINE 2021, SIL Open Font License 1.1, LICENSE.txt)을 화면용으로 나눈 것이며, 두 가지를 고쳤다.
+
+1. 세로 위치: 글자의 몸통이 줄의 한가운데(기준선에서 0.36em)에 오도록 올림·내림 값을 1022 / -302로 통일했다.
+   원래 값은 Windows·Android와 macOS·iOS에서 서로 달라, 버튼 안의 글자가 한쪽은 위로, 한쪽은 아래로 치우쳤다.
+2. "&" 한 글자: 작은 크기에서 8로 읽혀, Wanted Sans의 "&"로 바꿨다.
+   Copyright 2024 The Wanted Sans Project Authors (https://github.com/wanteddev/wanted-sans), SIL Open Font License 1.1.
+
+고친 판도 같은 라이선스(SIL Open Font License 1.1)를 따른다.

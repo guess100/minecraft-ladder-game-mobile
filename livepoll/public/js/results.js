@@ -157,7 +157,7 @@
       toast(e.message, true);
     }
   }
-  const again = () => LP.startPresentation(presId, () => (location.href = '/edit?id=' + encodeURIComponent(presId)));
+  const again = () => LP.startPresentation(presId, (at) => (location.href = `/edit?id=${encodeURIComponent(presId)}&slide=${at + 1}`));
 
   // 질문 한 장. 차트는 오른쪽 칸(넓은 화면) 또는 아래(좁은 화면·글이 많은 유형)에 선다.
   function makeCard(id, no, wide, kind) {

@@ -22,9 +22,10 @@ function cleanMultiline(s, max) {
 }
 
 class HttpError extends Error {
-  constructor(status, message) {
+  constructor(status, message, data) {
     super(message);
     this.status = status;
+    this.data = data; // 화면이 알아야 할 덧붙임(예: { ended: true }). 오류 JSON에 함께 실린다
   }
 }
 const bad = (m) => new HttpError(400, m);

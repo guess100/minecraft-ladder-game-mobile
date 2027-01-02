@@ -77,7 +77,8 @@
   // ===================================================================
   // 상태
   // ===================================================================
-  let sel = 0;
+  // ?slide=3 으로 들어오면 그 장을 연다(목록에서 '발표 시작'이 막혔을 때 고칠 곳으로 데려온다)
+  let sel = Math.min(pres.slides.length, Math.max(1, parseInt(qs('slide'), 10) || 1)) - 1;
   let tab = 'content'; // 속성 탭: content | look | run
   const cur = () => pres.slides[sel];
   const seedOf = (s) => { let h = 7; for (const ch of String(s.id || '')) h = (h * 31 + ch.charCodeAt(0)) % 9973; return 3 + (h % 40); };
@@ -243,10 +244,7 @@
       startBtn.disabled = false;
       return;
     }
-    const ok = await LP.startPresentation(id, () => {
-      const bad = pres.slides.findIndex((s) => problemOf(s));
-      if (bad >= 0) select(bad, true);
-    });
+    const ok = await LP.startPresentation(id, (at) => select(at));
     if (!ok) startBtn.disabled = false;
   }
 

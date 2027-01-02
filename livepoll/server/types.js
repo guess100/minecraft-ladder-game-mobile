@@ -109,7 +109,10 @@ function cleanSlide(raw) {
       s.config = {};
       break;
   }
-  if (POLL_TYPES.includes(s.type)) s.config.hideStart = !!c.hideStart; // 발표자가 보이기 전까지 결과를 숨긴 채 시작
+  if (POLL_TYPES.includes(s.type)) {
+    s.config.hideStart = !!c.hideStart; // 발표자가 보이기 전까지 결과를 숨긴 채 시작
+    s.config.seconds = Number(c.seconds) > 0 ? int(c.seconds, 10, 1800, 0) : 0; // 제한 시간(초). 0 = 없음. 슬라이드를 처음 띄울 때 카운트다운이 시작된다
+  }
   return s;
 }
 
@@ -141,12 +144,17 @@ function compact(options, correct) {
 // 진행 시작용: 빈 보기를 빼고, 진행할 수 없는 슬라이드가 있으면 이유를 돌려준다.
 function prepareForStart(slides) {
   const out = [];
-  const problems = [];
+  const problems = []; // 사람이 읽는 문장
+  const where = []; // 같은 차례로 { slide: 몇 번째 장(0부터), type, text }: 화면이 그 슬라이드로 데려다준다
   slides.forEach((src, i) => {
     const s = JSON.parse(JSON.stringify(src));
     const label = `${i + 1}번 슬라이드(${TYPE_NAMES[s.type]})`;
     const c = s.config;
-    const need = (ok, msg) => { if (!ok) problems.push(`${label}: ${msg}`); };
+    const need = (ok, msg) => {
+      if (ok) return;
+      problems.push(`${label}: ${msg}`);
+      where.push({ slide: i, type: TYPE_NAMES[s.type], text: msg });
+    };
     if (s.type !== 'content') need(!!s.question, '질문을 입력해 주세요.');
     switch (s.type) {
       case 'content':
@@ -201,7 +209,7 @@ function prepareForStart(slides) {
     out.push(s);
   });
   if (!out.length) problems.push('슬라이드가 없어요.');
-  return { slides: out, problems };
+  return { slides: out, problems, where };
 }
 
 const hasCorrect = (slide) => {
@@ -311,6 +319,15 @@ function quizRight(slide, value) {
   }
   return c.correct.includes(value.choice);
 }
+// 정답이 있는 투표형(객관식·핀·숫자)의 내 답이 맞았는지. 정답을 공개한 뒤 그 참가자에게만 알려 준다
+function pollRight(slide, value) {
+  const c = slide.config;
+  if (value === null || value === undefined || !hasCorrect(slide)) return null;
+  if (slide.type === 'choice') return c.multi ? value.length === c.correct.length && value.every((i) => c.correct.includes(i)) : c.correct.includes(value[0]);
+  if (slide.type === 'pin') return inArea(c.correct, value);
+  if (slide.type === 'number') return Math.abs(value - c.correct) <= c.margin + 1e-9;
+  return null;
+}
 function quizScore(slide, value) {
   if (!quizRight(slide, value)) return 0;
   if (slide.config.scoring === 'flat') return 1000;
@@ -319,6 +336,7 @@ function quizScore(slide, value) {
   return Math.round(1000 - 500 * (used / limit)); // 빨리 맞힐수록 1000점에 가깝고, 끝에 맞혀도 500점
 }
 
+const inArea = (a, v) => v.x >= a.x && v.x <= a.x + a.w && v.y >= a.y && v.y <= a.y + a.h;
 const median = (arr) => {
   if (!arr.length) return null;
   const s = [...arr].sort((a, b) => a - b);
@@ -422,7 +440,7 @@ function tally(slide, list, opts = {}) {
       if (opts.reveal && c.correct) {
         const a = c.correct;
         out.correct = a;
-        out.hit = list.filter((r) => r.value.x >= a.x && r.value.x <= a.x + a.w && r.value.y >= a.y && r.value.y <= a.y + a.h).length;
+        out.hit = list.filter((r) => inArea(a, r.value)).length;
       }
       return out;
     }
@@ -455,5 +473,5 @@ function tally(slide, list, opts = {}) {
 
 module.exports = {
   TYPES, TYPE_NAMES, POLL_TYPES, MAX_SLIDES, MAX_ENTRIES, MAX_CLOUD_WORDS, GRID_MAX,
-  cleanSlide, cleanSlides, prepareForStart, publicConfig, hasCorrect, checkAnswer, tally, quizScore, quizRight, normWord, normAnswer,
+  cleanSlide, cleanSlides, prepareForStart, publicConfig, hasCorrect, checkAnswer, tally, quizScore, quizRight, pollRight, normWord, normAnswer,
 };

@@ -5,7 +5,8 @@
 //  - 시작 전에는 대기실. 발표자가 "다음"을 누르면 첫 슬라이드로 들어간다.
 //  - 투표형 슬라이드는 띄우는 즉시 응답을 받고, 결과를 바로 보여 준다. "다음"은 다음 슬라이드다.
 //    결과 숨김(hidden), 응답 닫기(closed), 정답 공개(shown)는 슬라이드마다 따로 켜고 끈다.
-//  - 퀴즈는 wait → open(제한 시간) → result(자동 공개) → board(순위표) 순서로 간다.
+//    정답을 공개하면 그 슬라이드는 더 답을 받지 않는다(공개를 거두면 다시 받는다).
+//  - 퀴즈는 wait → ready(준비 3·2·1) → open(제한 시간) → result(자동 공개) → board(순위표) 순서로 간다.
 const crypto = require('node:crypto');
 const { rid, sha, cleanText, HttpError, bad } = require('./util');
 const T = require('./types');
@@ -15,6 +16,7 @@ const MAX_QUESTIONS_PER_PERSON = 5;
 const POLL_ALIVE_MS = 9000;
 const PEOPLE_MAX = 300;
 const MAX_TIMER_MS = 30 * 60 * 1000;
+const QUIZ_READY_MS = 3000; // 퀴즈를 시작하고 보기와 타이머를 열기까지. 늦게 갱신되는 화면도 같은 순간에 시작하게 한다
 const REACTIONS = ['heart', 'up', 'down', 'question', 'cat'];
 // 무대 테마는 세 가지(종이·컬러 룸·나이트). 예전 여섯 가지 이름으로 저장된 자료와 진행은 가까운 새 테마로 읽는다.
 const THEMES = ['paper', 'room', 'night'];
@@ -42,7 +44,7 @@ function cleanAvatar(v) {
   if (!m || Number(m[1]) >= AVATAR.kinds || Number(m[2]) >= AVATAR.bgs || Number(m[3]) >= AVATAR.moods) throw bad('캐릭터를 다시 골라 주세요.');
   return `${Number(m[1])}-${m[2]}-${m[3]}`;
 }
-const newState = () => ({ started: false, index: 0, phase: 'open', closed: {}, hidden: {}, shown: {}, seen: {}, voting: {}, revealed: [], hiddenWords: {}, deadline: 0, openedAt: 0, timerMs: 0, highlight: null, qnaClosed: false });
+const newState = () => ({ started: false, index: 0, phase: 'open', closed: {}, hidden: {}, shown: {}, seen: {}, voting: {}, revealed: [], hiddenWords: {}, deadline: 0, openedAt: 0, readyAt: 0, timerMs: 0, highlight: null, qnaClosed: false });
 
 class LiveSession {
   constructor(mgr, row) {
@@ -124,6 +126,7 @@ class LiveSession {
     if (this.status !== 'live' || !st.started) return false;
     if (slide.type === 'quiz') return slide === this.slide && st.phase === 'open';
     if (!this.isPoll(slide) || st.closed[slide.id]) return false;
+    if (this.answerShown(slide)) return false; // 정답이 나온 뒤에는 답을 바꾸거나 새로 낼 수 없다
     if (this.votingOf(slide)) return false; // 공감 투표를 시작한 뒤에는 새 응답을 받지 않는다
     return this.audience || slide === this.slide;
   }
@@ -133,6 +136,10 @@ class LiveSession {
   }
   votingOf(slide) {
     return this.votable(slide) ? (this.state.voting || {})[slide.id] || 0 : 0;
+  }
+  // 투표형 슬라이드의 정답이 지금 화면에 공개돼 있는가
+  answerShown(slide) {
+    return this.isPoll(slide) && !!this.state.shown[slide.id] && T.hasCorrect(slide);
   }
   isRevealed(slide) {
     return slide.type === 'quiz' ? this.state.revealed.includes(slide.id) : !!this.state.shown[slide.id];
@@ -174,8 +181,9 @@ class LiveSession {
   armTimer() {
     clearTimeout(this.timer);
     this.timer = null;
-    if (!this.state.deadline) return;
-    const left = this.state.deadline - Date.now();
+    const at = this.state.phase === 'ready' ? this.state.readyAt : this.state.deadline;
+    if (!at) return;
+    const left = at - Date.now();
     const fire = () => this.onDeadline();
     if (left <= 0) fire();
     else {
@@ -185,8 +193,15 @@ class LiveSession {
   }
   onDeadline() {
     const st = this.state;
-    if (this.status !== 'live' || !st.deadline) return;
+    if (this.status !== 'live') return;
     const slide = this.slide;
+    if (st.phase === 'ready') {
+      this.openQuiz(); // 준비 3·2·1이 끝났다: 보기와 타이머를 함께 연다
+      this.save();
+      this.bump(true);
+      return;
+    }
+    if (!st.deadline) return;
     st.deadline = 0;
     if (slide.type === 'quiz') {
       if (st.phase === 'open') this.revealQuiz();
@@ -213,12 +228,25 @@ class LiveSession {
     if (!st.seen[sl.id]) {
       st.seen[sl.id] = 1;
       if (sl.config.hideStart) st.hidden[sl.id] = true;
+      if (sl.config.seconds && this.isPoll(sl) && !this.audience) { // 제한 시간이 있는 투표형은 처음 띄울 때 카운트다운을 시작한다
+        st.timerMs = sl.config.seconds * 1000;
+        st.deadline = Date.now() + st.timerMs;
+      }
     }
     this.armTimer();
   }
   startQuiz() {
+    const wait = this.mgr.quizReadyMs;
+    if (!wait) return this.openQuiz();
+    this.state.phase = 'ready';
+    this.state.readyAt = Date.now() + wait;
+    this.armTimer();
+    return undefined;
+  }
+  openQuiz() {
     const st = this.state;
     st.phase = 'open';
+    st.readyAt = 0;
     st.openedAt = Date.now();
     st.timerMs = this.slide.config.seconds * 1000;
     st.deadline = st.openedAt + st.timerMs;
@@ -238,6 +266,7 @@ class LiveSession {
     const slide = this.slide;
     if (slide.type === 'quiz') {
       if (st.phase === 'wait') return this.startQuiz();
+      if (st.phase === 'ready') return undefined; // 준비 중에 한 번 더 누른 것은 흘려보낸다
       if (st.phase === 'open') return this.revealQuiz();
       if (st.phase === 'result' && this.boardAfter(slide)) {
         st.phase = 'board';
@@ -280,7 +309,11 @@ class LiveSession {
           st.deadline = 0;
           st.timerMs = 0;
           this.armTimer();
-        } else if (T.hasCorrect(slide)) toggle(st.shown, cmd.on);
+        } else if (T.hasCorrect(slide) && toggle(st.shown, cmd.on)) {
+          st.deadline = 0;
+          st.timerMs = 0;
+          this.armTimer();
+        }
         break;
       case 'close': // 응답 닫기/다시 열기
         if (!st.started) break;
@@ -302,7 +335,8 @@ class LiveSession {
         break;
       case 'timer': { // 카운트다운 더하기(초). 0이면 취소
         if (!st.started || !this.isPoll(slide)) break;
-        const sec = Math.round(Number(cmd.seconds) || 0);
+        const sec = Math.min(MAX_TIMER_MS / 1000, Math.round(Number(cmd.seconds)));
+        if (!Number.isFinite(sec)) throw bad('시간을 다시 골라 주세요.');
         if (sec <= 0) {
           st.deadline = 0;
           st.timerMs = 0;
@@ -562,6 +596,7 @@ class LiveSession {
     } else if (action === 'vote') {
       const q = this.questions.get(payload);
       if (!q || q.status === 'hidden' || q.status === 'pending') throw bad('질문을 찾지 못했어요.');
+      if (q.pid === pid) throw bad('내 질문에는 공감할 수 없어요.');
       if (q.votes.has(pid)) q.votes.delete(pid);
       else q.votes.add(pid);
       this.db.run('UPDATE questions SET votes=? WHERE id=?', JSON.stringify([...q.votes]), q.id);
@@ -664,6 +699,9 @@ class LiveSession {
       }
       r.rank = rank;
     });
+    // 점수가 같은데 시간으로 순위가 갈린 줄. 화면이 "같은 점수는 빨리 맞힌 순"이라고 알려 준다
+    const split = (a, b) => !!a && !!b && a.score > 0 && a.score === b.score && a.rank !== b.rank;
+    rows.forEach((r, i) => (r.tie = split(r, rows[i - 1]) || split(r, rows[i + 1])));
     this.boardCache = { rows, byPid: new Map(rows.map((r) => [r.pid, r])) };
     return this.boardCache;
   }
@@ -699,6 +737,12 @@ class LiveSession {
       open: this.canAnswer(slide), phase: this.displayPhase(slide),
       mine: this.mineOf(slide, this.bucket(slide.id).get(pid)),
     };
+    if (this.answerShown(slide)) {
+      // 정답 공개 뒤: 휴대폰은 내 답이 맞았는지 보여 준다. 답하지 않았으면 right는 null
+      o.shown = true;
+      const mine = this.bucket(slide.id).get(pid);
+      o.right = mine ? T.pollRight(slide, mine.value) : null;
+    }
     if (this.settings.deviceResults && this.isPoll(slide) && !st.hidden[slide.id] && (o.mine !== null || !o.open)) o.tally = this.tallyFor(slide);
     if (this.votable(slide)) {
       const phase = this.votingOf(slide);
@@ -750,12 +794,13 @@ class LiveSession {
       out.timerMs = st.timerMs;
     }
     out.now = Date.now();
+    if (out.phase === 'ready') out.readyMs = Math.max(0, st.readyAt - out.now); // 보기가 열리기까지 남은 시간
     if (slide.type === 'quiz' && (st.phase === 'result' || st.phase === 'board')) {
       const r = this.bucket(slide.id).get(pid);
       const me = this.leaderboard().byPid.get(pid);
       out.quiz = {
         answered: !!r, right: r ? T.quizRight(slide, r.value) : false, got: r ? T.quizScore(slide, r.value) : 0,
-        total: me ? me.score : 0, rank: me ? me.rank : null, players: this.leaderboard().rows.length,
+        total: me ? me.score : 0, rank: me ? me.rank : null, tie: !!me && me.tie, players: this.leaderboard().rows.length,
         final: st.phase === 'board' && st.index === this.lastQuiz,
         ms: r ? Number(r.value.ms) || 0 : 0, // 이 문제에 답하기까지 걸린 시간
       };
@@ -849,14 +894,15 @@ class LiveSession {
     const out = {
       v: this.v, id: this.id, status: this.status, code: this.code, title: this.title,
       started: st.started, index: st.index, total: this.slides.length, phase,
-      atEnd: st.started && st.index === this.slides.length - 1 && !(isQuiz && (st.phase === 'wait' || st.phase === 'open' || (st.phase === 'result' && this.boardAfter(slide)))),
-      hidden, closed: !!st.closed[slide.id], shown: !!st.shown[slide.id],
+      atEnd: st.started && st.index === this.slides.length - 1 && !(isQuiz && (st.phase === 'wait' || st.phase === 'ready' || st.phase === 'open' || (st.phase === 'result' && this.boardAfter(slide)))),
+      hidden, closed: !!st.closed[slide.id], shown: !!st.shown[slide.id], accepting: this.canAnswer(slide),
       participants: this.lastOnline, joined: this.namedCount(), answered: b.size,
       slide: { id: slide.id, type: slide.type, question: slide.question, config: T.publicConfig(slide, this.isRevealed(slide)) },
       tally: showTally ? this.tallyFor(slide, { forHost: true, includeHidden: !!peek && slide.type === 'open' }) : null,
       now: Date.now(), deadline: st.deadline, timerMs: st.timerMs,
       rx: this.rx, settings: this.settings, pk: this.peopleV,
     };
+    if (phase === 'ready') out.readyMs = Math.max(0, st.readyAt - out.now);
     if (String(pk) !== String(this.peopleV)) out.people = this.people();
     // 큰 화면의 "방금 답했어요" 줄에 쓰는 캐릭터. 집계가 화면에 보이지 않을 때만 준다:
     // 막대가 자라는 순간에 캐릭터가 함께 나타나면 누가 무엇을 골랐는지 이어 볼 수 있기 때문이다.
@@ -864,6 +910,7 @@ class LiveSession {
     if (isQuiz && st.phase === 'result') out.winners = this.quizWinners(slide, b);
     if (isQuiz && st.phase === 'board') {
       out.board = this.leaderboard().rows.slice(0, 10).map((r) => ({ name: r.name, avatar: r.avatar, score: r.score, rank: r.rank, gain: r.gain }));
+      out.tie = this.leaderboard().rows.slice(0, 10).some((r) => r.tie);
       out.final = st.index === this.lastQuiz;
     }
     const all = this.qnaList(null, true);
@@ -909,8 +956,9 @@ class LiveSession {
 }
 
 class Manager {
-  constructor(db) {
+  constructor(db, opts = {}) {
     this.db = db;
+    this.quizReadyMs = Number.isFinite(opts.quizReadyMs) && opts.quizReadyMs >= 0 ? opts.quizReadyMs : QUIZ_READY_MS;
     this.live = new Map(); // id -> LiveSession
     this.byCode = new Map(); // code -> LiveSession
     this.ended = new Map(); // code -> {s, until}
@@ -945,8 +993,8 @@ class Manager {
     throw new HttpError(503, '참여 코드를 만들지 못했어요. 잠시 뒤에 다시 해 주세요.');
   }
   start(user, pres) {
-    const { slides, problems } = T.prepareForStart(JSON.parse(pres.slides));
-    if (problems.length) throw new HttpError(400, problems.join('\n'));
+    const { slides, problems, where } = T.prepareForStart(JSON.parse(pres.slides));
+    if (problems.length) throw new HttpError(400, problems.join('\n'), { problems: where });
     const id = rid(12);
     const code = this.newCode();
     this.db.run(
@@ -968,6 +1016,11 @@ class Manager {
     if (this.byCode.get(s.code) === s) this.byCode.delete(s.code);
     // 참가자가 "끝났습니다" 화면과 별점을 볼 수 있게 30분 동안 코드를 기억한다.
     this.ended.set(s.code, { s, until: Date.now() + 30 * 60 * 1000 });
+  }
+  // 진행 중인 발표가 없는 코드에 알맞은 안내. 끝난 지 30분이 안 됐으면 잘못된 코드가 아니라 끝난 발표라고 알려 준다.
+  goneFor(code) {
+    const e = this.ended.get(String(code));
+    return e ? { ended: true, title: e.s.title, message: '이미 끝난 발표예요.' } : { ended: false, message: '진행 중인 발표를 찾지 못했어요. 코드를 다시 확인해 주세요.' };
   }
   // 방금 끝난 발표에 이미 참가했던 기기인지 확인한다. 맞으면 {s, pid}.
   endedFor(code, token) {

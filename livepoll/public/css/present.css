@@ -34,6 +34,7 @@ body.present { margin: 0; height: 100vh; overflow: hidden; background: var(--pap
 .st-slide.no-ticket .st-q { max-width: 100%; }
 .st-q.m { font-size: var(--st-q-m); }
 .st-q.l { font-size: var(--st-q-l); }
+.st-q.xl { font-size: var(--st-q-xl); -webkit-line-clamp: 4; }
 .st-sub { flex: none; margin-top: calc(var(--u) * 1); font-size: var(--st-body); color: var(--st-ink-2); line-height: 1.45; }
 
 .st-main { flex: 1 1 0; min-height: 0; position: relative; display: flex; }
