@@ -6,9 +6,10 @@
    - 발표자 도구(.st-chrome)는 청중이 보는 그림 밖이다: 평소에는 보이지 않고, 나타나도 그림을 밀지 않는다.
    - 화면 아래 가운데는 도구가 쓰는 자리(--tb-lane)다. 아랫줄의 두 묶음은 바깥쪽에만 서고, 세로로 남는 화면에서는 아랫줄이 그 위로 올라간다. */
 
-body.present { --toast-bottom: 15vh; margin: 0; height: 100vh; overflow: hidden; background: var(--paper); }
-/* --pu: 발표자 도구의 단위. 질문 목록을 열어 슬라이드(--u)가 줄어들어도 도구와 목록은 화면 크기를 따른다 */
-.st { --pu: min(1vh, .5625vw); --tb-h: max(48px, calc(var(--pu) * 6)); --tb-b: max(12px, calc(var(--pu) * 1.7)); --tb-lane: calc(var(--tb-h) + var(--tb-b) + 12px + var(--pu) * 1.5); --qw: min(36vw, 560px); position: relative; width: 100vw; height: 100vh; overflow: hidden; background: var(--st-bg); color: var(--st-ink); font-family: var(--font-text); font-size: var(--st-body); line-height: 1.4; transition: background-color var(--t-base) var(--ease-out); }
+/* --pu: 발표자 도구의 단위. 질문 목록을 열어 슬라이드(--u)가 줄어들어도 도구와 목록은 화면 크기를 따른다.
+   무대 밖(body)에 붙는 알림도 같은 값을 쓰므로 여기에 둔다 */
+body.present { --pu: min(1vh, .5625vw); --tb-h: max(48px, calc(var(--pu) * 6)); --tb-b: max(12px, calc(var(--pu) * 1.7)); --tb-lane: calc(var(--tb-h) + var(--tb-b) + 12px + var(--pu) * 1.5); --qw: min(36vw, 560px); margin: 0; height: 100vh; overflow: hidden; background: var(--paper); }
+.st { position: relative; width: 100vw; height: 100vh; overflow: hidden; background: var(--st-bg); color: var(--st-ink); font-family: var(--font-text); font-size: var(--st-body); line-height: 1.4; transition: background-color var(--t-base) var(--ease-out); }
 .st.idle { cursor: none; }
 .st .disp { letter-spacing: var(--track-display); }
 .theme-night .st b { letter-spacing: var(--track-night); }
@@ -45,13 +46,14 @@ body.present { --toast-bottom: 15vh; margin: 0; height: 100vh; overflow: hidden;
 .st-sub { flex: none; margin-top: calc(var(--u) * 1); font-size: var(--st-body); color: var(--st-ink-2); line-height: 1.45; }
 
 .st-main { flex: 1 1 0; min-height: 0; position: relative; display: flex; }
-.st-viz { flex: 1 1 0; min-width: 0; min-height: 0; position: relative; display: flex; flex-direction: column; justify-content: center; padding: calc(var(--u) * 2.5) 0 calc(var(--u) * 1.5); transition: opacity var(--t-base) var(--ease-out); }
+.st-viz { flex: 1 1 0; min-width: 0; min-height: 0; position: relative; display: flex; flex-direction: column; justify-content: center; padding: max(calc(var(--u) * 2.5), 1.9vh) 0 calc(var(--u) * 1.5); transition: opacity var(--t-base) var(--ease-out); }
 .st-main[data-kind="tiles"] .st-viz { padding: 0; } /* 퀴즈 타일은 제 여백을 갖고 있다 */
 .st-main[data-kind="tiles"][data-phase="result"] .st-viz { padding-top: calc(var(--u) * 1); }
 .st-main[data-kind="final"] .st-viz { padding-bottom: 0; margin-bottom: calc(var(--u) * -6.5); } /* 시상대: 4위·5위 줄이 아랫줄(진행 점 오른쪽)에 놓이고 블록이 바닥 가까이 선다 */
 .st-main.is-veiled .st-viz { visibility: hidden; }
 .st-main[data-collect="center"] .st-viz { opacity: 0; pointer-events: none; }
 .st-main[data-collect="side"] .st-viz .vz-empty { display: none; }
+.st-main.has-side .st-viz { margin-right: calc(var(--u) * 56); } /* 진행자가 서는 오른쪽. 안쪽 여백이 아니라 바깥 여백이라야 차트가 줄어든 폭을 재서 맞춘다 */
 .st-main.is-start .vz-tile { animation: st-tile 420ms var(--ease-out) backwards; } /* 준비가 끝나면 네 장이 함께 들어온다 */
 @keyframes st-tile { from { opacity: 0; transform: translateY(calc(var(--u) * 4)) scale(.95); } }
 
@@ -113,11 +115,12 @@ body.present { --toast-bottom: 15vh; margin: 0; height: 100vh; overflow: hidden;
 .st-collect.is-low { gap: calc(var(--u) * 1.1); }
 .st-collect.is-low :is(.st-arrivals, .st-track) { display: none; }
 .st-collect.is-low .st-host { min-height: calc(var(--u) * 9); }
-.st-collect.is-low .st-lock > .numbox { font-size: var(--st-xl); }
+.st-collect:is(.is-low, .is-tight) .st-lock > .numbox { font-size: var(--st-xl); }
 .st-arrivals { display: flex; align-items: center; justify-content: center; min-height: calc(var(--u) * 6); margin: 0; font-size: var(--st-small); color: var(--st-ink-2); white-space: nowrap; }
 
 /* ---------- 퀴즈 준비: 3 → 2 → 1. 진행자가 몸을 기울여 함께 센다. 숫자 원판은 곧 타이머 원판이 된다(같은 잉크색) ---------- */
-.st-ready { position: absolute; inset: 0; z-index: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: calc(var(--u) * 4); padding-bottom: calc(var(--u) * 2); }
+.st-ready { position: absolute; inset: 0; z-index: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: calc(var(--u) * 4); padding-bottom: calc(var(--u) * 2); animation: rd-in 160ms var(--ease-out) 110ms backwards; } /* 기다리던 사람 수가 사라진 다음에 선다: 글자 위에 글자가 겹치지 않는다 */
+.st-main[data-phase="ready"] .st-collect.is-off { transition-duration: 110ms; }
 .st-ready.hidden { display: none; }
 .rd-row { display: flex; align-items: flex-end; justify-content: center; margin-left: calc(var(--u) * -22); }
 .rd-host { width: calc(var(--u) * 27); height: calc(var(--u) * 27); margin-right: calc(var(--u) * -5); z-index: 1; transform: rotate(14deg); transform-origin: 50% 100%; animation: rd-lean var(--t-base) var(--ease-out); }
@@ -125,6 +128,7 @@ body.present { --toast-bottom: 15vh; margin: 0; height: 100vh; overflow: hidden;
 .rd-disc.is-beat { animation: rd-beat 420ms var(--ease-spring); }
 .st-ready > p { font-size: var(--st-h); font-weight: 700; line-height: 1.2; letter-spacing: var(--track-display); }
 .theme-night .st-ready > p { letter-spacing: 0; }
+@keyframes rd-in { from { opacity: 0; transform: scale(.94); } }
 @keyframes rd-lean { from { transform: rotate(0deg); } }
 @keyframes rd-beat { from { transform: scale(.82); } }
 
@@ -142,12 +146,14 @@ body.present { --toast-bottom: 15vh; margin: 0; height: 100vh; overflow: hidden;
 .t-end { flex: none; min-width: calc(var(--u) * 7.1); text-align: right; font-size: var(--st-body); color: var(--st-ink-2); white-space: nowrap; }
 
 /* ---------- 퀴즈 정답 공개: 맞힌 사람 줄 ---------- */
-.st-winners { flex: none; --d: 0ms; display: flex; align-items: center; gap: calc(var(--u) * 2); height: calc(var(--u) * 9); margin-bottom: calc(var(--u) * .5); font-size: var(--st-body); white-space: nowrap; }
+.st-winners { flex: none; --d: 0ms; display: flex; align-items: center; gap: calc(var(--u) * 2); min-height: calc(var(--u) * 9); margin-bottom: calc(var(--u) * .5); font-size: var(--st-body); white-space: nowrap; }
+.st-wcap, .st-wmore, .st-fast { flex: none; } /* 줄어드는 것은 얼굴 자리뿐이다: 넘치는 얼굴은 present.js가 '+N명'으로 접는다 */
 .st-wcap { display: flex; align-items: center; gap: calc(var(--u) * 1); color: var(--st-ink-2); }
 .st-wcap .ic svg { width: calc(var(--u) * 3.4); height: calc(var(--u) * 3.4); stroke-width: 3; color: var(--st-good); }
 .theme-paper .st-wcap .ic svg { color: var(--good); }
 .st-wrow { display: flex; gap: calc(var(--u) * .8); min-width: 0; }
-.st-wface { display: inline-flex; }
+.st-wface { flex: none; display: inline-flex; }
+.st-wface.hidden { display: none; }
 .st-wrow .ava { width: calc(var(--u) * 6.4); height: calc(var(--u) * 6.4); }
 .st-wmore { color: var(--st-ink-2); }
 .st-fast { margin-left: auto; display: flex; align-items: center; gap: calc(var(--u) * 1.4); text-align: left; }
@@ -170,6 +176,7 @@ body.present { --toast-bottom: 15vh; margin: 0; height: 100vh; overflow: hidden;
 
 /* ---------- 반응: 오른쪽 여백 한 줄(8u)에서만 떠오른다 ---------- */
 .st-rx { position: absolute; top: 0; bottom: 0; right: 0; width: var(--st-pad-x); z-index: 6; overflow: hidden; pointer-events: none; }
+.in-lobby .st-rx { z-index: 21; } /* 대기실은 슬라이드를 덮는 층이다: 그 위로 올라와야 보인다 */
 .st-rx-one { position: absolute; left: calc(var(--u) * var(--x, 1)); bottom: calc(var(--u) * 2); display: flex; flex-direction: column; align-items: center; opacity: 0; will-change: transform, opacity; }
 .st-rx-one .rx-ic, .st-rx-one svg { display: block; width: calc(var(--u) * 5); height: calc(var(--u) * 5); }
 .st-rx-one b { font-size: var(--st-small); line-height: 1.1; color: var(--st-ink); }
@@ -208,7 +215,7 @@ body.present { --toast-bottom: 15vh; margin: 0; height: 100vh; overflow: hidden;
 .l-name { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; max-width: calc(100% - var(--u) * 1.2); overflow: hidden; font-size: calc(var(--u) * var(--fs)); line-height: 1.25; text-align: center; word-break: keep-all; overflow-wrap: anywhere; text-wrap: balance; }
 .l-crowd:is([data-names="label"], [data-names="body"], [data-names="small"]) .l-name { min-height: calc(var(--u) * var(--fs) * 1.25 * var(--lines, 1)); }
 /* 방금 온 사람: 잉크 고리와 귤색 이름표. 다음 사람이 올 때까지 */
-.l-person.is-new .ava { box-shadow: 0 0 0 calc(var(--st-key-w) * 1.5) var(--st-key); }
+.l-person.is-new .ava { box-shadow: 0 0 0 calc(var(--st-key-w) * 1.5) var(--st-key-hi, var(--st-key)); }
 .l-person.is-new .l-name { min-height: 0; padding: calc(var(--u) * .2) calc(var(--u) * 1); border: var(--st-key-w) solid var(--st-key); border-radius: calc(var(--u) * 2.4); background: var(--st-primary); color: var(--on-fill); font-weight: 700; max-width: calc(100% - var(--u) * .4); }
 .l-person.is-arrive { animation: st-pop 420ms var(--ease-spring) backwards; }
 /* 많이 모이면: 방금 온 세 사람만 위에 크게, 나머지는 원판으로 */
@@ -233,11 +240,6 @@ body.present { --toast-bottom: 15vh; margin: 0; height: 100vh; overflow: hidden;
 @keyframes st-slide-in { from { transform: translateX(-100%); } }
 
 /* 내용 슬라이드의 '참여 안내' 배치 */
-.st-joinblock { display: flex; align-items: center; gap: calc(var(--u) * 6); margin: 0 auto; }
-.st-joinblock .qr { flex: none; width: calc(var(--u) * 44); height: calc(var(--u) * 44); padding: calc(var(--u) * 2.8); border-radius: var(--st-r-tile); border: var(--st-key-w) solid var(--st-key); box-shadow: 0 var(--st-lift) 0 var(--st-key); }
-.st-joinblock-txt p { font-size: var(--st-label); line-height: 1.5; }
-.st-joinblock-txt .st-url { font-weight: 700; }
-.st-joinblock-txt .lobby-code-inline { margin-top: calc(var(--u) * 1); font-size: var(--st-mega); line-height: 1.1; letter-spacing: .01em; white-space: nowrap; }
 
 /* ---------- 마무리 장면 ---------- */
 .closing { position: absolute; inset: 0; z-index: 20; display: flex; flex-direction: column; padding: var(--st-pad-top) var(--st-pad-x) var(--st-pad-bottom); background: var(--st-bg); animation: st-fade var(--t-base) var(--ease-out); }
@@ -294,11 +296,23 @@ body.present { --toast-bottom: 15vh; margin: 0; height: 100vh; overflow: hidden;
 .st-go:disabled { background: color-mix(in srgb, var(--tb-ink) 30%, transparent); color: var(--tb-ink); cursor: default; transform: none; }
 .st-go:disabled .ic { display: none; }
 
+/* 알림: 도구 모음이 쓰는 아랫줄 가운데 자리에 뜬다. 그림도, 양옆의 진행 점과 응답 수도 가리지 않는다. 떠 있는 동안 도구는 그 자리를 비켜 준다.
+   도구와 같은 옷을 입는다: 모두가 보는 화면이라 잘못을 알릴 때도 붉은 띠를 두르지 않고 느낌표만 붉다 */
+body.present { --toast-bottom: var(--tb-b); }
+.st-chrome .toast { min-height: var(--tb-h); max-width: min(max(560px, calc(var(--pu) * 76)), 100vw - 32px); padding: 4px max(20px, calc(var(--pu) * 2.4)) 4px max(16px, calc(var(--pu) * 2)); border-radius: var(--r-16); box-shadow: none; }
+.st-chrome .toast.bad { background: var(--ink); color: var(--paper); }
+.st-chrome .toast.bad .ic { color: var(--c3); }
+.theme-night .st-chrome .toast { background: var(--card); color: var(--ink); box-shadow: 0 0 0 1px var(--line); }
+body.present:has(.toast:not(.out)) :is(.st-tools, .st-handle) { opacity: 0; pointer-events: none; }
+body.present:has(.st.in-lobby) .toast-wrap { left: 31%; }
+body.present:has(.st.with-q) .toast-wrap { right: var(--qw); }
+
 /* 메뉴: 도구 모음 바로 위에 뜬다(마우스 아래에 위험한 항목이 오지 않게). 자리는 present.js가 정한다 */
 .st-menu { top: auto; }
 .st-slides { width: min(max(440px, calc(var(--pu) * 58)), calc(100vw - 16px)); }
 .st-slides .menu-item { min-height: 44px; }
 .st-slides .menu-item > span:not(.ic) { max-width: none; }
+.st-slides .menu-item .type-tile .ic { color: var(--on-fill); }
 
 /* 질문 목록: 발표자가 여는 오른쪽 면. 슬라이드를 덮지 않는다 — 슬라이드가 남은 폭에 맞춰 줄어든다(--u를 그 폭에서 다시 잰다).
    세로로는 자리가 남으므로 아랫줄은 도구 자리 위로 올라간다. */
@@ -348,11 +362,21 @@ body.present { --toast-bottom: 15vh; margin: 0; height: 100vh; overflow: hidden;
 .st-lost { position: absolute; inset: 0; z-index: 20; display: grid; place-items: center; background: var(--paper); }
 
 /* 휴대폰 리모컨 연결 창 */
-.remote-qr { width: max(232px, calc(var(--pu) * 34)); max-width: 70%; margin: 0 auto; padding: 14px; line-height: 0; background: var(--fill-paper); border: var(--key) solid var(--key-c); border-radius: var(--r-16); }
+.remote-qr { position: relative; width: max(232px, calc(var(--pu) * 34)); max-width: 70%; margin: 6px auto 0; padding: 14px; line-height: 0; background: var(--fill-paper); border: var(--key) solid var(--key-c); border-radius: var(--r-16); }
 .remote-qr svg { width: 100%; height: auto; }
 .remote-note { display: flex; align-items: center; justify-content: center; gap: 6px; font-size: var(--sd-4); font-weight: 700; text-align: center; }
-.remote-note.ok { color: var(--good-text); }
-.st-ui .hint { text-align: center; }
+/* 연결됨: 다 쓴 QR 자리에 진행자가 나와 알린다. 창의 크기는 그대로다 */
+.remote-ok { position: absolute; inset: 0; display: none; place-items: center; border-radius: inherit; background: var(--fill-paper); color: var(--on-fill); animation: st-fade var(--t-fast); }
+.remote-ok .face { width: 68%; height: 68%; animation: st-pop 420ms var(--ease-spring); }
+.remote-ok .ic { position: absolute; right: 14%; bottom: 12%; display: grid; place-items: center; width: 22%; aspect-ratio: 1; border-radius: 50%; border: var(--key) solid var(--key-c); background: var(--good-fill); color: var(--on-fill); animation: st-pop 420ms var(--ease-spring) 120ms backwards; }
+.remote-ok .ic svg { width: 62%; height: 62%; stroke-width: 3; }
+.modal-body.is-ok .remote-ok { display: grid; }
+.modal-body.is-ok .remote-note { color: var(--good-text); }
+.modal-body.is-ok .hint { visibility: hidden; }
+.st-ui .hint { font-size: var(--sd-2); text-align: center; text-wrap: balance; }
+/* 대화창도 글자와 함께 커진다(프로젝터에서 좁은 창에 큰 글자가 몰리지 않게) */
+.st-ui .modal { width: max(560px, calc(var(--pu) * 62)); }
+.st-ui .modal.confirm { width: max(420px, calc(var(--pu) * 48)); }
 
 /* 좁은 화면으로 열었을 때의 안내 */
 .phone-tip { position: fixed; left: 12px; right: 12px; top: 12px; z-index: 960; display: flex; align-items: center; gap: 10px; padding: 8px 8px 8px 16px; border-radius: var(--r-16); background: var(--card); color: var(--ink); border: var(--edge) solid var(--ink); box-shadow: var(--shadow-pop); font-size: var(--sd-3); }
@@ -377,6 +401,7 @@ body.present { --toast-bottom: 15vh; margin: 0; height: 100vh; overflow: hidden;
    글자 크기의 vh 하한은 끈다(축소판과 같은 규칙). 큰 화면용이라 여기서는 비례만 지킨다. */
 @media (max-aspect-ratio: 1/1) {
   .st { position: absolute; left: 0; top: 50%; height: 56.25vw; margin-top: -28.125vw; --st-label: calc(var(--u) * 4.3); --st-body: calc(var(--u) * 3.2); --st-small: calc(var(--u) * 2.4); --st-key-w: 1px; --st-lift: 1px; }
+  .st-viz { padding-top: calc(var(--u) * 2.5); }
   .st-tools, .st-handle, .qpanel, .keys-back, .blank, .st-lost { position: fixed; }
   .st-tools { bottom: 14px; }
 }

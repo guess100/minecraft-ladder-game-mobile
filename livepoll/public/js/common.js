@@ -36,6 +36,31 @@
     }
     return parent;
   }
+  // 글꼴은 쓰는 글자만큼 조각으로 온다: onFonts(fn)은 새 조각이 도착할 때마다 fn을 부른다(글의 폭을 재서 정한 것을 다시 맞추려고).
+  // 다 받았다는 신호(loadingdone)를 보내지 않는 사파리 계열이 있어, 받기 시작하면 ready 약속도 함께 기다리고 먼저 오는 쪽을 쓴다.
+  const fontFns = [];
+  let fontsComing = false;
+  function onFonts(fn) {
+    const f = document.fonts;
+    if (!f || !f.addEventListener) return;
+    fontFns.push(fn);
+    if (fontFns.length > 1) return;
+    const come = () => {
+      if (!fontsComing) return;
+      fontsComing = false;
+      fontFns.forEach((x) => x());
+    };
+    const wait = () => {
+      fontsComing = true;
+      f.ready.then(come);
+    };
+    f.addEventListener('loading', wait);
+    f.addEventListener('loadingdone', () => {
+      fontsComing = true;
+      come();
+    });
+    wait();
+  }
   const clear = (node) => {
     while (node.firstChild) node.removeChild(node.firstChild);
     return node;
@@ -352,23 +377,33 @@
     return { back, el: box, body, close, done };
   }
 
+  // 시작하기 전에 고칠 곳을 줄마다 보여 준다. 줄을 누르면 onFix(슬라이드 차례)를 부른다: 편집 화면이 그 슬라이드를 연다.
+  // list: [{slide(차례), type(유형 이름), text(무엇이 빠졌는지)}]
+  async function askFix(list, onFix) {
+    let close;
+    const at = await modal('조금만 더 채우면 시작할 수 있어요', el('ul', { class: 'fix-list' }, list.map((x, i) => el('li', null, el('button', { class: 'fix-row', type: 'button', 'data-autofocus': i === 0, onclick: () => close(x.slide) },
+      el('b', { class: 'fix-no num', text: String(x.slide + 1) }), el('span', null, el('small', { text: x.type }), x.text), icon('right', 18))))), [], { onOpen: (c) => (close = c) });
+    if (typeof at === 'number') onFix(at);
+  }
   // 발표 시작. 같은 자료로 진행 중인 발표가 있으면 이어서 할지 새로 시작할지 묻는다.
-  // 시작할 수 없는 자료면 고칠 곳을 줄마다 보여 준다. 줄을 누르면 onFix(슬라이드 차례)를 부른다: 편집 화면이 그 슬라이드를 연다.
-  async function startPresentation(id, onFix, fresh) {
+  // mode 'again': '새로 시작'을 눌러서 온 사람이다. 이어 할지는 묻지 않고, 지금 발표가 끝난다는 것만 한 번 확인한다.
+  // mode 'fresh': 묻는 일이 끝났다. 진행 중인 발표를 끝내고 시작한다.
+  async function startPresentation(id, onFix, mode) {
     let r;
     try {
-      r = await api('POST', `/api/presentations/${id}/sessions`, fresh ? { fresh: true } : {});
+      r = await api('POST', `/api/presentations/${id}/sessions`, mode === 'fresh' ? { fresh: true } : {});
     } catch (e) {
       const list = (e.data && e.data.problems) || [];
       if (!list.length || !onFix) {
         await modal('아직 발표를 시작할 수 없어요', el('p', { class: 'error-text', text: e.message }), [{ label: '확인', kind: 'primary', value: null, autofocus: true }], { confirm: true });
         return false;
       }
-      let close;
-      const at = await modal('조금만 더 채우면 시작할 수 있어요', el('ul', { class: 'fix-list' }, list.map((x, i) => el('li', null, el('button', { class: 'fix-row', type: 'button', 'data-autofocus': i === 0, onclick: () => close(x.slide) },
-        el('b', { class: 'fix-no num', text: String(x.slide + 1) }), el('span', null, el('small', { text: x.type }), x.text), icon('right', 18))))), [], { onOpen: (c) => (close = c) });
-      if (typeof at === 'number') onFix(at);
+      await askFix(list, onFix);
       return false;
+    }
+    if (r.live && mode === 'again') {
+      const yes = await confirmBox('진행 중인 발표를 끝내고 새로 시작할까요?', `참여 코드 ${fmtCode(r.live.code)} · ${r.live.joined}명 참여\n지금 발표는 여기서 끝나고 새 참여 코드가 만들어져요. 지금까지 받은 응답은 지난 결과에 남아요.`, '새로 시작');
+      return yes ? startPresentation(id, onFix, 'fresh') : false;
     }
     if (r.live) {
       const pick = await modal('진행 중인 발표가 있어요', [
@@ -376,7 +411,7 @@
         el('p', { class: 'muted', text: `참여 코드 ${fmtCode(r.live.code)} · ${r.live.joined}명 참여\n이어 하면 지금까지 받은 응답이 그대로 남아요. 새로 시작하면 그 발표는 끝나고 새 참여 코드가 만들어져요.`, style: { whiteSpace: 'pre-line' } }),
       ], [{ label: '새로 시작', value: 'fresh' }, { label: '발표 이어 하기', kind: 'primary', value: 'resume', autofocus: true }], { confirm: true });
       if (pick === 'resume') location.href = '/present?s=' + r.live.id;
-      else if (pick === 'fresh') return startPresentation(id, onFix, true);
+      else if (pick === 'fresh') return startPresentation(id, onFix, 'fresh');
       return pick === 'resume';
     }
     location.href = '/present?s=' + r.id;
@@ -737,5 +772,5 @@
   }
 
   g.LP = { $, $$, el, put, clear, api, icon, logo, crown, HOST, reactionIcon, REACTIONS, toast, modal, confirmBox, sheet, menu, qs, fmtDate, fmtAgo, fmtCode, fmtNum, copyText,
-    num, rollNumber, TYPES, TYPE_NAMES, THEMES, themeOf, roomOf, typeTile, mini, fitMini, questionTier, qrSvg, brand, userAvatar, topbar, requireUser, startPresentation, emptyState, loading, reducedMotion };
+    num, rollNumber, TYPES, TYPE_NAMES, THEMES, themeOf, roomOf, typeTile, mini, fitMini, questionTier, qrSvg, brand, userAvatar, topbar, requireUser, startPresentation, askFix, emptyState, loading, reducedMotion, onFonts };
 })(window);

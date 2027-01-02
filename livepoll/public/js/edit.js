@@ -41,6 +41,19 @@
   const POLLS = ['choice', 'wordcloud', 'open', 'scale', 'ranking', 'points', 'grid', 'pin', 'number'];
   const CONTENT_LAYOUTS = [['heading', '제목', '큰 제목과 한 줄 설명'], ['paragraph', '본문', '제목과 글'], ['bullets', '목록', '줄마다 항목 하나'], ['image', '이미지', '이미지를 크게'], ['quote', '인용', '한 문장을 강조'], ['number', '큰 숫자', '숫자 하나를 크게'], ['join', '참여 안내', 'QR과 참여 코드 보여 주기']];
   const IMAGE_LAYOUTS = ['heading', 'paragraph', 'bullets', 'image'];
+  // 모양마다 큰 화면에 나오는 것. 나머지는 지우지 않고 갖고 있어서, 모양을 되돌리면 다시 나온다
+  const LAYOUT_SHOWS = {
+    heading: ['큰 제목과 한 줄 설명을 보여 줘요', 'question', 'body', 'imageId'], paragraph: ['제목과 글을 보여 줘요', 'question', 'body', 'imageId'],
+    bullets: ['제목과 목록을 보여 줘요. 줄마다 항목 하나예요', 'question', 'body', 'imageId'], image: ['제목과 큰 이미지를 보여 줘요', 'question', 'body', 'imageId'],
+    quote: ['인용문과 출처만 보여 줘요', 'body', 'author'], number: ['큰 숫자와 그 뜻만 보여 줘요', 'big', 'body'], join: ['QR과 참여 코드만 보여 줘요'],
+  };
+  const PART_NAMES = [['question', '제목'], ['body', '글'], ['imageId', '이미지'], ['big', '큰 숫자'], ['author', '출처']];
+  // 적어 두었지만 지금 모양에는 나오지 않는 것들의 이름
+  function unseen(s) {
+    const c = s.config;
+    const shows = LAYOUT_SHOWS[c.layout] || [];
+    return PART_NAMES.filter(([k]) => (k === 'question' ? s.question && !(c.layout === 'quote' && !c.body) : c[k]) && !shows.includes(k)).map((x) => x[1]);
+  }
   const ZW = '\u200b'; // 빈 글상자도 그려지게 잠깐 넣는 글자(그린 뒤 바로 지운다)
   const MAX_BULLETS = 8;
   const typeName = (s) => (s.type === 'quiz' ? (s.config.mode === 'type' ? '퀴즈 · 직접 입력' : '퀴즈') : s.type === 'content' ? (CONTENT_LAYOUTS.find((x) => x[0] === s.config.layout) || CONTENT_LAYOUTS[0])[1] : TYPES[s.type].name);
@@ -122,9 +135,7 @@
   function travel(d) {
     pushHist();
     if (hi + d < 0 || hi + d >= hist.length) return false;
-    const a = document.activeElement;
-    const inMemo = a === memoInput;
-    const at = isEdit(a) ? { key: a.dataset.ek, id: cur() && cur().id, caret: caretOf(a) } : null;
+    const back = holdPlace();
     hi += d;
     const data = JSON.parse(hist[hi].j);
     pres.title = data.title;
@@ -136,9 +147,19 @@
     schedule();
     renderAll();
     paintUndo();
-    if (at && cur() && cur().id === at.id) focusEdit(at.key, at.caret); // 치던 자리로 돌아간다
-    if (inMemo) memoInput.focus({ preventScroll: true });
+    back();
     return true;
+  }
+  // 자료를 통째로 바꿔 다시 그려도 치던 자리로 돌아간다: 어디에 커서가 있었는지 적어 두고, 다시 그린 뒤 부를 함수를 돌려준다.
+  // (오른쪽 패널의 칸은 renderPanel이 스스로 지킨다)
+  function holdPlace() {
+    const a = document.activeElement;
+    const inMemo = a === memoInput;
+    const at = isEdit(a) ? { key: a.dataset.ek, id: cur() && cur().id, caret: caretOf(a) } : null;
+    return () => {
+      if (at && cur() && cur().id === at.id) focusEdit(at.key, at.caret);
+      if (inMemo) memoInput.focus({ preventScroll: true });
+    };
   }
   const undo = () => travel(-1);
   const redo = () => travel(1);
@@ -154,6 +175,7 @@
   } });
   const titleMirror = el('span', { class: 'title-mirror', 'aria-hidden': 'true' });
   const fitTitle = () => {
+    document.title = `${pres.title || '제목 없는 발표'} - 편집`; // 자료를 여러 개 열어 두었을 때 탭에서 알아보게
     titleMirror.textContent = titleInput.value || titleInput.placeholder;
     titleInput.style.width = Math.ceil(titleMirror.getBoundingClientRect().width) + 22 + 'px';
   };
@@ -181,7 +203,7 @@
       el('aside', { class: 'ed-rail', 'aria-label': '슬라이드 목록' }, railHead, slidesBox, el('div', { class: 'ed-add' }, addBtn)),
       bench, inspHome));
   fitTitle();
-  if (document.fonts && document.fonts.ready) document.fonts.ready.then(fitTitle);
+  LP.onFonts(fitTitle);
 
   // ===================================================================
   // 저장: 고치면 0.6초 뒤에 저장한다. 실패하면 알리고, 간격을 늘려 가며 다시 해 본다.
@@ -194,6 +216,7 @@
   let failed = 0;
   let saveError = '';
   let base = pres.updatedAt; // 마지막으로 불러오거나 저장한 판. 그사이 다른 창이 고쳤는지 서버가 이것으로 가려낸다
+  const win = newId(); // 이 창의 이름. 저장은 됐는데 답을 못 받아 base가 뒤처졌을 때, 마지막에 저장한 창이 바로 이 창임을 서버가 알아본다
   let conflict = false; // 다른 창에서 고쳤다: 어느 쪽을 남길지 고를 때까지 저장을 멈춘다
   let live = pres.live || null; // 이 자료로 지금 진행 중인 발표
   function paintSave() {
@@ -230,7 +253,7 @@
     savePromise = savePromise.then(async () => {
       if (mine !== saveSeq || conflict) return; // 더 새 저장이 줄 서 있거나, 어느 쪽을 남길지 아직 고르지 않았다
       try {
-        const r = await api('PUT', '/api/presentations/' + id, { title: pres.title, settings: pres.settings, slides: pres.slides, base });
+        const r = await api('PUT', '/api/presentations/' + id, { title: pres.title, settings: pres.settings, slides: pres.slides, base, win });
         base = r.updatedAt;
         failed = 0;
         if (mine === saveSeq && !saveTimer) dirty = false;
@@ -253,9 +276,11 @@
   }
   paintSave();
   // ----- 다른 창에서 고쳤을 때 · 지금 진행 중일 때: 머리글 아래 한 줄 -----
-  async function takeTheirs() {
+  // got: 이미 받아 둔 판. 있으면 다시 묻지 않고 그 자리에서 바꾼다(기다리는 사이에 친 글이 지워지지 않는다)
+  async function takeTheirs(got) {
     try {
-      const fresh = await api('GET', '/api/presentations/' + id);
+      const fresh = got || await api('GET', '/api/presentations/' + id);
+      const back = holdPlace();
       const keep = cur() && cur().id;
       pres.title = fresh.title;
       pres.settings = fresh.settings;
@@ -274,6 +299,7 @@
       paintSave();
       paintNotes();
       renderAll();
+      back();
       return true;
     } catch (e) {
       toast(e.message, true);
@@ -306,13 +332,15 @@
   async function peek() {
     if (document.hidden || conflict || Date.now() - peekAt < 3000) return;
     peekAt = Date.now();
+    const asked = base;
     try {
       const fresh = await api('GET', '/api/presentations/' + id);
       if (JSON.stringify(fresh.live) !== JSON.stringify(live)) {
         live = fresh.live;
         paintNotes();
       }
-      if (!dirty && base !== undefined && fresh.updatedAt !== base && await takeTheirs()) toast('다른 창에서 고친 내용을 불러왔어요');
+      // 받아 오는 사이에 여기서 치기 시작했거나(dirty) 저장까지 끝냈으면(base가 바뀜) 받아 온 판은 이미 옛것이다
+      if (!dirty && !conflict && base !== undefined && base === asked && fresh.updatedAt !== base && await takeTheirs(fresh)) toast('다른 창에서 고친 내용을 불러왔어요');
     } catch (e) { /* 연결이 끊겼으면 저장할 때 알린다 */ }
   }
   window.addEventListener('focus', peek);
@@ -338,19 +366,10 @@
       else location.href = '/app';
     });
   }
-  // 슬라이드로 가서 비어 있는 첫 칸에 커서를 둔다
+  // 슬라이드로 가서 채울 곳에 커서를 둔다
   function goFix(i) {
     select(i, true);
-    const s = cur();
-    if (!s) return;
-    if (narrow.matches) {
-      openSheet();
-      return;
-    }
-    const why = problemOf(s);
-    const gap = cvStage.querySelector('.cv-edit:empty');
-    if (why && gap && !/정답|이미지|최댓값/.test(why)) focusEdit(gap.dataset.ek);
-    else focusQuestion();
+    fixHere();
   }
   async function start(anew) {
     const fresh = anew === true;
@@ -366,7 +385,10 @@
       location.href = '/present?s=' + live.id;
       return;
     }
-    const ok = await LP.startPresentation(id, goFix);
+    // 덜 채운 자료로는 새로 시작할 수 없으니, 지금 발표를 끝낼지 묻기 전에 먼저 살핀다
+    const gaps = fresh ? todos().filter((x) => !canStart(pres.slides[x.i])) : [];
+    if (gaps.length) await LP.askFix(gaps.map((x) => ({ slide: x.i, type: TYPES[pres.slides[x.i].type].name, text: x.why })), goFix);
+    const ok = !gaps.length && await LP.startPresentation(id, goFix, fresh ? 'again' : '');
     if (!ok) startBtn.disabled = false;
   }
 
@@ -393,19 +415,20 @@
   // ===================================================================
   // 슬라이드가 발표를 시작할 수 있는 상태인지(서버의 시작 검사와 같은 규칙). 문제가 있으면 한 줄로 돌려준다.
   // ===================================================================
+  const tooFine = (c) => c.max > c.min && (c.max - c.min) / c.step > 10000;
   function problemOf(s) {
     const c = s.config;
     const count = (arr) => (arr || []).filter(Boolean).length;
     if (s.type !== 'content' && !s.question) return '질문을 적어 주세요';
     switch (s.type) {
-      case 'content': return c.layout === 'join' || s.question || c.body || c.imageId || c.big ? '' : '내용이 비어 있어요';
+      case 'content': return c.layout === 'join' ? '' : c.layout === 'number' && !c.big ? '큰 숫자를 적어 주세요' : c.layout === 'image' && !c.imageId ? '이미지를 올려 주세요' : s.question || c.body || c.imageId ? '' : '내용이 비어 있어요';
       case 'choice':
       case 'ranking':
       case 'points': return count(c.options) >= 2 ? '' : '보기를 2개 이상 적어 주세요';
       case 'scale':
       case 'grid': return count(c.items) >= 1 ? '' : '항목을 1개 이상 적어 주세요';
       case 'pin': return c.imageId ? '' : '이미지를 올려 주세요';
-      case 'number': return !(c.max > c.min) ? '최댓값은 최솟값보다 커야 해요' : c.correct !== null && c.correct !== '' && (c.correct < c.min || c.correct > c.max) ? '정답이 범위 밖에 있어요' : '';
+      case 'number': return !(c.max > c.min) ? '최댓값은 최솟값보다 커야 해요' : tooFine(c) ? '눈금 간격이 너무 작아요. 더 크게 적어 주세요' : c.correct !== null && c.correct !== '' && (c.correct < c.min || c.correct > c.max) ? '정답이 범위 밖에 있어요' : '';
       case 'quiz':
         if (c.mode === 'select') return count(c.options) < 2 ? '보기를 2개 이상 적어 주세요' : !c.correct.some((i) => c.options[i]) ? '정답을 골라 주세요' : '';
         return count(c.answers) >= 1 ? '' : '정답으로 인정할 답을 적어 주세요';
@@ -413,6 +436,8 @@
     }
   }
   const todos = () => pres.slides.map((s, i) => ({ i, why: problemOf(s) })).filter((x) => x.why);
+  // 내용 슬라이드는 무엇이든 하나 적혀 있으면 발표할 수 있다: 숫자나 이미지가 빠졌다고 알려 주되 시작을 막지는 않는다(서버와 같은 규칙)
+  const canStart = (s) => !problemOf(s) || (s.type === 'content' && !!(s.question || s.config.body || s.config.imageId || s.config.big));
   function paintTodo() {
     const n = todos().length;
     todoBtn.classList.toggle('hidden', !n);
@@ -442,11 +467,36 @@
     heading: { question: '함께 돌아보고, 다음을 정해요', config: { body: '휴대폰으로 참여해 주세요' } },
     paragraph: { question: '오늘의 목표', config: { body: '지난 분기를 함께 돌아보고 다음 분기에 집중할 일을 세 가지로 좁혀요.' } },
     bullets: { question: '오늘의 순서', config: { body: '지난 분기 돌아보기\n우선순위 정하기\n질문과 답' } },
-    image: { question: '새 사무실 배치도', config: {} },
+    image: { question: '가을 워크숍의 한 장면', config: {} },
     quote: { question: '', config: { body: '빨리 가려면 혼자 가고, 멀리 가려면 함께 가라', author: '아프리카 속담' } },
     number: { question: '', config: { big: '87%', body: '다시 참여하고 싶다고 답한 사람' } },
     join: { question: '', config: {} },
   };
+  // 이미지가 들어가는 두 유형의 견본 그림. 아직 올린 것이 없으면 카드가 비어 보여서 직접 그려 둔다
+  const drawing = (inner) => 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 160 90">${inner}</svg>`);
+  const guest = (code, x, y) => Avatars.markup(code, { bare: true }).replace('<svg ', `<svg x="${x}" y="${y}" width="42" height="42" `);
+  const ART = {
+    // 사무실 배치도: 회의실, 책상, 소파, 탕비실
+    pin: () => drawing('<path fill="#fffdf8" d="M0 0h160v90H0z"/><path fill="#e8defa" d="M0 0h54v42H0z"/><path fill="#ffdebe" d="M0 42h72v48H0z"/><path fill="#ccf1e1" d="M118 56h42v34h-42z"/>' +
+      '<g fill="#58c9e8" stroke="#2b2d3a" stroke-width="1.4" stroke-linejoin="round"><path d="M70 14h20v11H70zM92 14h20v11H92zM70 27h20v11H70zM92 27h20v11H92zM126 14h20v11h-20zM126 27h20v11h-20z"/>' +
+      '<rect x="14" y="14" width="26" height="14" rx="5" fill="#b79cff"/><path fill="#ff9d42" d="M8 54h12v22h26v10H8z"/><circle cx="36" cy="62" r="6" fill="#ffd84d"/><path fill="#5fd6b0" d="M126 62h28v10h-28z"/></g>' +
+      '<path fill="none" stroke="#2b2d3a" stroke-width="2" stroke-linecap="round" d="M54 1v24M54 36v6H30M18 42H1M118 89V56h12M144 56h15"/>' +
+      '<g fill="#b7e06a" stroke="#2b2d3a" stroke-width="1.4"><circle cx="62" cy="80" r="5"/><circle cx="152" cy="8" r="4"/></g>'),
+    // 언덕 앞에서 찍은 단체 사진
+    image: () => drawing('<path fill="#caecf3" d="M0 0h160v90H0z"/><circle cx="134" cy="18" r="10" fill="#ffd84d"/><path fill="#5fd6b0" d="M0 62q30-34 62-12t54-4 44 4v40H0z"/><path fill="#b7e06a" d="M0 78q40-20 82-10t78-6v28H0z"/>' +
+      guest('20-0-1', 20, 36) + guest('5-3-1', 59, 41) + guest('8-5-1', 98, 36)),
+  };
+  const PINS = [[0.5, 0.24], [0.63, 0.2], [0.87, 0.18], [0.83, 0.38], [0.91, 0.27], [0.79, 0.25], [0.09, 0.72], [0.17, 0.88], [0.25, 0.9], [0.24, 0.66], [0.86, 0.78], [0.15, 0.2]];
+  // 축소판에서 이미지가 들어갈 자리: 견본 그림(art)이나 빈 액자를 넣는다. 작게 줄인 안내 글은 읽히지 않는다
+  function pictured(mini, art) {
+    const draw = mini._draw;
+    mini._draw = () => {
+      draw();
+      const gap = mini.querySelector('.vz-pin-noimg, .mini-blank .pic');
+      if (gap) gap.replaceWith(art ? el('img', { src: art(), alt: '' }) : el('span', { class: 'no-pic' }, icon('image', 24)));
+    };
+    return mini;
+  }
   const sampleSlide = (type, extra, key) => {
     const src = SAMPLE[key] || SAMPLE[type] || { question: '', config: {} };
     return { id: 'pick-' + key, type, question: src.question, config: Object.assign(DEFAULTS[type](), extra, src.config) };
@@ -456,7 +506,7 @@
     let close;
     const theme = pres.settings.theme;
     const card = (type, extra, name, help, key) => el('button', { class: 'type-card' + (o.current === key ? ' on' : ''), type: 'button', 'aria-current': o.current === key ? 'true' : null, onclick: () => { close(); onPick(type, extra); } },
-      el('span', { class: 'cover' }, LP.mini(sampleSlide(type, extra, key), '', key === 'quiz' ? { theme, tally: null } : { theme, seed: 11 })), el('b', { text: name }), el('small', { text: help }));
+      el('span', { class: 'cover' }, pictured(LP.mini(sampleSlide(type, extra, key), '', key === 'quiz' ? { theme, tally: null } : key === 'pin' ? { theme, tally: { n: PINS.length, pins: PINS } } : { theme, seed: 11 }), ART[key])), el('b', { text: name }), el('small', { text: help }));
     const plain = (t) => card(t, null, TYPES[t].name, TYPES[t].help, t === 'number' ? 'numberQ' : t);
     const files = el('input', { type: 'file', accept: 'image/png,image/jpeg,image/gif,image/webp', multiple: true, class: 'hidden', onchange: async (e) => { close(); importImages([...e.target.files]); } });
     const groups = [
@@ -537,29 +587,38 @@
     s.config = c;
     changed({ rail: true });
   }
+  // 이미지 여러 장: 한 장씩 올리고(몇 번째인지는 추가 단추에 보인다) 다 올라오면 한꺼번에 붙인다. 그래서 되돌리기도 한 번이면 된다.
+  // 못 올린 파일은 마지막 알림에서 이름과 까닭을 말한다. 알림은 한 번에 하나라서, 올리는 중간에 띄우면 뒤의 알림에 묻힌다.
   async function importImages(list) {
-    let done = 0;
-    before();
-    for (const f of list) {
-      if (pres.slides.length >= 60) {
-        toast('슬라이드는 60장까지 만들 수 있어요.', true);
-        break;
-      }
+    if (addBtn.disabled) return undefined; // 앞서 고른 이미지들을 아직 올리는 중
+    const ids = [];
+    const bad = new Map(); // 까닭 → 파일 이름들
+    const rest = [...addBtn.childNodes];
+    addBtn.disabled = true;
+    for (let i = 0; i < list.length; i++) {
+      put(clear(addBtn), sendingSign(`올리는 중 ${i + 1}/${list.length}`));
       try {
-        const imageId = await upload(f);
-        pres.slides.push({ id: newId(), type: 'content', question: '', notes: '', config: Object.assign(DEFAULTS.content(), { layout: 'image', imageId }) });
-        done++;
+        if (pres.slides.length + ids.length >= 60) throw new Error('슬라이드는 60장까지 만들 수 있어요.');
+        ids.push(await upload(list[i]));
       } catch (err) {
-        toast(`${f.name}: ${err.message}`, true);
+        const { name } = list[i];
+        bad.set(err.message, [...(bad.get(err.message) || []), name.length > 28 ? `${name.slice(0, 16)}…${name.slice(-10)}` : name]);
       }
     }
-    if (done) {
-      sel = pres.slides.length - done;
+    put(clear(addBtn), rest);
+    addBtn.disabled = false;
+    if (ids.length) {
+      before();
+      sel = pres.slides.length;
+      pres.slides.push(...ids.map((imageId) => ({ id: newId(), type: 'content', question: '', notes: '', config: Object.assign(DEFAULTS.content(), { layout: 'image', imageId }) })));
       schedule();
       pushHist();
       renderAll();
-      toast(`이미지 ${done}장을 슬라이드로 가져왔어요`);
     }
+    if (!bad.size) return toast(`이미지 ${ids.length}장을 슬라이드로 가져왔어요`);
+    const lines = [...bad].map(([why, names]) => `${names.slice(0, 3).join(', ')}${names.length > 3 ? ` 외 ${names.length - 3}장` : ''}: ${why}`);
+    if (ids.length) lines.push(`나머지 ${ids.length}장은 슬라이드로 넣었어요.`);
+    return toast(lines.join('\n'), { bad: true, ms: 9000 });
   }
 
   // 대화창이 열리면 되돌리기 알림은 치운다(아래쪽 버튼을 가린다). 되돌리기는 머리글 단추와 Ctrl+Z로 남아 있다.
@@ -587,6 +646,7 @@
     if (s.type === 'pin' && !c.imageId) return null; // 이미지가 없으면 핀도 없다
     const t = Viz.sample(view, seedOf(s));
     if (!t) return t;
+    if (s.type === 'choice' && c.multi) t.n = Math.max(1, ...t.counts, Math.round(t.counts.reduce((a, b) => a + b, 0) / 1.6)); // 여럿을 고른 모습: 비율의 합이 100%를 넘는다
     if (s.type === 'open' && c.vote && t.items) {
       t.voted = true; // 공감 투표를 켠 슬라이드는 투표가 끝난 모습으로
       t.items.forEach((it, i) => { it.votes = Math.max(0, 7 - i * 2); });
@@ -608,23 +668,34 @@
     }
     return t;
   }
+  // 도넛과 파이를 쓸 수 없는 까닭(쓸 수 있으면 빈 글). 여러 개를 고르면 합이 100%를 넘어 고리로 그릴 수 없고, 조각이 많으면 서버가 막대로 바꾼다
+  const noRing = (c) => (c.multi ? '여러 개 고르기는 합이 100%를 넘을 수 있어서 도넛과 파이로는 보여 주지 않아요.' : c.options.filter(Boolean).length > 6 ? '보기가 6개를 넘으면 도넛과 파이 대신 막대로 보여 줘요.' : '');
+  const isRing = (v) => v === 'donut' || v === 'pie';
+  const lookOf = (c) => (isRing(c.layout) && noRing(c) ? 'bars' : c.layout); // 큰 화면에 정말로 그려지는 모양
+  const noBig = (s) => s.type === 'content' && s.config.layout === 'number' && !s.config.big && !!(s.question || s.config.body || s.config.imageId); // 숫자만 아직 안 적은 슬라이드
   // 축소판용: 빈 보기는 "보기 1"처럼 채워서 보여 준다
   function filledView(s) {
     const c = s.config;
     const config = Object.assign({}, c);
+    if (s.type === 'choice') config.layout = lookOf(c);
     if (c.options) config.options = fill(c.options, '보기');
     if (c.items) config.items = fill(c.items, '항목');
     if (s.type === 'choice') config.correct = []; // 정답 공개 전의 모습
+    if (noBig(s)) config.big = '00';
     return { id: s.id, type: s.type, question: s.question, config };
+  }
+  // 슬라이드 한 장의 축소판: 왼쪽 목록과 한눈에 보기가 같은 그림을 쓴다
+  function drawFrame(s) {
+    const view = filledView(s);
+    const isQuizQ = s.type === 'quiz' && s.config.mode === 'select';
+    return el('span', { class: 'frame' + (noBig(s) ? ' no-big' : '') }, pictured(LP.mini(view, s.type === 'content' ? '' : '질문을 입력해 주세요', { theme: pres.settings.theme, tally: isQuizQ ? null : tallyOf(s, view) })));
   }
   const thumbs = new Map(); // id → {sig, node}
   function frameOf(s) {
     const sig = pres.settings.theme + JSON.stringify([s.type, s.question, s.config]);
     const hit = thumbs.get(s.id);
     if (hit && hit.sig === sig) return hit.node;
-    const view = filledView(s);
-    const isQuizQ = s.type === 'quiz' && s.config.mode === 'select';
-    const node = el('span', { class: 'frame' }, LP.mini(view, s.type === 'content' ? '' : '질문을 입력해 주세요', { theme: pres.settings.theme, tally: isQuizQ ? null : tallyOf(s, view) }));
+    const node = drawFrame(s);
     thumbs.set(s.id, { sig, node });
     return node;
   }
@@ -674,7 +745,7 @@
         el('span', { class: 'side' }, el('span', { class: 'n', text: String(i + 1) }), icon(TYPES[s.type].icon, 14), warnDot(why)), frameOf(s));
       const item = el('div', { class: 'ed-item' + (i === sel ? ' on' : ''), oncontextmenu: (e) => {
         e.preventDefault();
-        slideMenu({ getBoundingClientRect: () => ({ bottom: e.clientY - 4, right: e.clientX + 190 }), isConnected: false }, i);
+        slideMenu({ getBoundingClientRect: () => ({ bottom: e.clientY - 4, right: e.clientX + 190 }), isConnected: false, contains: () => false }, i);
       } }, t, el('button', { class: 'ed-more', type: 'button', tabindex: i === sel ? '0' : '-1', 'aria-label': `${i + 1}번 슬라이드 메뉴`, 'aria-haspopup': 'menu', title: '복제, 옮기기, 삭제', onclick: (e) => slideMenu(e.currentTarget, i) }, icon('more', 18)));
       draggable(t, i, () => dropMark(-1));
       slidesBox.append(item);
@@ -714,7 +785,6 @@
       clear(grid);
       pres.slides.forEach((s, i) => {
         const why = problemOf(s);
-        const view = filledView(s);
         const b = el('button', { class: 'ov-card' + (i === sel ? ' on' : ''), type: 'button', 'aria-label': `${i + 1}번 슬라이드, ${typeName(s)}${why ? ', ' + why : ''}`, 'aria-current': i === sel ? 'true' : null,
           onclick: () => {
             close();
@@ -728,32 +798,55 @@
             moveSlide(i, to);
             paint(to);
           } },
-        el('span', { class: 'frame' }, LP.mini(view, s.type === 'content' ? '' : '질문을 입력해 주세요', { theme: pres.settings.theme, tally: s.type === 'quiz' && s.config.mode === 'select' ? null : tallyOf(s, view) })),
+        drawFrame(s),
         el('span', { class: 'ov-cap' }, el('b', { text: String(i + 1) }), el('span', { text: s.question || typeName(s) }), warnDot(why)));
-        draggable(b, i, () => $$('.drop-before, .drop-after', grid).forEach((n) => n.classList.remove('drop-before', 'drop-after')));
-        const after = (e) => e.clientX > b.getBoundingClientRect().left + b.offsetWidth / 2;
-        b.addEventListener('dragover', (e) => {
-          if (dragFrom < 0) return;
-          e.preventDefault();
-          $$('.drop-before, .drop-after', grid).forEach((n) => n.classList.remove('drop-before', 'drop-after'));
-          b.classList.add(after(e) ? 'drop-after' : 'drop-before');
-        });
-        b.addEventListener('drop', (e) => {
-          if (dragFrom < 0) return;
-          e.preventDefault();
-          const from = dragFrom;
-          const at = i + (after(e) ? 1 : 0);
-          dragFrom = -1;
-          const to = at > from ? at - 1 : at;
-          moveSlide(from, to);
-          paint(to);
-        });
+        draggable(b, i, () => mark(-1));
         grid.append(b);
       });
       if (focusAt !== undefined && grid.children[focusAt]) grid.children[focusAt].focus();
     };
+    // 놓일 자리: 카드 i의 앞(after면 뒤). 줄로 보여 준 그 자리에 놓인다
+    let at = -1;
+    const mark = (i, after) => {
+      at = i < 0 ? -1 : i + (after ? 1 : 0);
+      [...grid.children].forEach((n, k) => {
+        n.classList.toggle('drop-before', k === i && !after);
+        n.classList.toggle('drop-after', k === i && !!after);
+      });
+    };
+    // 카드가 아니라 대화창 안 전체가 받는다: 카드 사이 틈, 줄 끝, 마지막 줄의 빈자리에 놓아도 가장 가까운 자리로 간다.
+    // 높이로 줄을 먼저 고르고 그 줄에서 가로로 가까운 카드를 찾는다(줄 끝에 놓은 것이 윗줄이나 아랫줄로 가지 않게)
+    const over = (e) => {
+      if (dragFrom < 0) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      const box = [...grid.children].map((n) => n.getBoundingClientRect());
+      const away = (v, lo, hi) => Math.max(lo - v, v - hi, 0);
+      let i = 0;
+      box.forEach((r, k) => {
+        const row = away(e.clientY, r.top, r.bottom) - away(e.clientY, box[i].top, box[i].bottom);
+        if (row < -1 || (row < 1 && away(e.clientX, r.left, r.right) < away(e.clientX, box[i].left, box[i].right))) i = k;
+      });
+      mark(i, e.clientX > box[i].left + box[i].width / 2);
+    };
+    const drop = (e) => {
+      if (dragFrom < 0) return;
+      e.preventDefault();
+      const from = dragFrom;
+      const to = at > from ? at - 1 : at;
+      dragFrom = -1;
+      mark(-1);
+      if (to < 0) return;
+      moveSlide(from, to);
+      paint(to);
+    };
     dialogOpens();
-    modal(`슬라이드 ${pres.slides.length}장`, [el('p', { class: 'hint', text: '누르면 그 슬라이드를 열어요. 끌어서 순서를 바꿀 수 있어요.' }), grid], [], { wide: true, onOpen: (c) => (close = c) });
+    const byHand = window.matchMedia('(hover: none)').matches; // 손가락으로는 끌어 옮길 수 없다: 순서는 목록의 ⋯ 메뉴가 맡는다
+    modal(`슬라이드 ${pres.slides.length}장`, [el('p', { class: 'hint', text: '누르면 그 슬라이드를 열어요.' + (byHand ? '' : ' 끌어서 순서를 바꿀 수 있어요.') }), grid], [], { wide: true, onOpen: (c) => (close = c) });
+    const zone = grid.closest('.modal-body');
+    zone.addEventListener('dragover', over);
+    zone.addEventListener('drop', drop);
+    zone.addEventListener('dragleave', (e) => { if (!zone.contains(e.relatedTarget)) mark(-1); });
     paint(sel);
     scrollCue(grid);
     if (grid.children[sel]) grid.children[sel].scrollIntoView({ block: 'center' });
@@ -840,9 +933,16 @@
   // 무대의 아랫줄 자리(진행 점과 응답 수가 놓이는 곳)에 편집용 것을 둔다: 차트 위에 겹치지 않는다
   const cvTag = el('span', { class: 'cv-tag', text: '예시 응답으로 보는 중' });
   const cvAsk = el('span', { class: 'cv-ask hidden' }, icon('check', 15), el('span', { text: '정답인 보기의 동그라미를 눌러 주세요' }));
+  const cvLong = el('span', { class: 'cv-long hidden' }, el('span', null, el('i', { class: 'warn-dot' }), el('span')), el('span', { text: '40자 안쪽이 잘 보여요.' })); // 좁으면 뒷문장이 접힌다
   const cvAdd = el('span', { class: 'cv-add' });
-  const cvFoot = el('div', { class: 'cv-foot' }, cvAdd, cvAsk, el('span', { class: 'grow' }), cvTag);
-  const canvas = el('div', { class: 'ed-canvas' }, cvWrap, cvFoot, cvOver, cvSel);
+  const cvFoot = el('div', { class: 'cv-foot' }, cvAdd, cvAsk, el('span', { class: 'grow' }), cvLong, cvTag);
+  // 이미지를 올리는 중인 슬라이드들. 올리는 사이에 되돌리기나 다른 창의 판 불러오기로 슬라이드가 새 객체로 바뀔 수 있어서,
+  // 객체가 아니라 id를 적어 두고 다 올라온 뒤에 지금 자료에서 다시 찾는다(setImage).
+  const sending = new Set();
+  const isSending = (s) => !!s && sending.has(s.id);
+  const sendingSign = (msg) => el('span', { class: 'img-busy' }, el('span', { class: 'loading-dots', 'aria-hidden': 'true' }, el('i'), el('i'), el('i')), el('span', { text: msg || '올리는 중' }));
+  const cvBusy = el('div', { class: 'cv-busy hidden', role: 'status' });
+  const canvas = el('div', { class: 'ed-canvas' }, cvWrap, cvFoot, cvOver, cvSel, cvBusy);
   const canvasSlot = el('div', { class: 'ed-canvas-slot' }, canvas);
   // 캔버스 안의 무엇도 옆이나 아래로 밀리지 않는다: 긴 글을 칠 때 브라우저가 커서를 따라 상자를 밀어 슬라이드가 통째로 사라지던 일을 막는다
   cvWrap.addEventListener('scroll', (e) => {
@@ -863,7 +963,7 @@
   const cvFile = el('input', { type: 'file', accept: 'image/png,image/jpeg,image/gif,image/webp', class: 'hidden', tabindex: '-1', 'aria-hidden': 'true', onchange: (e) => {
     const f = e.target.files[0];
     e.target.value = '';
-    if (f && takesImage(cur())) setImage(cur().config, f);
+    if (f && takesImage(cur())) setImage(cur(), f);
   } });
   const memo = el('label', { class: 'ed-memo' }, el('span', { text: '발표자 메모' }), memoInput);
   // 무대 단위: 캔버스 너비에 맞춘 --u. 너무 작아지면(글자가 브라우저 최소 크기에 걸린다) u는 4.2px에 두고 통째로 줄인다.
@@ -877,6 +977,7 @@
     cvStage.style.setProperty('--st-key-w', '2px');
     cvStage.style.setProperty('--st-lift', '2px');
     cvStage.style.transform = k < 0.999 ? `scale(${k.toFixed(5)})` : '';
+    cvStage.style.setProperty('--over', Math.max(0, (W * 0.5625 - canvas.clientHeight) / k).toFixed(3) + 'px'); // 1px이 안 되는 자투리: 테두리를 덮지 않게 뺀다
     canvas.style.setProperty('--cu', (W / 177.78).toFixed(4) + 'px');
     canvas.style.setProperty('--px', (1 / k).toFixed(4) + 'px'); // 무대 안에서 화면의 1px (줄여 그린 만큼 되돌린 값)
   }
@@ -884,8 +985,14 @@
   // 캔버스를 작업대의 너비와 높이 모두에 맞춘다(메모가 가려지지 않게).
   function fitBench() {
     if (!canvasSlot.isConnected) return;
+    // 높이가 정수로 떨어지지 않으면 슬라이드와 아래 테두리 사이에 흐린 줄이 비친다
+    const snapH = () => {
+      canvas.style.height = Math.floor((canvas.clientWidth * 9) / 16) + 'px';
+      fitUnit();
+    };
     if (narrow.matches) {
       canvas.style.width = '';
+      snapH();
       return;
     }
     const cs = getComputedStyle(bench);
@@ -897,6 +1004,7 @@
     const out = fit(H) < 660;
     canvasSlot.classList.toggle('foot-out', out);
     canvas.style.width = fit(out ? H - 42 : H) - 4 + 'px'; // 테두리 두 줄을 뺀 안쪽이 16:9
+    snapH();
   }
   let drawTimer = 0;
   const drawSoon = () => {
@@ -920,14 +1028,12 @@
     const a = document.activeElement;
     return !!(a && a.classList && a.classList.contains('cv-edit') && cvStage.contains(a));
   };
-  if (document.fonts && document.fonts.addEventListener) {
-    document.fonts.addEventListener('loadingdone', () => setTimeout(() => {
-      if (editing()) {
-        cvDirty = true;
-        layoutOver();
-      } else drawSoon();
-    }, 200));
-  }
+  LP.onFonts(() => setTimeout(() => {
+    if (editing()) {
+      cvDirty = true;
+      layoutOver();
+    } else drawSoon();
+  }, 200));
 
   // ----- 그 자리에서 고치는 글상자 -----
   // 글을 담은 상자(hold)는 무대와 똑같이 줄 수를 자른다. 그 안의 글(node)만 고칠 수 있고, 고치는 동안에는 상자의 자리는 그대로 둔 채
@@ -944,9 +1050,24 @@
   }
   const holdOf = (node) => node.parentNode;
   const isEdit = (n) => !!(n && n.classList && n.classList.contains('cv-edit') && cvStage.contains(n));
+  const spreads = (h) => isOption(h) && !h.closest('.vz-tile, .vz-ct');
   // 무대에서 보이는 높이를 재어 상자를 그 높이로 묶고, 글은 다 펼친다
   function openHold(node) {
     const h = holdOf(node);
+    // 차트의 보기는 칸이 좁다: 칸은 들어올 때의 크기로 묶어 막대가 움직이지 않게 하고, 글은 표의 칸처럼 옆으로 펼쳐 얹는다.
+    // 글이 길면 다 쓴 다음에 막대가 눕거나 글자가 작아지므로, 잘릴지는 그때 말한다(퀴즈 타일은 바로 맞춰 그려서 지금 안다)
+    if (spreads(h)) {
+      if (!h.classList.contains('is-wide')) {
+        const was = h.getBoundingClientRect();
+        Object.assign(h.style, { width: h.offsetWidth + 'px', height: h.offsetHeight + 'px' });
+        h.classList.add('is-open', 'is-wide');
+        const now = h.getBoundingClientRect();
+        if (Math.abs(now.height - was.height) > 1) Object.assign(h.style, { width: h.offsetWidth * (was.width / now.width) + 'px', height: h.offsetHeight * (was.height / now.height) + 'px' }); // 차트가 통째로 줄여 그려졌을 때(zoom)
+      }
+      node._seen = Infinity;
+      keepInside(node);
+      return;
+    }
     h.classList.remove('is-open', 'is-cut');
     h.style.height = '';
     if (cv.box && cv.box.contains(h) && Viz.fitTiles) Viz.fitTiles(cv.box); // 퀴즈 타일은 가장 긴 보기에 맞춰 글자 크기를 함께 바꾼다
@@ -959,11 +1080,25 @@
     h.classList.toggle('is-cut', node.getBoundingClientRect().height - seen > 4); // 잘리는 글은 무대가 줄을 고르게 나누지 않는다(text-wrap)
     node.style.setProperty('--seen', Math.min(100, (seen / Math.max(1, node.getBoundingClientRect().height)) * 100).toFixed(2) + '%');
   }
+  // 길어진 글이 슬라이드 밖이나 아랫줄의 단추 위로 나가지 않게, 나간 만큼 안으로 당긴다
+  function keepInside(node) {
+    node.style.setProperty('--dx', '0px');
+    node.style.setProperty('--dy', '0px');
+    const c = cvOver.getBoundingClientRect();
+    const f = cvFoot.getBoundingClientRect();
+    const r = node.getBoundingClientRect();
+    const k = c.width / Math.max(1, cvStage.offsetWidth);
+    const pad = (c.width / 177.78) * 5;
+    const low = f.height && f.top < c.bottom ? f.top - 4 : c.bottom - 8;
+    const dx = Math.max(0, c.left + pad - r.left) - Math.max(0, r.right - c.right + pad);
+    node.style.setProperty('--dx', dx / k + 'px');
+    node.style.setProperty('--dy', -Math.max(0, r.bottom - low) / k + 'px');
+  }
   function shutHold(node) {
     const h = holdOf(node);
     if (!h) return;
-    h.classList.remove('is-open', 'is-cut');
-    h.style.height = '';
+    h.classList.remove('is-open', 'is-cut', 'is-wide');
+    h.style.width = h.style.height = '';
   }
   const josa = (word, a, b) => word + ((word.charCodeAt(word.length - 1) - 0xac00) % 28 ? a : b);
   const limitOf = (o) => o.max || 200;
@@ -1057,6 +1192,7 @@
     if (o.key === 'q' && cv.q && cv.q.contains(n)) cv.q.className = 'cv-q disp cv-hold' + LP.questionTier(t);
     openHold(n);
     layoutOver();
+    paintLong(cur());
   });
   cvStage.addEventListener('keydown', (e) => {
     const n = e.target.closest && e.target.closest('.cv-edit');
@@ -1106,8 +1242,25 @@
   cvStage.addEventListener('drop', (e) => {
     if (e.target.closest && e.target.closest('.cv-edit') && !(e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length)) e.preventDefault();
   });
+  // 글의 어느 글자를 눌렀는지(글의 처음부터 센 차례)
+  function charAt(node, x, y) {
+    const p = document.caretPositionFromPoint ? document.caretPositionFromPoint(x, y) : null;
+    const r = !p && document.caretRangeFromPoint ? document.caretRangeFromPoint(x, y) : null;
+    const text = p ? p.offsetNode : r && r.startContainer;
+    return text && text === node.firstChild ? (p ? p.offset : r.startOffset) : null;
+  }
   // 글상자 바깥(타일, 막대, 질문 옆 빈 곳)을 눌러도 그 글을 고치기 시작한다
   cvStage.addEventListener('mousedown', (e) => {
+    const t = !e.button && e.target.closest('.cv-edit');
+    if (t && t !== document.activeElement && spreads(holdOf(t)) && t.getClientRects().length > 1) {
+      // 여러 줄이던 이름은 펼쳐지면서 줄이 바뀐다: 누른 글자를 먼저 알아 두었다가 펼친 다음 그 앞에 커서를 둔다
+      const at = charAt(t, e.clientX, e.clientY);
+      if (at !== null) {
+        e.preventDefault();
+        focusEdit(t.dataset.ek, at);
+      }
+      return;
+    }
     if (e.button || e.target.closest('.cv-edit, button, .cv-upload')) return;
     const hold = e.target.closest('.cv-hold');
     const k = hold ? -1 : cv.parts.findIndex((p) => p && p.hits && p.hits.some((x) => x && x.contains(e.target)));
@@ -1166,6 +1319,7 @@
     Object.assign(cvSel.style, { left: r.left - c.left - px + 'px', top: r.top - c.top - py + 'px', width: r.width + px * 2 + 'px', height: r.height + py * 2 + 'px' });
     cvSel.style.setProperty('--cut', n._seen + py + 'px');
     cvSel.classList.toggle('is-over', over);
+    cvSel.classList.toggle('is-low', r.bottom + 32 > cvFoot.getBoundingClientRect().top); // 아랫줄에 닿으면 글자 수를 위에 단다
     cvSel.classList.toggle('is-right', r.right - c.left > c.width - 220);
     const len = n.textContent.length;
     const max = limitOf(n._ed);
@@ -1185,6 +1339,26 @@
       cutDots.set(h, cvOver.appendChild(el('i', { class: 'cv-cutdot', title: '큰 화면에서 뒤가 잘려요' })));
     }
     refreshWhy();
+  }
+  // 보기가 길면 큰 화면은 글자를 줄여 그린다(다섯 개부터는 40자, 그보다 적으면 60자를 넘을 때). 글을 치는 동안에도 보이게 슬라이드 아랫줄에서 말하고,
+  // 좁은 창에서는 보기를 시트에서 고치니 그 목록 아래에서도 말한다
+  const isOption = (h) => /^o\d/.test((h.firstChild && h.firstChild.dataset.ek) || '');
+  function tooLong(s) {
+    const L = s.type !== 'content' && listOf(s);
+    return !!L && L.arr.some((x) => x.length > (L.arr.filter(Boolean).length >= 5 ? 40 : 60));
+  }
+  const longWords = (s) => `${josa(listOf(s).noun, '이', '가')} 길어 ${[...cutDots.keys()].some(isOption) ? '뒤쪽이 큰 화면에서 잘려요.' : '큰 화면에서 글자가 작아져요.'}`;
+  function paintLong(s) {
+    const on = tooLong(s);
+    if (on) cvLong.firstChild.lastChild.textContent = longWords(s);
+    const ask = !cvAsk.classList.contains('hidden'); // 정답부터 고르고, 그다음에 길이를 말한다
+    cvLong.classList.toggle('hidden', !on || ask);
+    cvTag.classList.toggle('hidden', on || ask || !cv.sample);
+    const low = panel.querySelector('.long-hint');
+    if (low) {
+      low.classList.toggle('hidden', !on);
+      if (on) low.textContent = `${longWords(s)} 40자 안쪽이 잘 보여요.`;
+    }
   }
 
   // ----- 목록 다루기(보기 · 항목 · 목록 줄): 캔버스와 좁은 화면의 입력란이 함께 쓴다 -----
@@ -1361,6 +1535,15 @@
       const r = cv.area.frame.getBoundingClientRect();
       Object.assign(cv.area.node.style, { left: r.left - c.left + 'px', top: r.top - c.top + 'px', width: r.width + 'px', height: r.height + 'px' });
     }
+    // 펼쳐진 글 아래에 깔리는 단추는 감춘다(같은 일을 위쪽 줄에서도 할 수 있다)
+    const a = document.activeElement;
+    const open = isEdit(a) && a.getBoundingClientRect();
+    if (open) {
+      for (const b of cvOver.querySelectorAll('.cv-ctl > button')) {
+        const r = b.getBoundingClientRect();
+        if (r.width && r.left < open.right - 2 && r.right > open.left + 2 && r.top < open.bottom - 2 && r.bottom > open.top + 2) b.classList.add('is-out');
+      }
+    }
     for (const [h, d] of cutDots) {
       const r = h.getBoundingClientRect();
       d.style.left = r.right - c.left + 3 + 'px';
@@ -1418,7 +1601,6 @@
     const ask = !!(L && L.mark && !L.arr.some((_, i) => L.mark.has(i)));
     cvOver.classList.toggle('is-ask', ask);
     cvAsk.classList.toggle('hidden', !ask);
-    if (ask) cvTag.classList.add('hidden');
     // 내용 슬라이드: 제목·설명·인용·큰 숫자를 그 자리에서 고친다
     if (s.type === 'content') {
       const set = (k) => (t) => { c[k] = t; };
@@ -1441,8 +1623,9 @@
       noimg.setAttribute('role', 'button');
       noimg.tabIndex = 0;
       put(clear(noimg), icon('image', 24), el('b', { text: '이미지 올리기' }), el('span', { text: '눌러서 고르거나 여기에 끌어다 놓아 주세요' }));
-      noimg.onclick = () => cvFile.click();
-      noimg.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); cvFile.click(); } };
+      const pick = () => { if (!isSending(s)) cvFile.click(); };
+      noimg.onclick = pick;
+      noimg.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(); } };
     }
     // 이미지에 핀 꽂기: 캔버스의 이미지 위에서 끌어 정답 영역을 그린다
     if (s.type === 'pin' && c.imageId) {
@@ -1493,12 +1676,11 @@
   // 캔버스에 넘길 슬라이드. 목록이 있는 유형은 설정을 그대로 넘겨(빈 보기는 빈 글상자), 글꼴이 늦게 와 다시 그려져도 치던 글이 남는다.
   function canvasView(s) {
     const c = s.config;
-    if (s.type !== 'content') return { id: s.id, type: s.type, question: s.question, config: c };
+    if (s.type !== 'content') return { id: s.id, type: s.type, question: s.question, config: s.type === 'choice' ? Object.assign({}, c, { layout: lookOf(c) }) : c };
     const L = c.layout;
     const body = L === 'bullets' ? (c.body || '').split('\n').map((x) => x.trim() || ZW).join('\n') : L === 'quote' ? c.body || s.question || ZW : L === 'join' ? '' : c.body || ZW;
     return { id: s.id, type: s.type, question: s.question, config: Object.assign({}, c, { body, big: c.big || ZW }) };
   }
-  const joinSample = () => el('div', { class: 'cv-join' }, el('div', { class: 'cv-join-qr' }, qrSvg(location.origin + '/', { margin: 0 })), el('div', null, el('p', { text: `${location.host} 에서` }), el('b', { text: '123 456' }), el('span', { text: '발표를 시작하면 진짜 참여 코드와 QR이 나와요' })));
 
   // 무대의 타이머 줄(present.css의 .st-clockwrap과 같은 크기). 제한 시간을 바꾸면 큰 화면에서 어떻게 보이는지 바로 보인다
   const secText = (n) => (n >= 60 ? `${Math.floor(n / 60)}:${String(n % 60).padStart(2, '0')}` : String(n));
@@ -1509,14 +1691,16 @@
     cancelAnimationFrame(drawTimer);
     const s = cur();
     if (!s || !canvas.isConnected) return;
-    // 고치던 자리 기억
+    // 고치던 자리 기억: 글상자, 또는 보기 옆의 정답 동그라미(키보드로 다니는 사람에게는 지우기 단추도)
     const a = document.activeElement;
     const keep = isEdit(a) ? { key: a.dataset.ek, at: caretOf(a) } : null;
+    const onCtl = cvOver.contains(a) && a.matches('.mark, :focus-visible') ? $$('button', cvOver).indexOf(a) : -1;
     cvDirty = false;
     fitUnit();
     const c = s.config;
     cvWrap.className = 'mini-wrap theme-' + LP.themeOf(pres.settings.theme);
     cvStage.dataset.room = LP.roomOf(s.type);
+    canvas.style.backgroundColor = getComputedStyle(cvStage).backgroundColor; // 반 픽셀짜리 가장자리에 테두리 색이 비치지 않게
     clear(cvStage);
     cv.title = el('span', { text: pres.title || '제목 없는 발표' });
     if (!cv.ticket) cv.ticket = el('div', { class: 'cv-ticket', 'aria-hidden': 'true' }, el('div', null, el('span', { text: location.host }), el('b', { text: '123 456' })), el('div', { class: 'cv-qr' }, qrSvg(location.origin + '/', { margin: 0 })));
@@ -1552,7 +1736,7 @@
         } else {
           const t = tallyOf(s, s.type === 'content' ? view : filledView(s));
           sample = !!t;
-          Viz.draw(cv.box, view, t, { fit: true, mini: true, reveal: false, join: joinSample, noAutoRedraw: true });
+          Viz.draw(cv.box, view, t, { fit: true, mini: true, reveal: false, noAutoRedraw: true });
         }
       }
     } catch (err) {
@@ -1560,9 +1744,13 @@
     }
     // viz.js는 글꼴이 늦게 오면 그림을 스스로 다시 그리는데, 캔버스에서는 그 일을 위(loadingdone)에서 직접 하므로 noAutoRedraw로 꺼 두었다:
     // 치는 도중에 차트가 통째로 다시 지어지면(보기가 길어져 막대가 눕는 순간 등) 글상자와 커서가 사라진다.
-    cvTag.classList.toggle('hidden', !sample);
+    cv.sample = sample;
     decorate(s);
+    paintLong(s);
+    paintSending();
     if (keep) focusEdit(keep.key, keep.at);
+    const ctl = onCtl >= 0 && $$('button', cvOver)[onCtl];
+    if (ctl) ctl.focus({ preventScroll: true });
   }
   // 이미지 파일을 캔버스에 끌어다 놓으면 그 슬라이드의 이미지가 된다
   const hasFiles = (e) => !!(e.dataTransfer && [...(e.dataTransfer.types || [])].includes('Files'));
@@ -1575,33 +1763,45 @@
   canvas.addEventListener('dragleave', () => canvas.classList.remove('is-drop'));
   canvas.addEventListener('drop', (e) => {
     canvas.classList.remove('is-drop');
-    const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
-    if (f && takesImage(cur())) setImage(cur().config, f);
+    if (takesImage(cur())) dropFiles(cur(), e);
   });
+  // 하나를 놓으면 이 슬라이드의 이미지가 되고, 여러 장을 놓으면 장마다 슬라이드가 하나씩 생긴다
+  function dropFiles(s, e) {
+    const list = [...((e.dataTransfer && e.dataTransfer.files) || [])];
+    if (list.length > 1) importImages(list);
+    else if (list.length) setImage(s, list[0]);
+  }
 
   // ----- 캔버스 위쪽 줄: 유형 · 몇 번째 · 지금 할 일(또는 고르고 있는 보기에 할 일) · 복제 · 삭제 -----
   const mid = el('div', { class: 'ed-mid' });
   let midKey = '';
   let ctx = -1; // 글을 고치고 있는 보기의 차례
-  // 비어 있는 곳으로 커서를 데려간다
+  // 무엇이 빠졌는지(problemOf) → 패널의 어느 칸인지. 슬라이드 위에서 고치는 것은 좁은 창에서만 이 표를 쓴다
+  const FIX_AT = [[/^질문/, '.q-area'], [/^큰 숫자/, '[aria-label="큰 숫자"]'], [/^(보기|항목)/, '.opt-list input'], [/^이미지/, '.img-drop button'], [/^정답을 골라/, '.opt-list .mark'], [/^정답으로/, '.opt-list input'],
+    [/^최댓값/, '[aria-label="최댓값"]'], [/^눈금/, '[aria-label="눈금 간격"]'], [/^정답이/, '[aria-label="정답"]'], [/./, 'textarea, input[type=text]']];
+  // 채울 곳으로 커서를 데려간다: 넓은 창에서는 슬라이드 위의 글상자나 오른쪽 칸, 좁은 창에서는 시트를 열어 그 칸으로
   function fixHere() {
     const s = cur();
     const why = s && problemOf(s);
-    if (!why) return;
-    const gap = [...cvStage.querySelectorAll('.cv-edit')].filter((n) => !n.textContent);
-    if (/질문/.test(why)) focusEdit('q');
-    else if (/^(보기|항목)/.test(why)) focusEdit((gap.find((n) => /^o/.test(n.dataset.ek)) || { dataset: { ek: 'o0' } }).dataset.ek);
-    else if (/이미지/.test(why)) (cvStage.querySelector('.cv-upload') || cvFile).focus();
-    else if (/정답을 골라/.test(why)) {
+    if (narrow.matches) openSheet();
+    if (!why) return focusQuestion();
+    if (!narrow.matches && /^질문/.test(why)) return focusEdit('q');
+    if (!narrow.matches && /^큰 숫자/.test(why)) return focusEdit('big');
+    if (!narrow.matches && /^(보기|항목)/.test(why)) return focusEdit(([...cvStage.querySelectorAll('.cv-edit[data-ek^="o"]')].find((n) => !n.textContent) || { dataset: { ek: 'o0' } }).dataset.ek);
+    if (!narrow.matches && /^이미지/.test(why)) return (cvStage.querySelector('.cv-upload') || cvFile).focus();
+    if (!narrow.matches && /^정답을 골라/.test(why)) {
       cvAsk.classList.remove('is-nudge');
       void cvAsk.offsetWidth;
       cvAsk.classList.add('is-nudge');
       const m = cvOver.querySelector('.mark');
-      if (m) m.focus();
-    } else if (/정답|최댓값/.test(why)) {
-      const at = panel.querySelector(/최댓값/.test(why) ? '[aria-label="최댓값"]' : /범위/.test(why) ? '[aria-label="정답"]' : '.opt-list input');
-      if (at) at.focus();
-    } else focusQuestion();
+      return m && m.focus();
+    }
+    if (!narrow.matches && /^내용/.test(why)) return focusQuestion();
+    const fields = $$(FIX_AT.find(([re]) => re.test(why))[1], panel);
+    const to = fields.find((n) => n.value === '') || fields[0];
+    if (!to) return undefined;
+    to.scrollIntoView({ block: 'center' });
+    return to.focus({ preventScroll: true });
   }
   function paintMid() {
     const s = cur();
@@ -1611,7 +1811,7 @@
     const why = problemOf(s);
     const on = ctx >= 0 && !phone.matches;
     const marked = on && L.mark && L.mark.has(ctx);
-    const cuts = on || why ? [] : [...new Set([...cutDots.keys()].map((h) => h.firstChild._ed && h.firstChild._ed.label))].filter(Boolean);
+    const cuts = on || why ? [] : [...new Set([...cutDots.keys()].filter((h) => !(tooLong(s) && isOption(h))).map((h) => h.firstChild._ed && h.firstChild._ed.label))].filter(Boolean);
     const key = JSON.stringify([s.id, s.type, ctx, why, cuts, marked, L && L.arr.length, !!(L && L.mark), !!s.config.imageId]);
     if (key === midKey && mid.firstChild) return;
     midKey = key;
@@ -1626,7 +1826,7 @@
         b('x', '지우기', L.arr.length > L.min ? `${L.noun} ${i + 1} 지우기` : `${josa(L.noun, '은', '는')} ${L.min}개보다 적을 수 없어요`, () => optRemove(i), L.arr.length <= L.min)));
     } else if (why) put(mid, el('button', { class: 'why', type: 'button', title: '채울 곳으로 가기', onclick: fixHere }, el('i', { class: 'warn-dot' }), el('span', { text: why })));
     else if (cuts.length) put(mid, el('span', { class: 'cut-line', title: '줄여 쓰면 큰 화면에 모두 보여요' }, el('i', { class: 'warn-dot' }), el('span', { text: `${cuts.length > 2 ? cuts.slice(0, 2).join(', ') + ` 등 ${cuts.length}곳` : cuts.join(', ')}의 뒤쪽은 큰 화면에서 잘려요` })));
-    else put(mid, el('span', { class: 'hint-line', text: s.type === 'pin' && s.config.imageId ? '이미지 위를 끌어 정답 영역을 그려 보세요' : s.type === 'qna' || s.type === 'wordcloud' || s.type === 'open' ? '질문을 눌러 바로 고쳐 보세요' : s.type === 'content' && s.config.layout === 'join' ? '' : '글자를 눌러 바로 고쳐 보세요' }));
+    else put(mid, el('span', { class: 'hint-line', text: s.type === 'pin' && s.config.imageId ? '이미지 위를 끌어 정답 영역을 그려 보세요' : s.type === 'qna' || s.type === 'wordcloud' || s.type === 'open' ? '질문을 눌러 바로 고쳐 보세요' : s.type === 'content' && s.config.layout === 'join' ? '발표를 시작하면 진짜 참여 코드와 QR이 나와요' : '글자를 눌러 바로 고쳐 보세요' }));
   }
   function paintCtx() {
     const a = document.activeElement;
@@ -1676,6 +1876,7 @@
     refreshWhy();
     if (!s) return;
     put(panel, sections(s));
+    paintLong(s);
     if (keepAt >= 0) {
       const again = $$(FOCUSABLE, panel)[keepAt];
       if (again) {
@@ -1706,7 +1907,7 @@
   const sub = (label, ...kids) => el('div', { class: 'ed-sub', role: 'group', 'aria-label': label }, el('span', { class: 'ed-sub-l', text: label }), kids);
   const hint = (text) => el('p', { class: 'hint', text });
   const sw = (label, help, value, onchange, o) => el('label', { class: 'switch' }, el('input', { type: 'checkbox', checked: value, disabled: o && o.disabled, onchange: (e) => { before(); onchange(e.target.checked); changed(); } }), el('span', { class: 'track' }), el('span', { class: 'label' }, label, help ? el('small', { text: help }) : null));
-  const seg = (options, value, onpick, cls) => roving(el('div', { class: 'seg' + (cls ? ' ' + cls : ''), role: 'radiogroup' }, options.map(([v, label, pic]) => el('button', { class: v === value ? 'on' : '', type: 'button', role: 'radio', 'aria-checked': v === value ? 'true' : 'false', tabindex: v === value || (value === undefined && v === options[0][0]) ? '0' : '-1', onclick: () => { if (v === value) return; before(); onpick(v); changed(); } }, pic ? svgPic(pic) : null, el('span', { text: label })))));
+  const seg = (options, value, onpick, cls) => roving(el('div', { class: 'seg' + (cls ? ' ' + cls : ''), role: 'radiogroup' }, options.map(([v, label, pic, off]) => el('button', { class: v === value ? 'on' : '', type: 'button', role: 'radio', disabled: !!off, 'aria-checked': v === value ? 'true' : 'false', tabindex: v === value || (value === undefined && v === options[0][0]) ? '0' : '-1', onclick: () => { if (v === value) return; before(); onpick(v); changed(); } }, pic ? svgPic(pic) : null, el('span', { text: label })))));
   const looks = (options, value, onpick) => seg(options, value, onpick, 'looks' + (options.length > 4 ? ' many' : ''));
   // 글 입력: 치는 동안 저장하고 캔버스를 곧 다시 그린다
   const text = (value, attrs, oninput) => el('input', Object.assign({ type: 'text', value: value || '' }, attrs, { oninput: (e) => { oninput(e.target.value); typed(); drawSoon(); } }));
@@ -1765,6 +1966,7 @@
       const want = inputs[at === undefined ? inputs.length - 1 : at];
       if (want) want.focus();
     };
+    if (!arr.length) arr.push(''); // 적을 칸이 하나는 늘 있다
     arr.forEach((v, i) => {
       const marked = o.mark && o.mark.has(i);
       box.append(el('div', { class: 'opt-row' },
@@ -1813,37 +2015,98 @@
   }
 
   // ----- 이미지 -----
+  const IMG_BYTES = 3 * 1024 * 1024; // 서버가 받는 크기
+  const IMG_SIDE = 1920; // 큰 화면을 꽉 채워도 또렷한 길이
+  // 휴대폰 사진은 한 장이 3MB를 쉽게 넘는다. 올리기 전에 긴 쪽을 1920px로 줄이고, 눕혀 찍은 사진은 바로 세운다(<img>는 EXIF 방향대로 그려진다).
+  // PNG와 WebP는 투명한 곳이 남게 WebP로 줄인다. 움직이는 GIF와 이미 작은 그림은 손대지 않는다.
+  async function shrink(file) {
+    if (file.type === 'image/gif') {
+      if (file.size > IMG_BYTES) throw new Error('GIF는 3MB까지 올릴 수 있어요.');
+      return file;
+    }
+    const url = URL.createObjectURL(file);
+    try {
+      const img = el('img', { src: url });
+      await img.decode().catch(() => { throw new Error('열 수 없는 이미지예요. 다른 파일로 올려 주세요.'); });
+      const long = Math.max(img.naturalWidth, img.naturalHeight);
+      if (long <= IMG_SIDE && file.size <= 1024 * 1024) return file;
+      // WebP를 만들지 못하는 브라우저는 PNG를 돌려주어 클 수 있다: 들어갈 때까지 조금씩 더 줄인다
+      for (let side = Math.min(long, IMG_SIDE); side > 400; side = Math.round(side * 0.75)) {
+        const sheet = el('canvas', { width: Math.max(1, Math.round((img.naturalWidth * side) / long)), height: Math.max(1, Math.round((img.naturalHeight * side) / long)) });
+        const g = sheet.getContext('2d');
+        g.imageSmoothingQuality = 'high';
+        g.drawImage(img, 0, 0, sheet.width, sheet.height);
+        const blob = await new Promise((done) => sheet.toBlob(done, file.type === 'image/jpeg' ? 'image/jpeg' : 'image/webp', 0.88));
+        if (blob && blob.size <= IMG_BYTES) return long <= IMG_SIDE && file.size <= Math.min(blob.size, IMG_BYTES) ? file : blob;
+      }
+      throw new Error('이미지가 너무 커요. 줄여서 다시 올려 주세요.');
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
   async function upload(file) {
     if (!/^image\/(png|jpeg|gif|webp)$/.test(file.type)) throw new Error('PNG, JPG, GIF, WebP 이미지만 올릴 수 있어요.');
-    if (file.size > 3 * 1024 * 1024) throw new Error('이미지는 3MB 이하만 올릴 수 있어요.');
-    const r = await api('POST', '/api/images', file, { raw: true, headers: { 'Content-Type': file.type } });
+    const body = await shrink(file);
+    const r = await api('POST', '/api/images', body, { raw: true, headers: { 'Content-Type': body.type } });
     return r.id;
   }
-  async function setImage(c, file) {
+  // '올리는 중'은 이미지가 들어갈 자리마다 나온다: 캔버스에서는 그림(또는 빈 칸) 위, 패널에서는 이미지 칸. 캐릭터는 얼굴을 가리지 않게 발치에 둔다
+  function paintSending() {
+    const on = isSending(cur());
+    $$('.img-drop').forEach((n) => {
+      n.classList.toggle('is-busy', on);
+      $$('button', n).forEach((b) => { b.disabled = on; });
+    });
+    if (on !== !!cvBusy.firstChild) put(clear(cvBusy), on ? sendingSign() : null);
+    cvBusy.classList.toggle('hidden', !on);
+    const empty = cvStage.querySelector('.cv-upload');
+    if (empty) empty.classList.toggle('is-busy', on);
+    if (!on) return;
+    const c = canvas.getBoundingClientRect();
+    const host = cvStage.querySelector('.vz-hostfig');
+    const r = (host || cvStage.querySelector('.cv-upload, .vz-pin-frame, .vz-ct-img, .ct-image img') || canvas).getBoundingClientRect();
+    cvBusy.style.left = r.left - c.left + r.width / 2 + 'px';
+    cvBusy.style.top = r.top - c.top + r.height * (host ? 0.94 : 0.5) + 'px';
+  }
+  async function setImage(s, file) {
+    const { id } = s;
+    if (sending.has(id)) return;
+    sending.add(id);
+    paintSending();
     try {
       const imageId = await upload(file);
+      const to = pres.slides.find((x) => x.id === id);
+      if (!to || !('imageId' in to.config)) throw new Error('슬라이드가 바뀌어서 이미지를 넣지 못했어요.');
+      sending.delete(id);
       before();
-      c.imageId = imageId;
-      if ('correct' in c && c.correct && typeof c.correct === 'object' && !Array.isArray(c.correct)) c.correct = null;
-      changed();
+      to.config.imageId = imageId;
+      if (to.type === 'pin') to.config.correct = null; // 정답 영역은 앞의 이미지에 그린 것이다
+      changed({ rail: to !== cur() });
     } catch (err) {
+      sending.delete(id);
+      paintSending();
       toast(err.message, true);
     }
   }
-  function imagePicker(c) {
-    const file = el('input', { type: 'file', accept: 'image/png,image/jpeg,image/gif,image/webp', class: 'hidden', 'aria-hidden': 'true', tabindex: '-1', onchange: (e) => { if (e.target.files[0]) setImage(c, e.target.files[0]); } });
-    const zone = el('div', { class: 'img-drop' + (c.imageId ? ' has' : '') },
+  function imagePicker(s) {
+    const c = s.config;
+    const file = el('input', { type: 'file', accept: 'image/png,image/jpeg,image/gif,image/webp', class: 'hidden', 'aria-hidden': 'true', tabindex: '-1', onchange: (e) => {
+      const f = e.target.files[0];
+      e.target.value = ''; // 같은 파일을 다시 골라도 알아채게
+      if (f) setImage(s, f);
+    } });
+    const busy = isSending(s);
+    const zone = el('div', { class: 'img-drop' + (c.imageId ? ' has' : '') + (busy ? ' is-busy' : '') },
       c.imageId ? null : el('span', { class: 'img-drop-ic' }, icon('image', 24)),
       el('div', { class: 'img-drop-act' },
-        el('button', { class: 'btn sm', type: 'button', onclick: () => file.click() }, c.imageId ? '다른 이미지로 바꾸기' : '이미지 올리기'),
-        c.imageId ? el('button', { class: 'btn sm quiet', type: 'button', text: '빼기', onclick: () => { before(); c.imageId = null; if (c.correct && !Array.isArray(c.correct)) c.correct = null; changed(); } }) : null),
-      c.imageId ? null : el('small', { text: '여기나 캔버스에 끌어다 놓아도 돼요 · 3MB 이하' }), file);
+        el('button', { class: 'btn sm', type: 'button', disabled: busy, onclick: () => file.click() }, c.imageId ? '다른 이미지로 바꾸기' : '이미지 올리기'),
+        c.imageId ? el('button', { class: 'btn sm quiet', type: 'button', text: '빼기', disabled: busy, onclick: () => { before(); c.imageId = null; if (c.correct && !Array.isArray(c.correct)) c.correct = null; changed(); } }) : null),
+      c.imageId ? null : el('small', { text: '여기나 슬라이드 위에 끌어다 놓아도 돼요' }), sendingSign(), file);
     zone.addEventListener('dragover', (e) => { if (hasFiles(e)) zone.classList.add('is-drop'); });
     zone.addEventListener('dragleave', () => zone.classList.remove('is-drop'));
     zone.addEventListener('drop', (e) => {
       zone.classList.remove('is-drop');
-      const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
-      if (f) setImage(c, f);
+      dropFiles(s, e);
     });
     return zone;
   }
@@ -1855,7 +2118,7 @@
     grid: '항목마다 가로축과 세로축의 점수를 매겨 평면에 놓아요.', pin: '이미지에서 한 곳을 짚어요.', number: '숫자 하나를 골라 평균과 분포를 봐요.',
     qna: '질문을 올리고 서로 공감을 눌러요. 공감이 많은 질문이 위로 올라와요.',
   };
-  const about = (s) => (s.type === 'quiz' ? (s.config.mode === 'type' ? '답을 직접 써서 맞히고 점수를 겨뤄요.' : '보기에서 정답을 골라 점수를 겨뤄요.') : s.type === 'content' ? `${(CONTENT_LAYOUTS.find((x) => x[0] === s.config.layout) || [])[2] || ''}. 응답은 받지 않아요.` : ABOUT[s.type]);
+  const about = (s) => (s.type === 'quiz' ? (s.config.mode === 'type' ? '답을 직접 써서 맞히고 점수를 겨뤄요.' : '보기에서 정답을 골라 점수를 겨뤄요.') : s.type === 'content' ? `${(LAYOUT_SHOWS[s.config.layout] || LAYOUT_SHOWS.heading)[0]}. 응답은 받지 않아요.` : ABOUT[s.type]);
   // 정답 고르기: 보기 번호 단추. 캔버스의 동그라미와 같은 일을 하지만 늘 크고, 줄이 많아도 누르기 쉽다
   function rightPick(s, L) {
     if (narrow.matches) return null; // 시트에서는 바로 위 보기 목록의 동그라미로 고른다
@@ -1872,7 +2135,7 @@
     if (narrow.matches) {
       const own = Viz.ownsTitle(s);
       if (!own || c.layout === 'heading') out.push(group(s.type === 'content' ? '제목' : '질문', area(s.question, { class: 'q-area', rows: '2', maxlength: '200', placeholder: s.type === 'content' ? '제목을 입력해 주세요' : '질문을 입력해 주세요', 'aria-label': s.type === 'content' ? '제목' : '질문' }, (v) => { s.question = v.replace(/\n/g, ' '); })));
-      if (L) out.push(group(L.noun, listEditor(L.arr, L), L.mark ? hint(L.arr.some((_, i) => L.mark.has(i)) ? '초록 동그라미가 정답이에요.' : '정답인 보기의 동그라미를 눌러 주세요.') : null));
+      if (L) out.push(group(L.noun, listEditor(L.arr, L), el('p', { class: 'hint long-hint hidden' }), L.mark ? hint(L.arr.some((_, i) => L.mark.has(i)) ? '초록 동그라미가 정답이에요.' : '정답인 보기의 동그라미를 눌러 주세요.') : null));
       if (s.type === 'content' && !L && c.layout !== 'join') {
         if (c.layout === 'number') out.push(group('큰 숫자', text(c.big, { maxlength: '14', placeholder: '87%', 'aria-label': '큰 숫자' }, (v) => { c.big = v; })));
         const name = c.layout === 'quote' ? '인용문' : c.layout === 'image' ? '이미지 설명' : c.layout === 'paragraph' ? '본문' : '설명';
@@ -1888,25 +2151,36 @@
     const c = s.config;
     switch (s.type) {
       case 'choice':
-        return group('결과 모양', looks([['bars', '막대', 'bars'], ['donut', '도넛', 'donut'], ['pie', '파이', 'pie'], ['dots', '점', 'dots']], c.layout, (v) => { c.layout = v; }),
-          (c.layout === 'donut' || c.layout === 'pie') && c.options.length > 6 ? hint('보기가 6개를 넘으면 막대로 보여 줘요.') : null,
+        return group('결과 모양', looks([['bars', '막대', 'bars'], ['donut', '도넛', 'donut'], ['pie', '파이', 'pie'], ['dots', '점', 'dots']].map(([v, label, pic]) => [v, label, pic, isRing(v) && noRing(c)]), lookOf(c), (v) => { c.layout = v; }),
+          noRing(c) ? hint(noRing(c)) : null,
           sw('퍼센트를 크게 보여 주기', '끄면 사람 수를 크게 보여 줘요', c.percent, (v) => { c.percent = v; }));
       case 'open':
         return group('결과 모양', looks([['grid', '쪽지', 'grid'], ['bubbles', '말풍선', 'bubbles'], ['spotlight', '하나씩', 'spotlight']], c.layout, (v) => { c.layout = v; }));
       case 'scale':
-        return group('결과 모양', looks([['bars', '막대와 평균', 'rails'], ['spider', '거미줄', 'spider']], c.layout, (v) => { c.layout = v; }), c.layout === 'spider' && !cv.box.querySelector('.vz-spider-plot') ? hint('항목이 적으면 거미줄 대신 막대로 보여 줘요.') : null);
+        return group('결과 모양', looks([['bars', '막대', 'rails'], ['spider', '거미줄', 'spider']], c.layout, (v) => { c.layout = v; }), c.layout === 'spider' && !cv.box.querySelector('.vz-spider-plot') ? hint('항목이 적으면 거미줄 대신 막대로 보여 줘요.') : null);
       case 'content':
-        return [group('슬라이드 모양', looks(CONTENT_LAYOUTS.map(([v, label]) => [v, label, v]), c.layout, (v) => { c.layout = v; })),
-          IMAGE_LAYOUTS.includes(c.layout) ? group('이미지', imagePicker(c), hint(c.layout === 'heading' ? '넣으면 캐릭터 자리에 나와요. 공개해도 되는 것만 올려 주세요.' : c.layout === 'image' ? '공개해도 되는 것만 올려 주세요.' : '글 옆에 나와요. 공개해도 되는 것만 올려 주세요.')) : null,
+        return [group('슬라이드 모양', looks(CONTENT_LAYOUTS.map(([v, label]) => [v, label, v]), c.layout, (v) => { c.layout = v; }),
+          unseen(s).length ? hint(`넣어 둔 ${josa(unseen(s).join(', '), '은', '는')} 이 모양에 나오지 않아요. 다른 모양을 고르면 다시 나와요.`) : null),
+          IMAGE_LAYOUTS.includes(c.layout) ? group('이미지', imagePicker(s), hint(c.layout === 'heading' ? '넣으면 캐릭터 자리에 나와요. 공개해도 되는 것만 올려 주세요.' : c.layout === 'image' ? '공개해도 되는 것만 올려 주세요.' : '글 옆에 나와요. 공개해도 되는 것만 올려 주세요.')) : null,
           c.layout === 'quote' ? group('출처', text(c.author, { maxlength: '40', placeholder: '누구의 말인가요? 없어도 돼요', 'aria-label': '출처' }, (v) => { c.author = v; })) : null];
       case 'pin':
-        return group('이미지', imagePicker(c), hint('공개해도 되는 것만 올려 주세요.'));
+        return group('이미지', imagePicker(s), hint('공개해도 되는 것만 올려 주세요.'));
       default:
         return null;
     }
   }
 
   // ----- 응답 -----
+  // 눈금이 1만 칸을 넘으면 발표를 시작할 수 없다. 범위를 넓히다가 넘으면 간격도 1·2·5 가운데 맞는 것으로 함께 넓힌다
+  function widen(c) {
+    if (!tooFine(c)) return;
+    const least = (c.max - c.min) / 10000;
+    const unit = 10 ** Math.floor(Math.log10(least) + 1e-9);
+    c.step = round6([1, 2, 5, 10].find((m) => m * unit >= least * 0.999999) * unit);
+    toast(`범위에 맞춰 눈금 간격을 ${numWord(c.step)}${c.step >= 10 ? '으로' : '로'} 넓혔어요`);
+  }
+  const round6 = (x) => +x.toFixed(6); // 0.1 + 0.2 같은 셈의 꼬리를 떼어 낸다
+  const numWord = (x) => round6(x).toLocaleString('ko-KR', { maximumFractionDigits: 6 });
   function answerPart(s, L) {
     const c = s.config;
     const pair = (name, k, ph) => sub(name, el('div', { class: 'pair' }, field('낮은 쪽', text(c[k + 'Low'], { maxlength: '16', placeholder: ph[0] }, (v) => { c[k + 'Low'] = v; })), field('높은 쪽', text(c[k + 'High'], { maxlength: '16', placeholder: ph[1] }, (v) => { c[k + 'High'] = v; }))));
@@ -1937,10 +2211,10 @@
       case 'pin':
         return c.imageId ? group('정답 영역', hint(c.correct ? '슬라이드의 이미지를 다시 끌면 새로 그려요.' : '정답이 있는 질문이면 슬라이드의 이미지 위를 끌어 네모를 그려요. 없어도 돼요.'), c.correct ? el('button', { class: 'btn sm', type: 'button', text: '정답 영역 지우기', onclick: () => { before(); c.correct = null; changed(); } }) : null) : null;
       case 'number':
-        return group('응답', el('div', { class: 'pair' }, numField('최솟값', c.min, -1e9, 1e9, (n) => { c.min = n === null ? 0 : n; }), numField('최댓값', c.max, -1e9, 1e9, (n) => { c.max = n === null ? 100 : n; })),
+        return group('응답', el('div', { class: 'pair' }, numField('최솟값', c.min, -1e9, 1e9, (n) => { c.min = n === null ? 0 : n; widen(c); }), numField('최댓값', c.max, -1e9, 1e9, (n) => { c.max = n === null ? 100 : n; widen(c); })),
           el('div', { class: 'pair' }, numField('눈금 간격', c.step, 0.01, 1e9, (n) => { c.step = n || 1; }), field('단위', text(c.unit, { maxlength: '8', placeholder: '명, 년 …', 'aria-label': '단위' }, (v) => { c.unit = v; }))),
           el('div', { class: 'pair' }, numField('정답', c.correct, -1e9, 1e9, (n) => { c.correct = n; }, '없음'), numField('허용 오차', c.margin, 0, 1e9, (n) => { c.margin = n || 0; }, '0', c.correct === null || c.correct === '')),
-          hint(c.correct === null || c.correct === '' ? '정답을 비워 두면 분포만 봐요.' : c.margin ? `${c.correct - c.margin}~${c.correct + c.margin}${c.unit || ''}까지 맞은 것으로 봐요.` : `${c.correct}${c.unit || ''}만 맞은 것으로 봐요.`));
+          hint(c.correct === null || c.correct === '' ? '정답을 비워 두면 분포만 봐요.' : c.margin ? `${numWord(Math.max(c.min, c.correct - c.margin))}~${numWord(Math.min(c.max, c.correct + c.margin))}${c.unit || ''}까지 맞은 것으로 봐요.` : `${numWord(c.correct)}${c.unit || ''}만 맞은 것으로 봐요.`));
       case 'qna':
         return group('응답', hint(pres.settings.qna === 'all' ? '지금은 모든 슬라이드에서 질문을 받아요.' : '발표 내내 질문을 받으려면 "모든 슬라이드에서 질문 받기"를 켜요.'), hint(pres.settings.qnaModeration ? '승인한 질문만 큰 화면에 보여요.' : '올라온 질문이 바로 큰 화면에 보여요.'),
           el('button', { class: 'btn sm', type: 'button', onclick: openSettings }, icon('sliders', 16), '질문 받기 설정'));
@@ -1993,12 +2267,14 @@
   function openSettings() {
     const st = JSON.parse(JSON.stringify(pres.settings));
     const body = el('div', { class: 'set-body' });
-    const s = cur();
+    // 테마는 늘 다 채운 질문 슬라이드로 보여 준다. 내용 슬라이드는 종이와 컬러 룸에서 똑같이 크림색이고, 빈 슬라이드에는 고를 색이 보이지 않는다
+    const shows = (x) => !!x && x.type !== 'content' && x.type !== 'pin' && !problemOf(x);
+    const s = [cur(), ...pres.slides].find(shows) || sampleSlide('choice', null, 'choice');
     const covers = new Map();
     const cover = (t) => {
       if (!covers.has(t.id)) {
-        const view = s ? filledView(s) : { type: 'content', question: pres.title, config: { layout: 'heading', body: '' } };
-        covers.set(t.id, el('span', { class: 'cover' }, LP.mini(view, s && s.type !== 'content' ? '질문을 입력해 주세요' : '', { theme: t.id, tally: s && !(s.type === 'quiz' && s.config.mode === 'select') ? tallyOf(s, view) : null })));
+        const view = filledView(s);
+        covers.set(t.id, el('span', { class: 'cover' }, LP.mini(view, '', { theme: t.id, tally: s.type === 'quiz' && s.config.mode === 'select' ? null : tallyOf(s, view) })));
       }
       return covers.get(t.id);
     };

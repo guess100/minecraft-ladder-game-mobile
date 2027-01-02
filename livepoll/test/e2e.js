@@ -319,6 +319,21 @@ const PARTS = {
     await guest.waitForURL(/\/app/);
     await guest.waitForSelector('text=새 발표 자료 만들기');
     assert.equal(await guest.locator('.deck-title').count(), 0, '다른 사람의 자료는 보이지 않는다');
+    // 비밀번호를 잊은 사람은 관리자가 만든 링크로 한 번만 다시 정한다
+    await host.goto(base + '/admin');
+    await host.getByRole('button', { name: '새 발표자 계정 더 보기' }).click();
+    await host.getByText('비밀번호 링크 만들기').click();
+    await host.waitForSelector('#invite-url');
+    const reset = await host.inputValue('#invite-url');
+    assert.match(reset, /\/login\?reset=/);
+    await host.click('.modal-foot .btn');
+    await guestCtx.clearCookies();
+    await guest.goto(reset);
+    await guest.fill('input[type=password]', 'guest-pass-new');
+    await guest.click('button[type=submit]');
+    await guest.waitForURL(/\/app/);
+    await guest.goto(reset);
+    await guest.waitForSelector('text=이 링크는 쓸 수 없어요');
     await guestCtx.close();
 
     t.step = '접속 시험';
@@ -383,6 +398,10 @@ const PARTS = {
     await host.waitForFunction(() => document.querySelectorAll('.lobby .l-person').length === 3, null, { timeout: 5000 });
     assert.deepEqual((await host.locator('.lobby .l-person .l-name').allTextContents()).sort(), [...names].sort());
     await shot(host, '11-lobby', 800);
+    // 기다리는 동안 보낸 반응은 대기실 위로 떠오른다
+    await a.locator('.rx-btn').nth(0).click();
+    await host.waitForSelector('.st-rx span', { state: 'attached', timeout: 4000 });
+    assert.ok(await host.evaluate(() => Number(getComputedStyle(document.querySelector('.st-rx')).zIndex) > Number(getComputedStyle(document.querySelector('.lobby')).zIndex)), '반응이 대기실에 가려지지 않는다');
     // 같은 이름은 쓸 수 없다
     const dupCtx = await browser.newContext({ viewport: { width: 390, height: 800 } });
     const dup = await dupCtx.newPage();
@@ -405,6 +424,10 @@ const PARTS = {
     await host.waitForSelector('.st-collect:not(.is-off)');
     assert.equal(await host.locator('.st-viz .vz-row').count(), 4, '첫 응답 전에도 보기가 보인다');
     assert.equal(await host.textContent('.st-collect .st-hero b'), '0');
+    assert.ok(await host.evaluate(() => {
+      const right = Math.max(...[...document.querySelectorAll('.st-viz .vz-row-label')].map((x) => x.getBoundingClientRect().right));
+      return document.querySelector('.st-main').dataset.collect === 'side' && right < document.querySelector('.st-bubble').getBoundingClientRect().left;
+    }), '보기를 읽는 동안 진행 캐릭터는 보기 오른쪽에 선다');
     assert.equal(await host.locator('.stage kbd').count(), 0, '청중이 보는 화면에 키 이름이 없다');
     assert.equal(await a.locator('.pl-foot .btn').count(), 1, '답하는 동안 아래에는 보내기 하나만 있다');
     assert.equal(await a.locator('.rx-btn').count(), 0, '답하는 동안에는 반응 버튼이 없다');
@@ -418,6 +441,11 @@ const PARTS = {
     await c.waitForSelector('text=잘 받았어요');
     await waitHost(() => [...document.querySelectorAll('.st-viz .vz-row-val .vz-n')].map((x) => x.textContent).join(',') === '2,0,1,0');
     await host.waitForSelector('.st-collect.is-off', { state: 'attached' }); // 충분히 모이면 진행 캐릭터가 물러나고 결과가 무대를 채운다
+    // 막대 옆에는 수와 비율이 함께 선다(0명인 줄에는 비율이 없다): 답이 몰려온 뒤에도, 하나만 바뀐 뒤에도, 가렸다가 보인 뒤에도
+    const shares = (want) => waitHost((w) => [...document.querySelectorAll('.st-viz .vz-row')].map((x) => `${x.querySelector('.vz-row-val').textContent} ${x.querySelector('.vz-row-sub').textContent}`.trim()).join(', ') === w, want);
+    await shares('2명 67%, 0명, 1명 33%, 0명');
+    assert.equal(await host.locator('.st-viz .vz-row.is-zero').count(), 2, '아무도 고르지 않은 보기에는 막대가 없다');
+    assert.match((await host.textContent('.st-meter')).replace(/\s+/g, ' '), /3명 중 3명 ?응답/, '아랫줄은 몇 명이 답했는지 센다');
     // 보기 i의 색은 휴대폰과 무대에서 같다
     const barColors = await host.evaluate(() => [...document.querySelectorAll('.st-viz .vz-row-bar')].map((x) => getComputedStyle(x).backgroundColor));
     assert.equal(new Set(barColors).size, 4, '보기마다 색이 다르다: ' + barColors);
@@ -434,14 +462,15 @@ const PARTS = {
     // 고치기
     await c.click('text=응답 고치기');
     await c.locator('.opt').nth(1).click(); await submit(c);
-    await waitHost(() => [...document.querySelectorAll('.st-viz .vz-row-val .vz-n')].map((x) => x.textContent).join(',') === '2,1,0,0');
+    await shares('2명 67%, 1명 33%, 0명, 0명');
     // H: 결과 숨김, C: 응답 닫기, 타이머
     await key('h');
     await host.waitForSelector('.st-hero');
     await waitHost(() => document.querySelectorAll('.st-viz .vz-row').length === 4 && !document.querySelector('.st-viz .vz-row:not(.is-zero)')); // 가린 동안에는 보기만 남고 수는 보이지 않는다
     assert.equal(await host.textContent('.st-collect .st-hero b'), '3', '가린 동안에도 몇 명이 답했는지는 센다');
     await key('h');
-    await waitHost(() => [...document.querySelectorAll('.st-viz .vz-row-val .vz-n')].map((x) => x.textContent).join(',') === '2,1,0,0' && document.querySelector('.st-collect').classList.contains('is-off'));
+    await shares('2명 67%, 1명 33%, 0명, 0명');
+    await host.waitForSelector('.st-collect.is-off', { state: 'attached' });
     await key('c');
     await a.waitForSelector('text=응답이 마감됐어요');
     await key('c');
@@ -515,7 +544,7 @@ const PARTS = {
     assert.equal(t.problems.filter((x) => /시험용 오류/.test(x)).length, 1, '그리다가 난 오류는 기록에 남는다');
     t.problems.splice(0, t.problems.length, ...t.problems.filter((x) => !/시험용 오류/.test(x)));
 
-    // ================= 워드클라우드 (여러 번 제출) =================
+    // ================= 워드클라우드 (여러 번 보내기) =================
     t.step = '워드클라우드';
     await key('Space');
     await slideIs('워드클라우드');
@@ -583,6 +612,7 @@ const PARTS = {
     t.step = '척도';
     await key('Space');
     await slideIs('척도');
+    await host.waitForSelector('.st-main.has-side .st-viz'); // 답을 기다리는 동안에도 문항이 보이고, 진행 캐릭터는 오른쪽에 선다
     for (const [p, vals] of [[a, [5, 4, 3]], [b, [4, 4, 2]], [c, [5, 3, 2]]]) {
       for (const [i, v] of vals.entries()) await p.locator('.rate').nth(i).locator('.rate-btns button').nth(v - 1).click();
       await submit(p);
@@ -590,6 +620,68 @@ const PARTS = {
     await waitHost(() => [...document.querySelectorAll('.vz-avg')].map((x) => x.textContent).join(',') === '4.7,3.7,2.3');
     await shot(host, '20-scale', 900);
     await shot(a, '21-player-scale-done');
+
+    // ================= 여러 쪽이 된 쪽지 벽 =================
+    // 길고 짧은 답 19개. 둘째 쪽을 보는 동안 다섯 개가 하나씩 더 와도 쪽지는 칸 안에 있고, 보던 쪽지와 쪽 번호는 제자리다
+    t.step = '쪽지 벽';
+    const wallDeck = await t.hostApi('POST', '/api/presentations', { title: '쪽지 벽', settings: { theme: 'paper' }, slides: [...['grid', 'bubbles'].map((layout) => ({ type: 'open', question: '회사에 바라는 점을 적어 주세요', config: { layout } })),
+      { type: 'quiz', question: '우리나라에서 가장 높은 산은?', config: { mode: 'type', answers: ['한라산'], seconds: 60 } }] });
+    const wallRun = await t.hostApi('POST', `/api/presentations/${wallDeck.id}/sessions`, {});
+    const playAs = (i, path, body) => fetch(`${t.base}/api/play/${wallRun.code}${path}`, { method: body ? 'POST' : 'GET', headers: { 'x-device-token': `wall-guest-${i}-0000000000`, 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) }).then((r) => r.json());
+    for (let i = 0; i < 24; i++) { await playAs(i, '/state'); await playAs(i, '/profile', { nickname: `참가자 ${i + 1}`, avatar: `${i}-0-0` }); }
+    const note = (i) => `${i + 1}번 ` + ['신규 고객에게 보여 줄 짧은 소개 영상이 있으면 좋겠습니다. 지금은 종이 자료뿐이라 첫인상을 남기기 어려워요.', '칭찬 게시판', '회의는 30분 안에 끝내면 좋겠어요'][i % 3];
+    const answerAs = async (i) => playAs(i, '/answer', { slideId: (await playAs(i, '/state')).slide.id, value: note(i) });
+    const wallNow = () => host.evaluate(() => {
+      const box = document.querySelector('.st-viz').getBoundingClientRect();
+      const cards = [...document.querySelectorAll('.st-viz .vz-card')];
+      const next = document.querySelector('.vz-page:last-child').getBoundingClientRect();
+      return {
+        out: cards.filter((c) => { const b = c.getBoundingClientRect(); return b.top < box.top - 1 || b.bottom > box.bottom + 1 || b.left < box.left - 1 || b.right > box.right + 1; }).length,
+        fresh: cards.filter((c) => c.classList.contains('is-new')).length,
+        notes: cards.sort((x, y) => x.style.order - y.style.order).map((c) => c.firstChild.textContent.match(/^\d+/)[0]).join(' '),
+        pager: [next.left, next.top].map(Math.round).join(),
+        page: document.querySelector('.vz-pages b').textContent,
+        focused: !!document.activeElement.closest('.vz-page'),
+      };
+    });
+    await host.goto(`${t.base}/present?s=${wallRun.id}`);
+    for (const layout of ['grid', 'bubbles']) {
+      await t.hostApi('POST', `/api/host/sessions/${wallRun.id}/command`, { type: 'next' });
+      await waitHost((cls) => document.querySelector('.st-viz .vz-open.' + cls), 'is-' + layout);
+      for (let i = 0; i < 19; i++) await answerAs(i);
+      await waitHost(() => /모두 19개/.test((document.querySelector('.vz-open-more') || {}).textContent));
+      await host.waitForTimeout(700);
+      const first = await wallNow();
+      assert.equal(first.out, 0, layout + ': 첫 쪽의 쪽지가 칸 안에 있다');
+      await host.click('.vz-page:last-child');
+      await waitHost(() => /^2 /.test(document.querySelector('.vz-pages b').textContent));
+      await host.waitForTimeout(400);
+      const second = await wallNow();
+      assert.ok(!second.focused, '마우스로 누른 쪽 단추에는 초점이 남지 않는다');
+      for (let i = 19; i < 24; i++) {
+        await answerAs(i);
+        await waitHost((n) => document.querySelector('.vz-open-more').textContent.includes(`모두 ${n}개`), i + 1);
+        assert.deepEqual(await wallNow(), { ...second, out: 0, fresh: 0, pager: first.pager }, `${layout}: 둘째 쪽을 보는 동안 ${i + 1}번째 답이 와도 벽이 그대로다`);
+      }
+      await shot(host, layout === 'grid' ? '19e-open-wall' : '19f-open-wall-bubbles', 300);
+      for (let i = 0; i < 8; i++) await host.keyboard.press('ArrowDown'); // 마지막 쪽까지: 아래로 갈수록 먼저 온 답이다
+      await host.waitForTimeout(400);
+      const last = await wallNow();
+      assert.ok(last.out === 0 && last.pager === first.pager && / 1$/.test(' ' + last.notes), `${layout}: 마지막 쪽에서도 쪽 번호가 제자리다: ${JSON.stringify(last)}`);
+    }
+
+    // ================= 직접 입력 퀴즈: 줄로 세우지 못한 답도 모두 센다 =================
+    t.step = '직접 입력 퀴즈의 나머지';
+    const wallCmd = (type) => t.hostApi('POST', `/api/host/sessions/${wallRun.id}/command`, { type });
+    await wallCmd('next');
+    await wallCmd('reveal');
+    await waitHost(() => document.querySelector('.st-main').dataset.phase === 'open');
+    const quizId = (await playAs(0, '/state')).slide.id;
+    for (let i = 0; i < 16; i++) await playAs(i, '/answer', { slideId: quizId, value: i < 2 ? '한라산' : `${['설악', '지리', '백두', '북한', '태백', '덕유', '소백', '관악', '오대', '치악', '계룡', '가야', '무등', '팔공'][i - 2]}산` });
+    await wallCmd('reveal');
+    await host.waitForSelector('.vz-rows-note');
+    assert.equal(await host.textContent('.vz-rows-note'), '그 밖의 답 8가지 · 8명', '16명: 정답 2명, 한 명씩 여섯 줄, 나머지 8명');
+    await shot(host, '19g-typed-rest', 900);
   },
   // 순위, 100점, 2x2, 핀, 숫자
   async more(t) {
@@ -607,8 +699,7 @@ const PARTS = {
       if (p === b) await shot(b, '22-player-ranking');
       await submit(p);
     }
-    await waitHost(() => { const r = [...document.querySelectorAll('.vz-row')].sort((x, y) => x.style.order - y.style.order); return r.length === 4 && /자동화/.test(r[0].textContent) && /문서 정리/.test(r[3].textContent); });
-    assert.equal(await host.evaluate(() => [...document.querySelectorAll('.st-viz .vz-row')].sort((x, y) => x.style.order - y.style.order).map((r) => r.querySelector('.vz-row-n').textContent).join(',')), '1,2,3,4', '막대 안 번호는 순위다');
+    await waitHost(() => { const r = [...document.querySelectorAll('.vz-row')].sort((x, y) => x.style.order - y.style.order); return r.length === 4 && /자동화/.test(r[0].textContent) && /문서 정리/.test(r[3].textContent) && r.map((x) => x.querySelector('.vz-row-n').textContent).join(',') === '1,2,3,4'; }); // 번호표는 순위다(두 사람만 답했을 때는 둘이 함께 2위였다)
     await shot(host, '23-ranking', 900);
 
     // ================= 100점 나누기 =================
@@ -631,6 +722,7 @@ const PARTS = {
     t.step = '2x2';
     await key('Space');
     await slideIs('2x2');
+    await host.waitForSelector('.st-main.has-side .st-viz');
     for (const [p, v] of [[a, [2, 9, 8, 3]], [b, [4, 9, 6, 3]], [c, [3, 6, 7, 3]]]) {
       for (const [i, x] of v.entries()) await setRange(p, i, x);
       await submit(p);
@@ -643,6 +735,7 @@ const PARTS = {
     t.step = '핀';
     await key('Space');
     await slideIs('이미지에 핀');
+    await host.waitForSelector('.st-main.has-side .st-viz');
     for (const [p, pos] of [[a, [0.75, 0.3]], [b, [0.7, 0.25]], [c, [0.2, 0.75]]]) {
       const box = await p.locator('.pin-box').boundingBox();
       await p.mouse.click(box.x + box.width * pos[0], box.y + box.height * pos[1]);
@@ -652,7 +745,7 @@ const PARTS = {
     await waitHost(() => document.querySelectorAll('.vz-pin-layer i').length === 3);
     await key('Enter'); // 정답 영역 공개
     await host.waitForSelector('.vz-pin-area:not(.hidden)');
-    assert.match(await host.textContent('.vz-pin-note'), /2명 적중/);
+    assert.match(await host.textContent('.vz-pin-note'), /2명이 맞혔어요/);
     await shot(host, '28-pin', 600);
     for (const p of [a, b]) await p.waitForSelector('text=맞혔어요'); // 정답이 공개되면 휴대폰에도 결과가 온다
     await c.waitForSelector('text=아쉬워요');
@@ -670,7 +763,7 @@ const PARTS = {
     await waitHost(() => /9년/.test(document.querySelector('.vz-num-stats').textContent));
     await key('Enter');
     await host.waitForSelector('.vz-stat.ok');
-    assert.match(await host.textContent('.vz-stat.ok'), /2명 적중/);
+    assert.match(await host.textContent('.vz-stat.ok'), /2명이 맞혔어요/);
     await shot(host, '30-number', 900);
     for (const p of [a, b]) await p.waitForSelector('text=맞혔어요');
     await c.waitForSelector('text=아쉬워요');
@@ -727,6 +820,7 @@ const PARTS = {
     t.step = '입력 퀴즈';
     await key('Space');
     await a.waitForSelector('text=곧 문제가 시작돼요');
+    await host.waitForTimeout(1000); // 문제가 막 나온 순간(0.9초)의 다음 키는 흘려보낸다: 못 본 문제가 시작되지 않게
     await key('Space'); // 다음 키로도 시작된다
     for (const p of players) await p.waitForSelector('.word-in');
     await c.fill('.word-in', ' 서울! '); await submit(c);
@@ -736,6 +830,7 @@ const PARTS = {
     await shot(host, '37-quiz-typed', 1800);
     await key('Space'); // 최종 순위
     await host.waitForSelector('.vz-podium');
+    await a.waitForSelector('text=순위를 발표하고 있어요'); // 큰 화면이 1위를 올리기 전에 휴대폰이 먼저 말하지 않는다
     assert.equal(await host.textContent('.vz-podium-seat.p1 .vz-podium-name'), names[0]);
     await shot(host, '38-podium', 4600); // 블록이 솟고 캐릭터가 올라서고 왕관이 내려올 때까지
     await a.waitForSelector('text=최종 1위');
@@ -775,8 +870,9 @@ const PARTS = {
     await a.waitForSelector('text=큰 화면을 봐 주세요');
     await shot(host, '43-content', 600);
     assert.match(await host.textContent('#next-btn'), /발표 마치기/, '마지막 슬라이드에서는 다음 버튼이 발표 마치기로 바뀐다');
-    await host.keyboard.press('Space'); // 키로는 끝나지 않고 안내만 나온다
-    await host.waitForSelector('.toast');
+    await host.keyboard.press('Space'); // 키로는 끝나지 않는다: 발표 마치기가 있는 도구 모음이 열릴 뿐이다
+    await host.waitForSelector('.st.tools-on #next-btn');
+    assert.equal(await host.locator('.toast').count(), 0, '더 넘길 것이 없을 때 차트를 가리는 안내를 띄우지 않는다');
     assert.equal(await host.evaluate(() => location.pathname), '/present');
     // 참가 안내 다시 띄우기
     await host.keyboard.press('i');
@@ -873,16 +969,30 @@ const PARTS = {
     await again.click('.deck:has-text("행사 만족도 조사") .deck-start');
     await again.waitForURL(/\/present\?s=/);
     assert.equal(new URL(again.url()).searchParams.get('s'), sid2, '발표 이어 하기는 같은 회차로 돌아간다');
-    // 같은 자료로 새로 시작하려 하면 이어서 할지 묻는다
+    // '새로 시작'은 지금 발표가 끝난다는 것만 한 번 묻는다. 취소하면 진행 중인 발표는 그대로다
     await again.goto(base + '/app');
     await again.waitForSelector('text=지금 진행 중');
     await again.click('.deck:has-text("행사 만족도 조사") .deck-more');
     await again.click('.menu-item:has-text("새로 시작")');
-    await again.waitForSelector('text=진행 중인 발표가 있어요');
-    await shot(again, '52-resume-dialog');
-    await again.click('.modal .btn.primary'); // 이어서 진행
+    await again.waitForSelector('text=진행 중인 발표를 끝내고 새로 시작할까요?');
+    assert.deepEqual(await again.locator('.modal-foot .btn').allTextContents(), ['취소', '새로 시작']);
+    assert.equal(await again.textContent('.modal .btn.primary'), '새로 시작');
+    await shot(again, '52-restart-dialog');
+    await again.click('.modal .btn:has-text("취소")');
+    await again.waitForSelector('.modal', { state: 'detached' });
+    const party = (await hostApi('GET', '/api/presentations')).presentations.find((x) => x.title === '행사 만족도 조사');
+    assert.equal((await hostApi('GET', '/api/presentations/' + party.id)).live.id, sid2, '취소하면 진행 중인 발표가 끝나지 않는다');
+    // 편집 화면의 '고친 내용으로 새로 시작'도 같은 물음이고, 누르면 정말 새 회차가 열린다
+    const redo = await hostApi('POST', '/api/presentations', { title: '다시 시작할 자료', settings: {}, slides: [{ type: 'open', question: '어땠나요?', config: {} }] });
+    const first = await hostApi('POST', `/api/presentations/${redo.id}/sessions`, {});
+    await again.goto(`${base}/edit?id=${redo.id}`);
+    await again.click('.ed-note button:has-text("고친 내용으로 새로 시작")');
+    await again.waitForSelector('text=진행 중인 발표를 끝내고 새로 시작할까요?');
+    await again.click('.modal .btn.primary');
     await again.waitForURL(/\/present\?s=/);
-    assert.equal(new URL(again.url()).searchParams.get('s'), sid2, '같은 회차로 돌아간다');
+    const second = new URL(again.url()).searchParams.get('s');
+    assert.notEqual(second, first.id, '새로 시작하면 새 회차가 열린다');
+    await hostApi('DELETE', `/api/presentations/${redo.id}`);
     await again.close();
 
     const crew = [];
@@ -913,6 +1023,7 @@ const PARTS = {
     await shot(host, '54-dark-hidden');
     await key('h'); // 결과 보이기
     await host.waitForSelector('.vz-donut');
+    await host.waitForFunction(() => [...document.querySelectorAll('.st-viz .vz-row')].map((x) => `${x.querySelector('.vz-row-val').textContent} ${x.querySelector('.vz-row-sub').textContent}`.trim()).join(', ') === '1명 100%, 0명, 0명, 0명', null, { timeout: 5000 }); // 숨긴 채 시작했어도 수와 비율이 함께 나온다
     await k1.waitForSelector('.result-card .vz-donut, .result-card .vz-rows');
     await shot(k1, '55-player-device-results', 700);
     // 각자 속도로 넘어간다: k1은 다음 질문으로, k2는 아직 첫 질문
@@ -932,6 +1043,48 @@ const PARTS = {
     for (let i = 0; i < 5; i++) await k2.locator('.rate').nth(i).locator('.rate-btns button').nth([3, 4, 2, 3, 1][i]).click();
     await submit(k2);
     await shot(k2, '56-player-pace', 1500); // 평균 숫자가 다 구른 뒤
+    // 느린 회선: 앞 질문의 확인이 늦게 와도, 그사이 넘어간 질문에서 고르던 것은 그대로다
+    const slowCtx = await browser.newContext({ viewport: { width: 390, height: 800 } });
+    const k3 = await slowCtx.newPage();
+    watch(k3, 'crew-slow');
+    let lag = 0;
+    let confirmed = false;
+    await k3.routeWebSocket(/\/ws$/, (ws) => {
+      const server = ws.connectToServer();
+      server.onMessage((m) => setTimeout(() => {
+        ws.send(m);
+        confirmed = confirmed || /"type":"ack"/.test(m);
+      }, lag));
+    });
+    await k3.goto(`${base}/j/${code2}`);
+    await k3.waitForSelector('.join-ava');
+    await k3.fill('.name-row input', '느린회선');
+    await k3.click('.join-form button[type=submit]');
+    await k3.waitForSelector('.opt');
+    lag = 1200;
+    await k3.locator('.opt').nth(0).click(); await submit(k3);
+    await k3.click('.skip');
+    await k3.waitForFunction(() => document.querySelector('.pl-kicker').textContent.includes('척도'));
+    await k3.locator('.rate').nth(0).locator('.rate-btns button').nth(3).click();
+    assert.equal(confirmed, false, '아직 앞 질문의 확인을 기다리는 중이다');
+    for (let i = 0; i < 40 && !confirmed; i++) await k3.waitForTimeout(100);
+    await k3.waitForTimeout(150);
+    for (let i = 1; i < 5; i++) await k3.locator('.rate').nth(i).locator('.rate-btns button').nth(2).click();
+    assert.equal(await k3.locator('.rate-btns button.on').count(), 5, '늦게 온 확인이 지금 질문에서 고른 것을 지우지 않는다');
+    await k3.waitForFunction(() => !document.querySelector('.pl-foot .btn.primary').disabled, null, { timeout: 3000 });
+    await submit(k3);
+    await k3.waitForSelector('text=잘 받았어요');
+    await k3.click('.pace-map');
+    assert.equal(await k3.locator('.pace-item:has-text("답했어요")').count(), 2, '두 답이 모두 닿았다');
+    await slowCtx.close();
+    // WebSocket을 열어 주고는 아무것도 전하지 않는 회사망: 기다리다 HTTPS로 옮겨 입장 화면을 보여 준다
+    const muteCtx = await browser.newContext({ viewport: { width: 390, height: 800 } });
+    const mute = await muteCtx.newPage();
+    watch(mute, 'mute-socket');
+    await mute.routeWebSocket(/\/ws$/, () => {});
+    await mute.goto(`${base}/j/${code2}`);
+    await mute.waitForSelector('.join-ava', { timeout: 6000 });
+    await muteCtx.close();
     // 질문은 승인해야 보인다
     await k2.click('.qna-fab');
     await k2.fill('.sheet textarea', '다음 행사는 언제인가요?');
@@ -957,9 +1110,9 @@ const PARTS = {
     await rm2.goto(pairUrl);
     await rm2.waitForSelector('text=리모컨 연결됨');
     assert.doesNotMatch(rm2.url(), /k=/, '쓴 연결 코드는 주소에서 지운다');
-    await host.waitForSelector('.remote-note.ok');
-    await shot(host, '56d-remote-pair');
-    await host.click('.modal-foot .btn');
+    await host.waitForSelector('.modal-body.is-ok'); // 연결됐다고 알리고
+    await shot(host, '56d-remote-pair', 200);
+    await host.waitForSelector('.modal-body', { state: 'detached' }); // 스스로 닫힌다: 마우스로 닫으러 가지 않아도 된다
     const thiefCtx = await browser.newContext({ viewport: { width: 390, height: 800 } });
     const thief = await thiefCtx.newPage();
     await thief.goto(pairUrl);

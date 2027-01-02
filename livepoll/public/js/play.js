@@ -16,6 +16,7 @@
   root.dataset.room = 'lobby';
   const field = root.appendChild(el('section', { class: 'p-field' }));
   const offBar = root.appendChild(el('div', { class: 'p-off hidden', role: 'status' }));
+  const callBar = root.appendChild(el('div', { class: 'p-call hidden', role: 'status' }));
   let mainEl = root.appendChild(el('div', { class: 'p-main' }));
   let foot = null; // 지금 화면의 바닥 줄
   // 남은 시간: 질문 화면에서는 머리 블록 안에(스크롤되지 않는다), 장면에서는 머리 줄의 작은 시계로 보인다.
@@ -79,28 +80,64 @@
   const saveJournal = () => store.set(K_JOUR, Object.assign(journal, { t: Date.now() }));
 
   // ----- 연결 -----
-  let mode = qs('net') === 'poll' ? 'poll' : 'ws';
+  // 먼저 WebSocket을 연다. 그 길이 조용하면 HTTPS로 2초마다 물어본다: WebSocket을 막거나, 열어 주고는 삼키는 회사망이 있다.
+  // 물어보는 동안에도 WebSocket을 다시 열어 보고, 소식이 오면 그쪽으로 옮긴다.
+  const POLL_ONLY = qs('net') === 'poll' || !('WebSocket' in window);
+  const FIRST_MS = 1800; // 새로 연 WebSocket의 첫 소식을 이만큼만 기다린다
+  const ALIVE_MS = 2000; // 화면을 다시 켰을 때 살아 있는지 물어보고 기다리는 시간
+  const REPLY_MS = 3000; // 무언가를 보낸 뒤 대답을 기다리는 시간
+  const CALL_MS = 6000; // HTTPS 요청 하나를 기다리는 시간
+  let mode = 'ws';
   let ws = null;
   let wsFails = 0;
-  let wsEverOpen = false;
+  let wsHeard = false; // WebSocket으로 소식을 들은 적이 있는지
+  let heard = 0; // WebSocket으로 들은 소식의 수. 늘지 않으면 죽은 소켓이다
   let online = false;
   let stopped = false;
+  let refused = false; // 들어오지 못해서 그 까닭을 보여 주는 중
   let state = null;
   let skew = 0;
   let readyAt = 0; // 퀴즈 보기가 열리는 때(이 기기의 시계로). 0이면 준비 중이 아니다
+  let pollNo = 0;
+  let polledAt = 0; // HTTPS로 마지막에 소식을 들은 때
   let pollTimer = null;
   let retryTimer = null;
+  let firstTimer = null;
+  let guardTimer = null;
   let offTimer = null;
   let offShown = false;
-  let queued = null; // 연결이 끊긴 동안 누른 보내기. 다시 붙으면 보낸다.
-  let lastHeard = Date.now(); // 서버에서 마지막으로 소식이 온 때
-  let waiting = null; // 보내고 답을 기다리는 응답 {slideId, value}
-  let ackTimer = null;
+  // 보낸 답은 서버가 받았다고 할 때까지 질문마다 쥐고 있는다. 끊기면 다시 붙어서 보내고,
+  // 확인이 늦게 와도 그 질문만 정리한다: 그사이 다른 질문에 쓰던 글은 그대로 둔다.
+  const outbox = new Map(); // 슬라이드 id → {value, by: 보낸 길(소켓이나 'http'), 아직 못 보냈으면 null}
+  const sending = (sl) => !!sl && outbox.has(sl.id);
+
+  // 이 탭에서 WebSocket이 막혀 있었는지 적어 둔다. 새로고침했을 때 다시 기다리지 않고 HTTPS로 바로 시작한다.
+  const blocked = {
+    get() {
+      try {
+        return sessionStorage.getItem('lp_net') === 'poll';
+      } catch (e) {
+        return false;
+      }
+    },
+    set(v) {
+      try {
+        if (v) sessionStorage.setItem('lp_net', 'poll');
+        else sessionStorage.removeItem('lp_net');
+      } catch (e) { /* 저장이 막힌 브라우저에서는 그때마다 잠깐 기다린다 */ }
+    },
+  };
+  // 참가자 요청 하나. 잠들었다 깬 휴대폰은 죽은 연결에 요청을 얹고 한없이 기다리므로, 시간이 지나면 놓는다.
+  function call(method, path, body) {
+    const stop = new AbortController();
+    const t = setTimeout(() => stop.abort(), CALL_MS);
+    return api(method, new Request(`/api/play/${code}${path}`, { signal: stop.signal }), body, tokenHeader).finally(() => clearTimeout(t));
+  }
 
   function paintOff() {
     const on = offShown && !stopped && !!state;
     offBar.classList.toggle('hidden', !on);
-    if (on) put(clear(offBar), el('span', { class: 'dots' }, el('i'), el('i'), el('i')), el('span', { text: queued ? '연결이 끊겼어요. 다시 연결되면 바로 보낼게요.' : '연결이 끊겼어요. 다시 연결하고 있어요.' }));
+    if (on) put(clear(offBar), el('span', { class: 'dots' }, el('i'), el('i'), el('i')), el('span', { text: [...outbox.values()].some((o) => !o.by) ? '연결이 끊겼어요. 다시 연결되면 바로 보낼게요.' : '연결이 끊겼어요. 다시 연결하고 있어요.' }));
   }
   function setOnline(v) {
     if (online === v) return;
@@ -119,87 +156,144 @@
       }, 1500);
     }
   }
+  // 누른 보내기가 나가지 못했다: 잠깐 끊긴 것처럼 기다려 보지 않고 바로 알린다.
+  function hold() {
+    online = false;
+    clearTimeout(offTimer);
+    offShown = true;
+    paintOff();
+    refreshSubmit();
+  }
+
   function connectWs() {
-    if (stopped) return;
     clearTimeout(retryTimer);
-    let opened = false;
+    if (stopped || POLL_ONLY || ws) return;
+    let sock;
     try {
-      ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
+      sock = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
     } catch (e) {
-      return startPolling();
+      return lostWs();
     }
-    const sock = ws;
-    const guard = setTimeout(() => {
-      if (!opened) sock.close();
-    }, 5000);
-    sock.onopen = () => {
-      opened = true;
-      wsEverOpen = true;
-      wsFails = 0;
-      lastHeard = Date.now();
-      clearTimeout(guard);
-      setOnline(true);
-      sock.send(JSON.stringify({ t: 'join', code, token }));
-    };
+    ws = sock;
+    let first = true;
+    firstTimer = setTimeout(startPolling, FIRST_MS);
+    guardTimer = setTimeout(lostWs, 10000);
+    sock.onopen = () => sock.send(JSON.stringify({ t: 'join', code, token }));
     sock.onmessage = (e) => {
-      lastHeard = Date.now();
+      const live = !first;
+      heard++;
+      if (first) {
+        // 열린 것만으로는 모른다: 소식이 와야 쓸 수 있는 길이다.
+        first = false;
+        clearTimeout(firstTimer);
+        clearTimeout(guardTimer);
+        clearTimeout(pollTimer);
+        pollNo++;
+        mode = 'ws';
+        wsHeard = true;
+        wsFails = 0;
+        blocked.set(false);
+      }
+      setOnline(true);
       let msg;
       try {
         msg = JSON.parse(e.data);
       } catch (err) {
         return;
       }
-      onMsg(msg);
+      onMsg(msg, live);
     };
-    sock.onclose = () => {
-      clearTimeout(guard);
-      if (ws !== sock || stopped || mode !== 'ws') return;
-      setOnline(false);
-      wsFails++;
-      // 한 번도 못 붙었으면 WebSocket이 막힌 환경으로 보고 폴링으로 바꾼다.
-      if ((!wsEverOpen && wsFails >= 2) || wsFails >= 5) return startPolling();
-      retryTimer = setTimeout(connectWs, Math.min(4000, 700 * wsFails));
-    };
+    sock.onclose = lostWs;
   }
-  // 신호가 약한 곳에서는 소켓이 끊긴 줄도 모르고 열려 있다. 한동안 소식이 없으면 버리고 다시 붙는다.
-  function kick() {
-    if (stopped || mode !== 'ws') return;
+  // 지금 소켓을 버린다. 대답을 기다리던 답은 다시 보낼 것으로 돌린다.
+  function dropWs() {
+    clearTimeout(firstTimer);
+    clearTimeout(guardTimer);
     const old = ws;
     ws = null;
-    if (old) {
-      old.onclose = null;
-      old.onmessage = null;
-      try {
-        old.close();
-      } catch (e) { /* 무시 */ }
+    if (!old) return;
+    old.onopen = old.onmessage = old.onclose = null;
+    try {
+      old.close();
+    } catch (e) { /* 무시 */ }
+    for (const o of outbox.values()) if (o.by === old) o.by = null;
+  }
+  function lostWs() {
+    dropWs();
+    if (stopped) return;
+    wsFails++;
+    if (mode === 'ws') {
+      setOnline(false);
+      if (!wsHeard || wsFails > 1) startPolling();
     }
-    setOnline(false);
+    if (!refused) retryTimer = setTimeout(connectWs, !wsHeard || wsFails > 5 ? 30000 : 700 * wsFails);
+  }
+  function kick() {
+    if (stopped) return;
+    dropWs();
+    if (mode === 'ws') setOnline(false);
     connectWs();
   }
-  setInterval(() => {
+  // 신호가 약한 곳에서는 소켓이 끊긴 줄도 모르고 열려 있다. 말을 걸고 ms 안에 아무 소식이 없으면 버리고 새로 연다.
+  function expect(ms) {
+    const sock = ws;
+    const was = heard;
+    setTimeout(() => ws === sock && heard === was && kick(), ms);
+  }
+  function ping(ms) {
     if (mode !== 'ws' || !ws || ws.readyState !== 1) return;
-    if (Date.now() - lastHeard > 40000) return kick();
     ws.send('{"t":"ping"}');
-  }, 15000);
+    expect(ms);
+  }
+  setInterval(() => ping(6000), 10000);
+  // 화면을 다시 켰다. 지금 어디인지는 HTTPS로 바로 물어보고, 그동안 소켓이 살아 있는지 확인한다.
+  function wake() {
+    if (stopped) return;
+    if (refused) return retryJoin();
+    if (mode === 'poll') {
+      poll();
+      connectWs();
+    } else if (ws && ws.readyState === 1) {
+      ping(ALIVE_MS);
+      call('GET', `/state?v=${state ? state.pv : ''}`).then((s) => s && !stopped && !(state && s.pv <= state.pv) && onMsg(s), () => {});
+    } else if (!ws || ws.readyState > 1) kick();
+  }
 
   function startPolling() {
-    if (stopped) return;
+    if (stopped || mode === 'poll') return;
     mode = 'poll';
     poll();
   }
   async function poll() {
     clearTimeout(pollTimer);
-    if (stopped) return;
+    const no = ++pollNo; // 그사이 새로 물어봤거나 WebSocket으로 옮겼으면 이 대답은 버린다
     try {
-      const s = await api('GET', `/api/play/${code}/state?v=${state ? state.pv : ''}`, undefined, tokenHeader);
+      const s = await call('GET', `/state?v=${state ? state.pv : ''}`);
+      if (no !== pollNo || stopped) return;
+      if (!wsHeard && !POLL_ONLY) blocked.set(true);
       setOnline(true);
-      if (s) onMsg(s);
-      else flushQueued();
+      const live = Date.now() - polledAt < POLL_MS * 2;
+      polledAt = Date.now();
+      if (s) onMsg(s, live);
+      else flush();
     } catch (e) {
+      if (no !== pollNo || stopped) return;
       if (e.status === 404 || e.status === 410) return onMsg(Object.assign({ type: 'gone', message: e.message }, e.data));
+      if (!state && e.status && e.status < 500) return onMsg({ type: 'error', for: 'join', message: e.message });
       setOnline(false);
     }
-    if (!stopped) pollTimer = setTimeout(poll, nextPoll());
+    if (!stopped && no === pollNo) pollTimer = setTimeout(poll, nextPoll());
+  }
+  // 무언가를 보내면 그 전에 떠난 물음의 대답은 낡은 것이 된다: 버리고 다음 차례를 새로 잡는다.
+  async function push(path, body) {
+    clearTimeout(pollTimer);
+    pollNo++;
+    try {
+      return await call('POST', path, body);
+    } finally {
+      clearTimeout(pollTimer);
+      if (mode === 'poll' && !stopped) pollTimer = setTimeout(poll, nextPoll());
+    }
   }
   // 정해진 때(보기가 열리는 때, 시간이 끝나는 때)가 다음 확인보다 이르면 그때 바로 물어본다.
   function nextPoll() {
@@ -207,82 +301,96 @@
     return left > 0 ? Math.min(POLL_MS, left + 120) : POLL_MS;
   }
 
-  function queue(msg) {
-    clearTimeout(ackTimer);
-    waiting = null;
-    queued = { slideId: msg.slideId, value: msg.value };
-    if (!offShown) {
-      clearTimeout(offTimer);
-      offShown = true;
+  // ----- 보내기 -----
+  const slideOf = (id) => {
+    if (!state || state.status !== 'live' || !state.started) return null;
+    return state.deck ? state.deck.find((x) => x.id === id) || null : state.slide && state.slide.id === id ? state.slide : null;
+  };
+  // 이미 닿은 답인지 본다. 서버는 글의 공백과 대소문자를 다듬어 돌려준다.
+  function arrived(mine, value) {
+    if (mine === null || mine === undefined) return false;
+    const tidy = (t) => String(t).trim().replace(/\s+/g, ' ').toLowerCase();
+    const list = typeof value === 'string' ? [value] : Array.isArray(value) && typeof value[0] === 'string' ? value : null;
+    if (!list) return JSON.stringify(mine) === JSON.stringify(value);
+    const have = [].concat(mine).map(tidy);
+    return list.every((t) => !tidy(t) || have.includes(tidy(t)));
+  }
+  function post(id) {
+    const o = outbox.get(id);
+    if (mode === 'ws') {
+      if (!ws || ws.readyState !== 1) return hold();
+      const sock = ws;
+      o.by = sock;
+      sock.send(JSON.stringify({ t: 'answer', slideId: id, value: o.value }));
+      setTimeout(() => {
+        if (outbox.get(id) !== o || o.by !== sock || ws !== sock) return;
+        kick();
+        hold();
+      }, REPLY_MS);
+      return undefined;
     }
-    paintOff();
+    o.by = 'http';
+    const fail = (e) => {
+      if (outbox.get(id) !== o) return;
+      if (e && e.status) {
+        onMsg({ type: 'error', for: 'answer', slideId: id, message: e.message });
+        if (e.status === 409) poll();
+        return;
+      }
+      o.by = null; // 서버에 닿지 못했다: 쥐고 있다가 다시 보낸다
+      hold();
+    };
+    push('/answer', { slideId: id, value: o.value }).then((r) => (r ? onMsg({ type: 'ack', slideId: id, mine: r.mine }) : fail()), fail);
+    return undefined;
+  }
+  // 못 보낸 답을, 그 질문이 아직 열려 있을 때만 다시 보낸다.
+  function flush() {
+    for (const [id, o] of outbox) {
+      if (o.by) continue;
+      const sl = slideOf(id);
+      if (sl && sl.open) post(id);
+      else {
+        outbox.delete(id);
+        toast(missed(id), true);
+      }
+    }
     refreshSubmit();
   }
-  // 끊긴 동안 누른 보내기를, 같은 질문이 아직 열려 있을 때만 다시 보낸다.
-  function flushQueued() {
-    if (!queued || !state) return;
-    const q = queued;
-    const sl = state.status === 'live' && state.started ? (state.deck ? state.deck.find((x) => x.id === q.slideId) : state.slide) : null;
-    if (!sl || sl.id !== q.slideId || !sl.open) {
-      queued = null;
-      busy = false;
-      toast(sl && sl.id === q.slideId ? '그사이 응답이 마감돼서 보내지 못했어요.' : '그사이 질문이 넘어가서 보내지 못했어요.', true);
-      return;
-    }
-    if (mode === 'ws' && !(ws && ws.readyState === 1)) return;
-    queued = null;
-    // 끊기기 직전에 이미 닿았으면 다시 보내지 않는다(여러 번 보낼 수 있는 질문에서 두 번 들어가지 않게).
-    const same = isDone(sl) && (Array.isArray(sl.mine) && Array.isArray(q.value) && typeof q.value[0] === 'string' ? q.value.every((t) => sl.mine.includes(String(t).trim()))
-      : typeof q.value === 'string' && Array.isArray(sl.mine) ? sl.mine.includes(q.value.trim()) : JSON.stringify(sl.mine) === JSON.stringify(q.value));
-    if (same) {
-      busy = false;
-      store.set(K_DRAFT + sl.id, null);
-      draft = null;
-      editing = false;
-      lastKey = null;
-      render();
-      return;
-    }
-    busy = true;
-    refreshSubmit();
-    send({ t: 'answer', slideId: q.slideId, value: q.value });
+  function missed(id) {
+    const sl = slideOf(id);
+    if (!sl) return '그사이 질문이 넘어가서 보내지 못했어요.';
+    const i = state.deck ? state.deck.indexOf(sl) : at;
+    return i === at ? '그사이 응답이 마감돼서 보내지 못했어요.' : `${i + 1}번 질문은 그사이 마감돼서 답을 보내지 못했어요.`;
+  }
+  // 답이 서버에 닿았다. 지금 보는 질문일 때만 쓰던 것을 비운다.
+  function settle(id) {
+    const held = outbox.delete(id);
+    store.set(K_DRAFT + id, null);
+    const sl = here();
+    if (!held || !sl || sl.id !== id) return;
+    editing = false;
+    draft = null;
   }
 
+  // 답 말고 나머지(이름, 공감, 질문, 반응)를 보낸다.
+  const LOST = '연결이 끊겼어요. 다시 연결되면 한 번 더 눌러 주세요.';
   async function send(msg) {
     if (mode === 'ws') {
       if (ws && ws.readyState === 1) {
         ws.send(JSON.stringify(msg));
-        if (msg.t === 'answer') {
-          // 답이 오지 않으면 끊긴 것으로 보고, 쥐고 있다가 다시 붙어서 보낸다.
-          waiting = { slideId: msg.slideId, value: msg.value };
-          clearTimeout(ackTimer);
-          ackTimer = setTimeout(() => {
-            if (!waiting || stopped) return;
-            queue({ slideId: waiting.slideId, value: waiting.value });
-            kick();
-          }, 5000);
-        }
-      } else if (msg.t === 'answer') queue(msg);
-      else if (msg.t !== 'react') onMsg({ type: 'error', for: msg.t, message: '연결이 끊겼어요. 다시 연결되면 한 번 더 눌러 주세요.' });
+        if (msg.t !== 'react') expect(REPLY_MS);
+      } else if (msg.t !== 'react') onMsg({ type: 'error', for: msg.t, message: LOST });
       return;
     }
+    const { t, ...body } = msg;
     try {
-      if (msg.t === 'answer') {
-        const r = await api('POST', `/api/play/${code}/answer`, { slideId: msg.slideId, value: msg.value }, tokenHeader);
-        onMsg({ type: 'ack', slideId: msg.slideId, mine: r.mine });
-      } else if (msg.t === 'profile') onMsg(await api('POST', `/api/play/${code}/profile`, { nickname: msg.nickname, avatar: msg.avatar }, tokenHeader));
-      else if (msg.t === 'qna') onMsg(await api('POST', `/api/play/${code}/qna`, { action: msg.action, text: msg.text, id: msg.id }, tokenHeader));
-      else if (msg.t === 'vote') onMsg(await api('POST', `/api/play/${code}/vote`, { slideId: msg.slideId, id: msg.id }, tokenHeader));
-      else if (msg.t === 'react') await api('POST', `/api/play/${code}/react`, { k: msg.k }, tokenHeader);
+      if (t === 'react') return void (await call('POST', '/react', body));
+      const s = await push('/' + t, body);
+      if (s) onMsg(s);
     } catch (e) {
-      if (msg.t === 'react') return;
-      if (!e.status) {
-        // 서버에 닿지 못했다: 응답은 쥐고 있다가 다시 보내고, 나머지는 그 자리에서 알린다.
-        setOnline(false);
-        if (msg.t === 'answer') return queue(msg);
-        return onMsg({ type: 'error', for: msg.t, message: '연결이 끊겼어요. 다시 연결되면 한 번 더 눌러 주세요.' });
-      }
-      onMsg({ type: 'error', for: msg.t, message: e.message });
+      if (t === 'react') return;
+      if (!e.status) setOnline(false);
+      onMsg({ type: 'error', for: t, message: e.status ? e.message : LOST });
       if (e.status === 409) poll();
     }
   }
@@ -290,7 +398,6 @@
   // ----- 화면 상태 -----
   let draft = null; // 작성 중인 응답
   let editing = false;
-  let busy = false;
   let lastKey = null;
   let at = 0; // 청중 속도일 때 내가 보고 있는 슬라이드 (deck.length면 마무리 장면)
   let placed = false; // 청중 속도에서 처음 볼 슬라이드를 정했는지
@@ -310,18 +417,35 @@
   let starDraft = 0;
   let rating = false;
   let dirty = false; // 이 질문에서 무엇이든 손댔는지
-  let profileWait = false; // 이름 바꾸기를 보내고 답을 기다리는 중
+  let profileWait = null; // 이름과 캐릭터를 보내고 대답을 기다리는 중: {msg, by: 보낸 소켓}
   let openQ = ''; // 긴 질문을 펼쳐 둔 슬라이드
   const celebrated = new Set();
   const told = new Set(); // 보내지 않은 답이 있다고 이미 알린 질문
   const opened = new Set(); // 보기가 이미 한 번 등장한 퀴즈
+  const HUSH_MS = 3600; // 큰 화면이 시상대를 3위부터 하나씩 올려 1위가 나오기까지(휴대폰이 먼저 말하지 않게 조금 넉넉히)
+  let hushTill = 0; // 이때까지는 최종 순위를 말하지 않는다
 
   const cur = () => (state.deck ? state.deck[Math.min(at, state.deck.length - 1)] : state.slide);
+  // 지금 내 앞에 있는 슬라이드. 입장하기 전과 마무리 장면에서는 없다.
+  const here = () => (state && state.status === 'live' && state.started && state.me && !(state.deck && at >= state.deck.length) ? cur() : null);
+  const onStage = (x) => !!x && !!state.slide && x.id === state.slide.id; // 발표자가 지금 보여 주는 슬라이드인지
   const isDone = (x) => x.mine !== null && x.mine !== undefined;
   const asksAnswer = (x) => x.type !== 'content' && x.type !== 'qna';
+  const kindOf = (x) => (x.type === 'content' ? '읽을거리' : (TYPES[x.type] || {}).name || '');
+  // 큰 숫자·인용·참여 안내에는 제목이 나오지 않는다. 다른 모양일 때 적어 둔 제목이 휴대폰에만 보이면 안 된다.
+  const NO_TITLE = ['number', 'quote', 'join'];
+  const titleOf = (x) => (x.type === 'content' && NO_TITLE.includes(x.config.layout) ? '' : x.question || '');
+  // 목록에서 부르는 이름: 제목이 없는 읽을거리는 적힌 첫 줄로 부른다
+  const nameOf = (x) => {
+    const c = x.config;
+    const first = (t) => (t || '').split('\n')[0];
+    if (x.type !== 'content' || titleOf(x)) return titleOf(x) || kindOf(x);
+    if (c.layout === 'join') return '참여 안내';
+    return (c.layout === 'number' ? [c.big, first(c.body)].filter(Boolean).join(' · ') : first(c.body || (c.layout === 'quote' ? x.question : ''))) || kindOf(x);
+  };
   const col = (i) => `var(--c${(i % 8) + 1})`;
   const saveDraft = () => {
-    const sl = state && state.status === 'live' && state.started && state.me ? cur() : null;
+    const sl = here();
     if (sl && !editing) store.set(K_DRAFT + sl.id, draft === null ? null : { v: draft, t: Date.now() });
   };
   const loadDraft = (sl) => {
@@ -330,10 +454,15 @@
   };
   const emptyDraft = (d) => d === null || d === undefined || d === '' || (Array.isArray(d) && !d.some((x) => (Array.isArray(x) ? true : x !== '' && x !== 0 && x !== null && x !== undefined)));
 
-  function onMsg(msg) {
+  // live: 바로 앞 소식에 이어서 온 소식인지(새로 붙었거나 한참 만에 들은 것이면 false)
+  function onMsg(msg, live) {
     if (msg.type === 'state') {
-      const prevSlide = state && state.started && state.status === 'live' && state.me ? cur() : null;
+      const prevSlide = here();
+      const was = state;
+      const delay = was && was.now && msg.now ? Math.max(0, skew - (msg.now - Date.now())) : 0; // 길에서 늦어진 시간
       state = msg;
+      refused = false;
+      clearInterval(againTimer);
       if (msg.now) skew = msg.now - Date.now();
       // 같은 카운트다운의 소식이 거듭 와도 숫자가 뒤로 가지 않게 처음 정한 때를 지킨다.
       if (msg.phase !== 'ready') readyAt = 0;
@@ -344,11 +473,17 @@
         const i = state.deck.findIndex((x) => asksAnswer(x) && !isDone(x));
         at = state.deck.some(isDone) ? (i < 0 ? state.deck.length - 1 : i) : 0;
       }
-      const nowSlide = state.started && state.status === 'live' && state.me ? cur() : null;
+      const nowSlide = here();
+      if (live && msg.quiz && msg.quiz.final && was && was.slide && was.slide.id === msg.slide.id && was.phase !== 'board') {
+        // 최종 순위가 지금 막 올라오기 시작했다. 물어보는 방식은 평균 1초 늦게 안다.
+        const ms = HUSH_MS - delay - (mode === 'poll' ? POLL_MS / 2 : 0);
+        hushTill = Date.now() + ms;
+        setTimeout(() => render(), ms + 30);
+      } else if (!msg.quiz || !msg.quiz.final) hushTill = 0;
       if (!prevSlide || !nowSlide || prevSlide.id !== nowSlide.id) {
         // 쓰던 글은 기기에 남아 있어서, 같은 질문으로 돌아오면 다시 나타난다. 보내진 것으로 읽히지 않게 말하고, 퀴즈가 시작될 때는 가리지 않는다.
         const wrote = typeof draft === 'string' || (prevSlide && prevSlide.type === 'wordcloud');
-        if (prevSlide && nowSlide && wrote && dirty && !editing && !isDone(prevSlide) && !emptyDraft(draft) && nowSlide.type !== 'quiz' && !told.has(prevSlide.id)) {
+        if (prevSlide && nowSlide && wrote && dirty && !editing && !isDone(prevSlide) && !sending(prevSlide) && !emptyDraft(draft) && nowSlide.type !== 'quiz' && !told.has(prevSlide.id)) {
           told.add(prevSlide.id); // 같은 질문을 두고 거듭 말하지 않는다
           const t = toast('앞 질문의 답은 보내지 않았어요. 그 질문이 다시 열리면 이어서 쓸 수 있어요.', { ms: 4200 });
           t.replaceChild(icon('edit', 18), t.firstChild);
@@ -358,44 +493,50 @@
         editing = false;
         dirty = false;
       }
-      if (waiting && (!nowSlide || nowSlide.id !== waiting.slideId) && !(state.deck && state.deck.some((x) => x.id === waiting.slideId))) {
-        // 기다리던 질문이 넘어갔다: 더 기다리지 않는다.
-        clearTimeout(ackTimer);
-        waiting = null;
-      }
-      busy = !!queued || !!waiting;
-      note();
       if (msg.status === 'ended') {
         stopped = true;
-        queued = null;
+        dropWs();
+        outbox.clear();
         for (const s of [profileSheet, qnaSheet, paceSheet]) if (s) s.close();
       }
-      if (msg.me && profileSheet && profileWait) profileSheet.close();
-      profileWait = false;
+      // 확인은 못 들었지만 이미 닿아 있는 답
+      for (const [id, o] of outbox) if (arrived((slideOf(id) || {}).mine, o.value)) settle(id);
+      note();
+      if (profileWait && !msg.me && profileWait.by !== (mode === 'ws' ? ws : 'http')) sendProfile(profileWait.msg); // 입장을 누른 뒤 연결이 바뀌었다: 다시 보낸다
+      else if (msg.me) {
+        if (profileWait && profileSheet) profileSheet.close();
+        profileWait = null;
+      }
       render();
-      flushQueued();
+      flush();
     } else if (msg.type === 'ack') {
-      clearTimeout(ackTimer);
-      waiting = null;
-      const sl = state && state.started ? (state.deck ? state.deck.find((x) => x.id === msg.slideId) : state.slide) : null;
-      store.set(K_DRAFT + msg.slideId, null);
-      if (sl && sl.id === msg.slideId) {
-        sl.mine = msg.mine;
-        editing = false;
-        draft = null;
-        busy = false;
-        note();
-        render();
-      }
-    } else if (msg.type === 'error') {
-      if (msg.for === 'answer') {
-        clearTimeout(ackTimer);
-        waiting = null;
-      }
-      busy = false;
-      profileWait = false;
-      if (!showError(msg.for, msg.message)) toast(msg.message, true);
+      settle(msg.slideId);
+      const sl = slideOf(msg.slideId);
+      if (sl) sl.mine = msg.mine;
+      paintOff();
+      note();
+      render(); // 다른 질문을 보고 있으면 바뀐 것이 없어서 그 화면은 그대로다
       refreshSubmit();
+    } else if (msg.type === 'error') {
+      if (msg.for === 'join') {
+        if (!state) return viewRefused(msg.message);
+        dropWs();
+        setOnline(false);
+        return startPolling();
+      }
+      let far = false;
+      if (msg.for === 'answer') {
+        // 소켓의 대답은 보낸 순서대로 온다: 어느 질문인지 적혀 있지 않으면 가장 먼저 보낸 것이다.
+        const id = msg.slideId || ([...outbox].find(([, o]) => o.by === ws) || [])[0];
+        outbox.delete(id);
+        far = !!id && (here() || {}).id !== id;
+        if (far) toast(missed(id), true); // 지금 질문의 오류처럼 보이지 않게 따로 알린다
+      }
+      if (msg.for === 'profile') profileWait = null;
+      if (!far && !showError(msg.for, msg.message)) toast(msg.message, true);
+      paintJoining();
+      refreshSubmit();
+      if (far) return;
       for (const b of mainEl.querySelectorAll('.ptile')) {
         b.disabled = false;
         b.classList.remove('picked');
@@ -405,6 +546,7 @@
       if (msg.ended && state && state.me) return onMsg({ type: 'state', status: 'ended', title: msg.title || state.title, theme: state.theme, me: state.me, rated: 0 });
       stopped = true;
       state = null;
+      dropWs();
       paintOff();
       if (msg.theme) applyTheme(msg.theme);
       viewGone(msg);
@@ -492,6 +634,14 @@
     // 몸통의 높이: 2x2 판·그림·보기 줄이 이 안에 맞춰 커지고 작아진다.
     const body = mainEl.querySelector('.p-body');
     if (body) root.style.setProperty('--bh', body.clientHeight + 'px');
+    // 판 위아래에 놓이는 글(지금 놓을 항목, 두 축의 이름)의 높이. 판이 줄면 축 이름이 줄을 바꿀 수 있어 한 번 더 잰다.
+    const now = body && body.querySelector('.xy-now');
+    for (let i = 0; now && i < 2; i++) {
+      root.style.setProperty('--now', now.offsetHeight + 'px');
+      root.style.setProperty('--axes', [...body.querySelectorAll('.xy-axis')].reduce((sum, x) => sum + x.offsetHeight, 0) + 'px');
+    }
+    const num = body && body.querySelector('.read-num');
+    if (num) num.style.fontSize = ([104, 88, 72, 60, 50, 42].find((px) => wordWidth(num.textContent, px) <= body.clientWidth - 32) || 34) + 'px';
     fitTiles();
     for (const ta of root.querySelectorAll('.inwrap.area textarea')) grow(ta);
     fades();
@@ -540,14 +690,33 @@
       if (texts.every((t) => wordWidth(t.textContent, px) <= room && Math.round(t.offsetHeight / (px * 1.22)) <= max) && body.scrollHeight <= body.clientHeight + 1) return;
     }
   }
-  // 아래에 더 있으면 끝을 흐려서 알려 준다.
+  // 아래에 더 있으면 끝을 흐려서 알려 준다. 딱 맞게 잘린 목록은 거기서 끝난 것처럼 보이므로, 가려진 보기는 몇 개인지도 말한다(한 번 밀어 보면 사라진다).
+  let moved = null; // 손으로 밀어 본 몸통
+  const below = el('button', { class: 'p-below hidden', type: 'button', onpointerdown: (e) => e.preventDefault(), onclick: () => {
+    const b = mainEl.querySelector('.p-body');
+    if (b) b.scrollBy({ top: b.clientHeight * .8, behavior: reducedMotion() ? 'auto' : 'smooth' });
+  } }, el('span'), icon('down', 18));
   function fades() {
-    for (const b of mainEl.querySelectorAll('.p-body, .p-copy')) b.classList.toggle('more', !b.classList.contains('ready') && b.scrollHeight - b.clientHeight - b.scrollTop > 8);
+    let n = 0;
+    for (const b of mainEl.querySelectorAll('.p-body, .p-copy')) {
+      const more = !b.classList.contains('ready') && b.scrollHeight - b.clientHeight - b.scrollTop > 8;
+      b.classList.toggle('more', more);
+      if (!more || b === moved) continue;
+      const edge = b.getBoundingClientRect().bottom;
+      n += Array.from(b.querySelectorAll('.opt, .rank-opt, .pt-row, .rate')).filter((x) => x.getBoundingClientRect().top + x.offsetHeight / 2 > edge).length;
+    }
+    below.classList.toggle('hidden', !n || root.classList.contains('kb'));
+    if (!n) return;
+    below.firstChild.textContent = `아래에 ${n}개 더 있어요`;
+    if (below.parentNode !== mainEl) mainEl.insertBefore(below, foot && foot.parentNode === mainEl ? foot : null);
   }
   document.addEventListener('scroll', (e) => {
-    if (e.target.classList && (e.target.classList.contains('p-body') || e.target.classList.contains('p-copy'))) fades();
+    const c = e.target.classList;
+    if (!c || !(c.contains('p-body') || c.contains('p-copy'))) return;
+    if (e.target.scrollTop > 12) moved = e.target;
+    fades();
   }, { capture: true, passive: true });
-  if (document.fonts && document.fonts.addEventListener) document.fonts.addEventListener('loadingdone', () => fit());
+  LP.onFonts(() => fit());
   // 여러 줄 칸은 쓰는 만큼 자란다. 글자 수는 칸 아래 줄에 따로 있어서 글과 겹치지 않는다.
   function grow(ta) {
     const cs = getComputedStyle(ta);
@@ -607,7 +776,7 @@
     const s = state;
     if (!s || !s.me || plain) {
       qnaBtn = null;
-      return el('header', { class: 'p-head' }, brand(), s && s.title ? el('span', { class: 'p-sess', text: `${s.title} · ${fmtCode(code)}` }) : null);
+      return el('header', { class: 'p-head' }, brand(), s && s.title ? el('span', { class: 'p-sess' }, el('span', { class: 't', text: s.title }), el('span', { class: 'c', text: ` · ${fmtCode(code)}` })) : null);
     }
     const live = s.status === 'live';
     const tools = el('div', { class: 'p-tools' });
@@ -628,7 +797,8 @@
   let timerRaf = 0;
   function renderTimer() {
     cancelAnimationFrame(timerRaf);
-    const on = !!(state && state.status === 'live' && state.started && state.deadline && state.timerMs);
+    // 각자 넘기는 발표에서 시간은 발표자가 보여 주는 질문의 것이다: 다른 질문을 보는 사람에게는 재지 않는다.
+    const on = !!(state && state.status === 'live' && state.started && state.deadline && state.timerMs && (!state.deck || onStage(here())));
     const changed = timerBar.classList.contains('hidden') === on;
     timerBar.classList.toggle('hidden', !on);
     if (changed) fit(); // 머리 블록의 높이가 바뀐다
@@ -704,7 +874,6 @@
     } }, el('span'), icon('down', 16));
   }
   function questionField(sl, index, total, full) {
-    const info = TYPES[sl.type] || { name: '' };
     sceneId = '';
     field.className = 'p-field';
     field.style.removeProperty('--field');
@@ -712,10 +881,10 @@
     field.style.removeProperty('--hf');
     if (full) field.dataset.full = '1';
     else delete field.dataset.full;
-    const q = sl.question || '';
+    const q = titleOf(sl);
     put(clear(field), headEl(),
       el('div', { class: 'p-qwrap' },
-        el('div', { class: 'p-qtop' }, el('p', { class: 'pl-kicker p-eyebrow', text: `${index + 1} / ${total} · ${info.name}` }), moreBtn(sl.id)),
+        el('div', { class: 'p-qtop' }, el('p', { class: 'pl-kicker p-eyebrow', text: `${index + 1} / ${total} · ${kindOf(sl)}` }), moreBtn(sl.id)),
         q ? el('h1', { class: 'p-q disp' + (q.length > 90 ? ' xl' : q.length > 40 ? ' l' : ''), text: q }) : null),
       timerBar);
     root.classList.remove('is-scene');
@@ -733,7 +902,7 @@
   }
   const copy = (...kids) => el('main', { class: 'p-copy' }, kids);
   const bodyOf = (cls, ...kids) => el('main', { class: 'p-body' + (cls ? ' ' + cls : '') }, kids);
-  const heading = (text, live) => el('h1', { class: 'p-h disp', text, 'aria-live': live ? 'polite' : null });
+  const heading = (kids, live) => el('h1', { class: 'p-h disp', 'aria-live': live ? 'polite' : null }, kids);
   const para = (text) => el('p', { class: 'p-p', text });
 
   // ----- 바닥 줄 -----
@@ -787,12 +956,46 @@
   function paceRow(primary) {
     const last = at >= state.deck.length - 1;
     const end = at >= state.deck.length;
+    const back = detour && detour.to === at;
     return el('div', { class: 'rowx nav' },
       el('button', { class: 'btn lg prev', type: 'button', disabled: at <= 0, onclick: () => move(-1) }, '이전'),
-      primary || (end ? null : el('button', { class: 'btn primary lg pace-go', type: 'button', onclick: () => move(1) }, last ? '마무리' : '다음')));
+      primary || (end ? null : el('button', { class: 'btn primary lg pace-go', type: 'button', onclick: () => (back ? comeBack() : move(1)) }, back ? (detour.at >= state.deck.length ? '마무리로' : '하던 질문으로') : last ? '마무리' : '다음')));
   }
   function move(d) {
     goTo(at + d);
+  }
+  // 각자 넘기는 발표에서도 퀴즈는 발표자가 연다. 다른 질문을 보던 사람에게 알리고, 다녀온 뒤 하던 자리로 돌려보낸다.
+  let detour = null; // {to: 퀴즈, at: 하던 질문, editing, draft}
+  function comeBack() {
+    const d = detour;
+    detour = null;
+    goTo(d.at);
+    if (!d.editing) return;
+    editing = true;
+    draft = d.draft;
+    render(true);
+  }
+  function paintCall() {
+    const z = state && state.status === 'live' && state.started && state.me && state.deck && state.slide.type === 'quiz' ? state.slide : null;
+    const to = z && (z.phase === 'ready' || z.phase === 'open') ? state.deck.findIndex((x) => x.id === z.id) : -1;
+    const on = to >= 0 && to !== at && !isDone(state.deck[to]) && !sending(state.deck[to]);
+    const key = on ? z.id + z.phase : '';
+    if (callBar.dataset.key === key) return;
+    callBar.dataset.key = key;
+    const was = callBar.classList.contains('hidden');
+    callBar.classList.toggle('hidden', !on);
+    clear(callBar);
+    if (on) {
+      const left = z.phase === 'open' && state.deadline ? Math.max(0, state.deadline - (Date.now() + skew)) : 0;
+      callBar.classList.toggle('timed', left > 0);
+      put(callBar, left ? el('i', { class: 'left', 'aria-hidden': 'true', style: { '--from': Math.min(100, (left / state.timerMs) * 100) + '%', '--ms': left + 'ms' } }) : null,
+        el('span', { class: 't', text: z.phase === 'open' ? '지금 퀴즈가 시작됐어요' : '곧 퀴즈가 시작돼요' }),
+        el('button', { class: 'chip', type: 'button', onpointerdown: (e) => e.preventDefault(), onclick: () => {
+          detour = { to, at, editing, draft };
+          goTo(to);
+        } }, '퀴즈로 가기', icon('right', 18)));
+    }
+    if (was === on) fit();
   }
   function goTo(i) {
     at = Math.max(0, Math.min(state.deck.length, i));
@@ -817,6 +1020,18 @@
     if (!profileDraft.typed && !state.names) profileDraft.name = Avatars.nickname(profileDraft.avatar);
     if (!state.me) store.set(K_PROF, Object.assign(profileDraft, { t: Date.now() }));
     paint(true);
+  }
+  function sendProfile(msg) {
+    profileWait = { msg, by: mode === 'ws' ? ws : 'http' };
+    paintJoining();
+    send(msg);
+  }
+  // 누른 단추는 대답이 올 때까지 그렇다고 말한다.
+  function paintJoining() {
+    const b = root.querySelector('.join-form button[type=submit]');
+    if (!b) return;
+    b.disabled = !!profileWait;
+    b.textContent = state && state.me ? (profileWait ? '바꾸는 중' : '바꾸기') : profileWait ? '들어가는 중' : '입장하기';
   }
   function nameField(isEdit, onRoll) {
     const input = el('input', { type: 'text', maxlength: '16', placeholder: '이름을 적어 주세요', value: profileDraft.name, enterkeyhint: 'go', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', id: isEdit ? 'name-edit' : 'name-in' });
@@ -849,8 +1064,7 @@
         if (profileSheet) profileSheet.close();
         return;
       }
-      profileWait = true;
-      send({ t: 'profile', nickname: name, avatar: profileDraft.avatar });
+      sendProfile({ t: 'profile', nickname: name, avatar: profileDraft.avatar });
     };
     const label = el('label', { class: 'field' }, el('span', { text: state.names ? '이름 · 큰 화면에도 보여요' : '큰 화면에 보일 이름' }), el('div', { class: 'name-row' }, input, clearBtn));
     return { input, label, submit, sync: () => {
@@ -923,10 +1137,11 @@
 
   // ----- 유형별 입력 -----
   function submit(value) {
-    if (busy) return;
-    busy = true;
+    const sl = here();
+    if (!sl || sending(sl)) return;
     clearError(footErr);
-    send({ t: 'answer', slideId: cur().id, value });
+    outbox.set(sl.id, { value, by: null });
+    post(sl.id);
     refreshSubmit();
   }
   function trySubmit() {
@@ -934,8 +1149,12 @@
   }
   function refreshSubmit() {
     if (!submitBtn || !submitSpec) return;
-    submitBtn.disabled = busy || !submitSpec.valid();
-    submitBtn.textContent = queued ? '연결되면 보낼게요' : busy ? '보내는 중' : submitSpec.label || '보내기';
+    const o = outbox.get((here() || {}).id);
+    submitBtn.disabled = !!o || !submitSpec.valid();
+    submitBtn.textContent = !o ? submitSpec.label || '보내기' : o.by ? '보내는 중' : '연결되면 보낼게요';
+    // 답을 이미 눌렀으면 넘어가는 일이 건너뛰기가 아니다.
+    const skip = mainEl.querySelector('.skip');
+    if (skip) skip.textContent = o ? skip.dataset.then : skip.dataset.say;
   }
   const setSubmit = (spec) => {
     submitSpec = spec;
@@ -1029,7 +1248,7 @@
           draft = e.target.value;
           touch();
         }, onkeydown: (e) => {
-          if (e.key !== 'Enter' || e.isComposing) return;
+          if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return; // 229: 맥 사파리는 한글을 확정하는 Enter를 이렇게만 알린다
           e.preventDefault();
           trySubmit();
         } });
@@ -1042,7 +1261,8 @@
       setSubmit(null);
       const enter = !opened.has(sl.id);
       opened.add(sl.id);
-      const btns = c.options.map((o, i) => el('button', { class: 'ptile opt', type: 'button', style: { '--c': col(i) }, disabled: busy, onclick: (e) => {
+      const sent = outbox.get(sl.id);
+      const btns = c.options.map((o, i) => el('button', { class: 'ptile opt' + (sent && sent.value === i ? ' picked' : ''), type: 'button', style: { '--c': col(i) }, disabled: !!sent, onclick: (e) => {
         btns.forEach((b) => (b.disabled = true));
         e.currentTarget.classList.add('picked');
         submit(i);
@@ -1091,7 +1311,7 @@
           touch();
         });
         x.addEventListener('keydown', (e) => {
-          if (e.key !== 'Enter' || e.isComposing) return;
+          if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return; // 229: 맥 사파리는 한글을 확정하는 Enter를 이렇게만 알린다
           e.preventDefault();
           if (i < n - 1 && x.value.trim()) go(i + 1);
           else trySubmit();
@@ -1141,7 +1361,7 @@
         } }));
         return el('div', { class: 'rate', style: { '--c': col(i) } }, el('div', { class: 'rate-head', text: it }),
           el('div', { class: 'rate-btns' + (c.max === 6 ? ' n6' : ''), style: { '--cols': String(cols) } }, btns),
-          c.minLabel || c.maxLabel ? el('div', { class: 'rate-ends' }, el('span', { text: c.minLabel ? `1 · ${c.minLabel}` : '' }), el('span', { text: c.maxLabel ? `${c.maxLabel} · ${c.max}` : '' })) : null);
+          c.minLabel || c.maxLabel ? el('div', { class: 'rate-ends' }, el('span', { text: c.minLabel ? `1\u00a0· ${c.minLabel}` : '' }), el('span', { text: c.maxLabel ? `${c.maxLabel}\u00a0·\u00a0${c.max}` : '' })) : null);
       });
       paintHint();
       return { body: bodyOf(c.items.length === 1 ? 'mid' : '', rows, hint) };
@@ -1153,7 +1373,7 @@
       if (!Array.isArray(draft)) draft = editing && Array.isArray(sl.mine) ? [...sl.mine] : [];
       draft = draft.filter((v, k) => Number.isInteger(v) && v >= 0 && v < n && draft.indexOf(v) === k);
       const hint = el('p', { class: 'p-hint' });
-      const reset = el('button', { class: 'link-btn', type: 'button', text: '처음부터 다시 고르기', onclick: () => {
+      const reset = el('button', { class: 'link-btn', type: 'button', text: state.deck ? '다시 고르기' : '처음부터 다시 고르기', onclick: () => {
         draft = [];
         paint(true);
         touch();
@@ -1315,25 +1535,40 @@
         el('span', { class: 'lab t', text: c.yHigh || '높음' }), el('span', { class: 'lab b', text: c.yLow || '낮음' }), el('span', { class: 'lab l', text: c.xLow || '낮음' }), el('span', { class: 'lab r', text: c.xHigh || '높음' }), plot);
       const dots = c.items.map((it, i) => plot.appendChild(el('span', { class: 'xy-dot hidden', style: { '--c': col(i) }, text: String(i + 1) })));
       // 지금 놓을 항목은 판 바로 위에 늘 보인다: 작은 화면에서는 아래 목록이 접힌 곳에 있다.
-      const now = el('div', { class: 'xy-now', role: 'status' }, el('span', { class: 'n' }), el('span', { class: 't' }, el('small'), el('b')));
+      // 이름은 모두 한자리에 겹쳐 두고 하나만 보인다: 긴 이름과 짧은 이름을 오가도 판이 오르내리지 않는다.
+      let listed = false; // 아래 목록에서 항목을 골랐다: 다음에 누르는 자리는 그 항목의 것이다
+      const names = c.items.map((it) => el('b', { text: it }));
+      const now = el('div', { class: 'xy-now' + (c.items.some((it) => it.length > 16) ? ' long' : ''), role: 'status' }, el('span', { class: 'n' }), el('span', { class: 't' }, el('small'), el('span', { class: 'names' }, names)));
       const ranges = [];
       const items = c.items.map((it, i) => {
         const pos = el('small');
         const b = el('button', { class: 'xy-item', type: 'button', style: { '--c': col(i) }, onclick: () => {
           active = i;
+          listed = true;
           place();
+          const box = pad.closest('.p-body');
+          if (!wide) box.scrollTo({ top: 0, behavior: reducedMotion() ? 'auto' : 'smooth' }); // 목록까지 내려와 있으면 놓을 판이 보이게 올린다
         } }, el('span', { class: 'n', text: String(i + 1) }), el('span', { class: 't' }, it, pos));
         b._pos = pos;
         return b;
       });
+      // 같은 자리에 놓인 점들은 옆으로 벌려 번호가 모두 보이게 한다. 가장자리에서는 안쪽으로 벌린다.
+      const SIDE = 23;
+      const side = (i) => {
+        const [x, y] = draft[i];
+        const same = draft.reduce((list, q, k) => (q && q[0] === x && q[1] === y ? [...list, k] : list), []);
+        return same.indexOf(i) - (x > 8 ? same.length - 1 : x < 3 ? 0 : (same.length - 1) / 2);
+      };
       const place = () => {
         dots.forEach((d, i) => {
           const p = draft[i];
           d.classList.toggle('hidden', !p);
           d.classList.toggle('cur', i === active);
+          names[i].classList.toggle('on', i === active);
           if (p) {
             d.style.left = ((p[0] - 1) / 9) * 100 + '%';
             d.style.top = (1 - (p[1] - 1) / 9) * 100 + '%';
+            d.style.setProperty('--side', String(side(i)));
           }
           items[i].classList.toggle('on', i === active);
           items[i].classList.toggle('set', !!p);
@@ -1347,7 +1582,6 @@
         const left = draft.filter((p) => !p).length;
         now.style.setProperty('--c', col(active));
         now.firstChild.textContent = String(active + 1);
-        now.lastChild.lastChild.textContent = c.items[active];
         now.lastChild.firstChild.textContent = !left ? '모두 놓았어요 · 끌어서 고칠 수 있어요' : draft[active] ? '끌어서 자리를 고쳐 주세요' : `판을 눌러 놓아 주세요 · ${n - left + 1} / ${n}`;
         refreshSubmit();
       };
@@ -1357,36 +1591,51 @@
         const fy = Math.min(1, Math.max(0, (e.clientY - r.top) / r.height));
         return [1 + Math.round(fx * 9), 1 + Math.round((1 - fy) * 9)];
       };
+      let held = null; // {x, y, i, put}: 이미 놓인 점 i를 눌렀다. 끌면 그 점이 움직이고, 그냥 떼면 put일 때는 놓을 차례인 항목을 놓고 아니면 그 점을 고르기만 한다
+      const put1 = (e) => {
+        draft[active] = fromEvent(e);
+        place();
+        touch();
+      };
       pad.addEventListener('pointerdown', (e) => {
         e.preventDefault();
         try {
           pad.setPointerCapture(e.pointerId);
         } catch (err) { /* 무시 */ }
-        // 이미 놓인 점 가까이를 잡으면 그 점을 옮긴다.
         const r = plot.getBoundingClientRect();
         let best = -1;
         let bestD = 30;
         draft.forEach((p, i) => {
           if (!p) return;
-          const d = Math.hypot(r.left + ((p[0] - 1) / 9) * r.width - e.clientX, r.top + (1 - (p[1] - 1) / 9) * r.height - e.clientY);
+          const d = Math.hypot(r.left + ((p[0] - 1) / 9) * r.width + side(i) * SIDE - e.clientX, r.top + (1 - (p[1] - 1) / 9) * r.height - e.clientY);
           if (d < bestD) {
             bestD = d;
             best = i;
           }
         });
+        // 놓을 항목이 남았으면 누르기는 그 항목을 (같은 자리에라도) 놓는 것이다. 다 놓았으면 점을 누르면 고르고, 그 옆을 누르면 그리로 옮긴다.
+        const put = listed || !draft[active];
+        held = best >= 0 && (put || bestD < 15) ? { x: e.clientX, y: e.clientY, i: best, put } : null;
+        if (held) return;
         if (best >= 0) active = best;
-        draft[active] = fromEvent(e);
-        place();
-        touch();
+        put1(e);
       });
       pad.addEventListener('pointermove', (e) => {
         if (!e.buttons && e.pointerType === 'mouse') return;
         if (!pad.hasPointerCapture || !pad.hasPointerCapture(e.pointerId)) return;
-        draft[active] = fromEvent(e);
-        place();
-        touch();
+        if (held) {
+          if (Math.hypot(e.clientX - held.x, e.clientY - held.y) < 10) return;
+          active = held.i;
+          held = null;
+        }
+        put1(e);
       });
-      pad.addEventListener('pointerup', () => {
+      pad.addEventListener('pointercancel', () => (held = null));
+      pad.addEventListener('pointerup', (e) => {
+        if (held && held.put) put1(e);
+        else if (held) active = held.i;
+        held = null;
+        listed = false;
         const next = draft.findIndex((p) => !p);
         if (next >= 0) active = next;
         place();
@@ -1519,10 +1768,13 @@
     const c = sl.config;
     const v = sl.mine;
     const link = action ? el('button', { class: 'recap-link', type: 'button', onclick: action.fn, text: action.label }) : null;
-    const one = (marker, small, text, color) => el('div', { class: 'recap', style: color ? { '--c': color } : null }, marker, el('div', { class: 'tx' }, el('small', { text: small }), text), link);
-    const many = (small, lines) => el('div', { class: 'recap col' }, el('small', { text: small }), el('div', { class: 'lines' }, lines), link);
     const nm = (i) => el('span', { class: 'n', style: { '--c': col(i) }, text: String(i + 1) });
-    const line = (marker, text, val) => el('div', { class: 'ln' }, marker, el('span', { class: 't', text }), val ? el('b', { text: val }) : null);
+    const line = (marker, kids, val) => el('div', { class: 'ln' }, marker, el('span', { class: 't' }, kids), val ? el('b', { text: val }) : null);
+    // 고치기는 제목 줄에 둔다: 답이 길어 카드가 접힌 곳까지 내려가도 보인다.
+    const many = (small, lines) => el('div', { class: 'recap col' }, el('div', { class: 'hd' }, el('small', { text: small }), link), el('div', { class: 'lines' }, lines));
+    // 짧은 답 하나는 한 줄로. 긴 답은 옆의 단추에 눌리지 않게 제목 아래에서 카드 너비를 다 쓴다.
+    const one = (marker, small, text) => (text.length > (link ? 12 : 30) ? many(small, line(marker, text))
+      : el('div', { class: 'recap' }, marker, el('div', { class: 'tx' }, el('small', { text: small }), text), link));
     switch (sl.type) {
       case 'choice':
         if (v.length === 1) return one(nm(v[0]), '내가 고른 답', c.options[v[0]]);
@@ -1532,10 +1784,10 @@
         return one(nm(v), '내가 고른 답', c.options[v]);
       case 'wordcloud': return many('내가 보낸 단어', el('div', { class: 'chips' }, v.map((t) => el('span', { class: 'chip', text: t }))));
       case 'open': return many(v.length > 1 ? `내가 쓴 의견 ${v.length}개` : '내가 쓴 의견', v.map((t) => el('p', { class: 'quote', text: t })));
-      case 'scale': return many('내가 준 점수', c.items.map((it, i) => line(nm(i), it, `${v[i]}점`)));
+      case 'scale': return many('내가 준 점수', c.items.map((it, i) => line(null, it, `${v[i]}점`))); // 문항에는 번호가 없다(큰 화면도 같다)
       case 'ranking': return many('내가 정한 순서', v.map((i, pos) => line(el('span', { class: 'n rank', text: String(pos + 1) }), c.options[i])));
       case 'points': return many('내가 나눈 점수', c.options.map((o, i) => (v[i] > 0 ? line(nm(i), o, `${v[i]}점`) : null)));
-      case 'grid': return many('내가 놓은 자리', c.items.map((it, i) => line(nm(i), it, `${c.xLabel || '가로'} ${v[i][0]} · ${c.yLabel || '세로'} ${v[i][1]}`)));
+      case 'grid': return many('내가 놓은 자리', c.items.map((it, i) => line(nm(i), [it, el('small', { text: `${c.xLabel || '가로'} ${v[i][0]} · ${c.yLabel || '세로'} ${v[i][1]}` })]))); // 축 이름이 길 수 있어 옆이 아니라 아래에
       case 'pin': return one(el('span', { class: 'n', style: { '--c': 'var(--c3)' } }, icon('check', 18)), '내 응답', '핀을 꽂았어요');
       case 'number': return one(el('span', { class: 'n plain' }, icon('check', 18)), '내가 고른 숫자', fmtNum(v) + (c.unit || ''));
       default: return null;
@@ -1605,7 +1857,8 @@
     if (closedEl) closedEl.classList.toggle('hidden', !!open);
   }
   // 질문 쓰는 줄: 칸과 보내기 버튼이 한 줄에 있다(키보드 위에서도 그대로).
-  function qnaForm() {
+  // go: 같은 화면에 있는 '다음' 버튼. 으뜸 버튼은 하나라서, 쓰는 글이 있을 때만 보내기가 으뜸이 된다.
+  function qnaForm(go) {
     const ta = el('textarea', { maxlength: '150', rows: '1', placeholder: window.innerWidth < 340 ? '질문 적기' : '궁금한 것을 적어 주세요', enterkeyhint: 'send', 'aria-label': '질문' });
     const w = inwrap(ta, 150);
     w.classList.add('cur', 'area');
@@ -1623,15 +1876,23 @@
       ta.value = '';
       ta.dispatchEvent(new Event('input'));
     };
+    const btn = el('button', { class: 'btn primary', type: 'button', onclick: ask, text: '보내기' });
+    const lead = () => {
+      if (!go) return;
+      btn.classList.toggle('primary', !!ta.value.trim());
+      go.classList.toggle('primary', !ta.value.trim());
+    };
+    lead();
     ta.addEventListener('input', () => {
       clearError(qnaErr);
+      lead();
     });
     ta.addEventListener('keydown', (e) => {
-      if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+      if (e.key !== 'Enter' || e.shiftKey || e.isComposing || e.keyCode === 229) return;
       e.preventDefault();
       ask();
     });
-    return el('div', { class: 'q-form' }, qnaErr, el('div', { class: 'rowx' }, w, el('button', { class: 'btn primary', type: 'button', onclick: ask, text: '보내기' })));
+    return el('div', { class: 'q-form' }, qnaErr, el('div', { class: 'rowx' }, w, btn));
   }
   function openQna() {
     if (qnaSheet || !state || !state.qna) return;
@@ -1662,7 +1923,7 @@
       return el('button', { class: 'pace-item' + (i === at ? ' on' : '') + (done ? ' done' : ''), type: 'button', onclick: () => {
         paceSheet.close();
         goTo(i);
-      } }, el('span', { class: 'n' }, done ? icon('check', 18) : String(i + 1)), el('span', { class: 't' }, x.question || (TYPES[x.type] || {}).name || '', el('small', { text: !ask ? '읽을거리' : done ? '답했어요' : x.open ? '아직 답하지 않았어요' : '마감됐어요' })));
+      } }, el('span', { class: 'n' }, done ? icon('check', 18) : String(i + 1)), el('span', { class: 't' }, el('span', { class: 'nm', text: nameOf(x) }), el('small', { text: !ask ? kindOf(x) : done ? '답했어요' : sending(x) ? '보내는 중이에요' : x.open ? '아직 답하지 않았어요' : '마감됐어요' })));
     }));
     paceSheet = sheet('질문 목록', list, { parent: root, onClose: () => {
       paceSheet = null;
@@ -1670,11 +1931,17 @@
   }
 
   // ----- 장면들 -----
+  // 긴 이름이 줄을 넘겨도 "님"이나 한 글자만 다음 줄에 남지 않게 끝의 두 글자와 묶는다(그림글자는 쪼개지 않는다).
+  function hello(name) {
+    const letters = window.Intl && Intl.Segmenter ? Array.from(new Intl.Segmenter('ko').segment(name), (x) => x.segment) : Array.from(name);
+    const tail = letters.slice(-2).join('');
+    return ['환영해요, ' + name.slice(0, name.length - tail.length), el('span', { class: 'p-tie', text: tail + ' 님' })];
+  }
   function viewLobby() {
     const s = state;
     root.dataset.room = 'lobby';
     scene({ id: 'lobby', h: 50, hero: 228, mood: 1, bubble: '들어왔어요!' });
-    mount(copy(heading(`환영해요, ${s.me.name} 님`), para('곧 시작해요. 앞의 큰 화면에서 내 캐릭터를 찾아보세요.'),
+    mount(copy(heading(hello(s.me.name)), para('곧 시작해요. 앞의 큰 화면에서 내 캐릭터를 찾아보세요.'),
       el('div', { class: 'crowd-s' }, el('span', { class: 'ava-stack lobby-faces' }), el('span', { class: 'lobby-count' })),
       s.names ? el('p', { class: 'join-note warn' }, icon('alert', 18), el('span', { text: '이 발표는 이름과 응답이 함께 기록돼요.' })) : null), footWait());
     paintLobby();
@@ -1682,17 +1949,18 @@
   function paintLobby() {
     const lc = mainEl.querySelector('.lobby-count');
     if (!lc) return;
-    const n = state.joined || 1;
+    const n = state.joined || 1; // 지금 이어져 있는 휴대폰 수. 화면을 꺼 둔 사람은 빠져서, 함께 보이는 얼굴보다 적을 때가 있다
     // 먼저 와 있는 사람들의 캐릭터(서버가 준 만큼, 없으면 내 캐릭터 하나)
-    const faces = (state.faces && state.faces.length ? state.faces : [state.me.avatar]).slice(0, 5);
+    const others = (state.faces || []).slice(0, 5);
+    const faces = others.length ? others : [state.me.avatar];
     const stack = mainEl.querySelector('.lobby-faces');
     if (stack && stack.dataset.sig !== faces.join()) {
       stack.dataset.sig = faces.join();
       put(clear(stack), faces.map((code) => Avatars.el(code)));
     }
     clear(lc);
-    if (n > 1) put(lc, el('b', { text: `${fmtNum(n)}명` }), '이 함께하고 있어요');
-    else lc.textContent = '곧 다른 분들도 들어올 거예요';
+    if (n > Math.max(1, others.length)) put(lc, el('b', { text: `${fmtNum(n)}명` }), '이 함께하고 있어요');
+    else lc.textContent = others.length ? '먼저 들어온 분들이에요' : '곧 다른 분들도 들어올 거예요';
   }
   function viewEnded() {
     const s = state;
@@ -1718,7 +1986,7 @@
       rating = true;
       paintSend();
       try {
-        const r = await api('POST', `/api/play/${code}/rate`, { stars: starDraft }, tokenHeader);
+        const r = await call('POST', '/rate', { stars: starDraft });
         rating = false;
         onMsg(r);
       } catch (e) {
@@ -1769,16 +2037,83 @@
     paintChrome();
     fit();
   }
+  // 들어오지 못했다(같은 곳에서 한꺼번에 너무 많이 들어온 때 등). 까닭을 그대로 보여 주고, 한 번은 저절로 다시 해 본다.
+  let againTimer = null;
+  let againLeft = 20; // 저절로 다시 해 보기까지 남은 초. 0이면 이미 써 버렸다
+  function viewRefused(message) {
+    refused = true;
+    pollNo++;
+    clearTimeout(pollTimer);
+    clearTimeout(retryTimer);
+    clearInterval(againTimer);
+    root.dataset.room = 'end';
+    const hint = el('p', { class: 'p-hint' });
+    const say = () => {
+      hint.textContent = againLeft > 0 ? `${againLeft}초 뒤에 저절로 한 번 더 해 볼게요` : '계속 안 되면 발표자에게 알려 주세요';
+    };
+    say();
+    scene({ id: 'refused', code: LP.HOST, bg: 'var(--scene-closed)', h: 40, hero: 170, mood: 5, bubble: '앗!', plain: true });
+    mount(copy(heading('지금은 들어갈 수 없어요', true), para(message), hint),
+      el('footer', { class: 'pl-foot p-foot' }, el('button', { class: 'btn primary lg', type: 'button', text: '다시 시도', onclick: retryJoin })));
+    if (againLeft > 0) {
+      againTimer = setInterval(() => {
+        againLeft--;
+        if (againLeft > 0) say();
+        else retryJoin();
+      }, 1000);
+    }
+    paintChrome();
+    fit();
+  }
+  function retryJoin() {
+    if (!refused) return;
+    refused = false;
+    clearInterval(againTimer);
+    const b = mainEl.querySelector('.btn.primary');
+    if (b) {
+      b.disabled = true;
+      b.textContent = '다시 해 보는 중';
+    }
+    // 거절은 아주 빨리 오기도 한다: 눌렀는데 아무 일도 없었던 것처럼 보이지 않게 한 박자 둔다.
+    setTimeout(() => (mode === 'poll' ? poll() : kick()), 600);
+  }
+  // 각자 넘기는 발표에서는 내용 슬라이드를 휴대폰에서 읽는다. 큰 화면과 같은 모양으로 그린다.
+  const READ_IMAGE = ['heading', 'paragraph', 'bullets', 'image'];
+  function viewRead(sl, index, lastHint) {
+    const c = sl.config;
+    const text = (t, cls) => (t ? el('p', { class: cls || 'read-body', text: t }) : null);
+    const img = c.imageId && READ_IMAGE.includes(c.layout) ? el('img', { class: 'read-img', src: '/img/' + c.imageId, alt: '이 슬라이드의 이미지', onload: fit }) : null;
+    if (c.layout === 'join' || (c.layout === 'heading' && !img)) {
+      // 제목과 참여 안내는 큰 화면에서처럼 진행 캐릭터가 나와서 말한다.
+      const join = c.layout === 'join';
+      const short = (c.body || '').length < 90; // 글이 짧으면 캐릭터가 더 크게 나온다
+      scene({ id: 'read:' + sl.id, code: LP.HOST, h: short ? 50 : 40, hero: short ? 224 : 176, mood: 1, bubble: join ? '같이 해요!' : index ? '' : '시작해 볼까요?' });
+      return mount(copy(el('p', { class: 'pl-kicker p-eyebrow', text: `${index + 1} / ${state.total} · ${kindOf(sl)}` }),
+        join ? [heading('옆 사람도 함께할 수 있어요'), text('큰 화면의 QR을 찍거나 이 코드를 넣으면 돼요.'), el('div', { class: 'score plain' }, el('span', { text: fmtCode(code) }))]
+          : [titleOf(sl) ? heading(titleOf(sl)) : null, text(c.body)], lastHint), footWait());
+    }
+    questionField(sl, index, state.total);
+    const lines = (c.body || '').split('\n').map((x) => x.trim().replace(/^[-•·*]\s*/, '')).filter(Boolean);
+    const quote = c.body || sl.question || '';
+    return mount(c.layout === 'number' ? bodyOf('read mid', el('b', { class: 'read-num disp', text: c.big || '0' }), text(c.body), lastHint)
+      : c.layout === 'quote' ? bodyOf('read mid', el('blockquote', { class: 'read-quote disp' + (quote.length > 90 ? ' xl' : quote.length > 40 ? ' l' : ''), text: quote }), text(c.author && '— ' + c.author, 'read-by'), lastHint)
+        : bodyOf('read', img, c.layout !== 'bullets' ? text(c.body, c.layout === 'image' && img ? 'read-cap' : '')
+          : el('ul', { class: 'read-list' }, lines.map((x, i) => el('li', { style: { '--c': col(i) } }, el('i', { class: 'n', text: String(i + 1) }), el('span', { text: x })))), lastHint), footWait());
+  }
+
   function viewFinish() {
     const s = state;
     const asks = s.deck.filter(asksAnswer);
     const done = asks.filter(isDone).length;
-    const skipped = s.deck.map((x, i) => [x, i]).filter(([x]) => asksAnswer(x) && !isDone(x) && x.open);
+    const held = asks.filter((x) => !isDone(x) && sending(x)).length; // 눌렀지만 아직 닿지 않은 답
+    const skipped = s.deck.map((x, i) => [x, i]).filter(([x]) => asksAnswer(x) && !isDone(x) && !sending(x) && x.open);
+    const all = done === asks.length;
+    const quizLater = asks.some((x) => x.type === 'quiz' && x.phase === 'wait' && !isDone(x));
     root.dataset.room = 'end';
-    scene({ id: 'finish', h: 40, hero: 180, mood: skipped.length ? 1 : 6, bubble: skipped.length ? '거의 다 왔어요' : '다 했어요!', conf: skipped.length ? null : CF.sent, n: 14 });
-    mount(copy(heading(skipped.length ? '끝까지 왔어요' : '모두 답했어요!', true),
-      para(`질문 ${asks.length}개 중 ${done}개에 답했어요.${skipped.length ? ' 건너뛴 질문은 지금 답할 수 있어요.' : ' 함께해 주셔서 고마워요.'}`),
-      skipped.length ? el('div', { class: 'pace-list' }, skipped.map(([x, i]) => el('button', { class: 'pace-item', type: 'button', onclick: () => goTo(i) }, el('span', { class: 'n', text: String(i + 1) }), el('span', { class: 't' }, x.question || '', el('small', { text: '아직 답하지 않았어요' }))))) : null),
+    scene({ id: 'finish', h: 40, hero: 180, mood: all ? 6 : 1, bubble: all ? '다 했어요!' : skipped.length ? '거의 다 왔어요' : '수고했어요!', conf: all ? CF.sent : null, n: 14 });
+    mount(copy(heading(all ? '모두 답했어요!' : '끝까지 왔어요', true),
+      para(`질문 ${asks.length}개 중 ${done}개에 답했어요.${held ? ` 보낸 답 ${held}개는 연결되면 바로 들어가요.` : ''}${skipped.length ? ' 건너뛴 질문은 지금 답할 수 있어요.' : all ? ' 함께해 주셔서 고마워요.' : ''}${quizLater ? ' 퀴즈는 시작하면 알려 드릴게요.' : ''}`),
+      skipped.length ? el('div', { class: 'pace-list' }, skipped.map(([x, i]) => el('button', { class: 'pace-item', type: 'button', onclick: () => goTo(i) }, el('span', { class: 'n', text: String(i + 1) }), el('span', { class: 't' }, el('span', { class: 'nm', text: nameOf(x) }), el('small', { text: '아직 답하지 않았어요' }))))) : null),
     footWait());
   }
 
@@ -1816,7 +2151,9 @@
     const id = (did ? (sl.right ? 'pright:' : 'pwrong:') : 'pnone:') + sl.id;
     const unit = (n) => fmtNum(n) + (c.unit || '');
     const pin = sl.type === 'pin';
-    const list = sl.type === 'choice' ? (c.correct || []).map((i) => c.options[i]) : [];
+    const list = sl.type === 'choice' || sl.type === 'quiz' ? correctOf(c) : [];
+    const gain = sl.type === 'quiz' ? (journal.q[sl.id] || {}).g : 0;
+    const see = onStage(sl) ? '큰 화면에서 결과를 함께 봐요.' : gain ? `${fmtNum(gain)}점을 얻었어요.` : '';
     const answer = sl.type === 'number' ? unit(c.correct) : pin ? '표시한 곳' : list.join(', ');
     const near = sl.type === 'number' && c.margin ? `${unit(fix6(c.correct - c.margin))}부터 ${unit(fix6(c.correct + c.margin))}까지 정답이에요.` : '';
     const small = !!card || pin;
@@ -1832,11 +2169,11 @@
     let kids;
     if (did && sl.right) {
       sceneOf({ bg: 'var(--scene-right)', mood: 6, bubble: '앗싸!', conf: CF.right, n: 16, act: 'jump' });
-      kids = [pin ? null : chip('good', 'check', `정답 · ${answer}`), heading('맞혔어요!', true), pin ? null : para(near || '큰 화면에서 결과를 함께 봐요.'), map, legend, card, pin ? null : recapOf(sl)];
+      kids = [pin ? null : chip('good', 'check', `정답 · ${answer}`), heading('맞혔어요!', true), pin || !(near || see) ? null : para(near || see), map, legend, card, pin ? null : recapOf(sl)];
     } else if (did) {
       sceneOf({ bg: 'var(--scene-wrong)', mood: 5, bubble: '아깝다!', left: true, act: 'tilt' });
-      const mineText = sl.type === 'number' ? unit(v) : sl.type === 'choice' ? v.map((i) => c.options[i]).join(', ') : '';
-      kids = [pin ? null : chip('bad', 'x', `내 답 · ${mineText}`), heading('아쉬워요', true), pin ? null : para('큰 화면에서 결과를 함께 봐요.'), map, legend, pin ? null : answerRow(), card, sl.type === 'choice' && v.length > 1 ? recapOf(sl) : null];
+      const mineText = sl.type === 'number' ? unit(v) : sl.type === 'choice' ? v.map((i) => c.options[i]).join(', ') : sl.type === 'quiz' ? quizText(sl) : '';
+      kids = [pin ? null : chip('bad', 'x', `내 답 · ${mineText}`), heading('아쉬워요', true), pin || !see ? null : para(see), map, legend, pin ? null : answerRow(), card, sl.type === 'choice' && v.length > 1 ? recapOf(sl) : null];
     } else {
       sceneOf({ bg: 'var(--scene-closed)', mood: 0, bubble: '정답은요?' });
       const short = !pin && answer.length <= 14;
@@ -1846,6 +2183,18 @@
     return drawResult(sl);
   }
   const fix6 = (v) => Math.round(v * 1e6) / 1e6;
+  // 퀴즈의 정답과 내 답을 글로. 직접 적는 퀴즈의 정답은 여러 표기를 한 줄로 잇는다.
+  const correctOf = (c) => (c.mode === 'type' ? [(c.answers || []).join(', ')] : (c.correct || []).map((i) => c.options[i]));
+  const quizText = (sl) => (sl.config.mode === 'type' ? String(sl.mine) : sl.config.options[sl.mine]);
+  // 지나간 퀴즈를 내가 맞혔는지: 그때 본 결과가 있으면 그것을, 없으면 정답과 견주어 본다(서버와 같은 규칙으로 글을 다듬는다).
+  function quizRight(sl) {
+    const seen = journal.q[sl.id];
+    if (!isDone(sl)) return null;
+    if (seen) return seen.r;
+    if (sl.config.mode !== 'type') return (sl.config.correct || []).includes(sl.mine);
+    const plain = (t) => String(t).normalize('NFKC').toLowerCase().replace(/[\s.,!?'"·\-_/()[\]{}~]/g, '');
+    return (sl.config.answers || []).some((t) => plain(t) === plain(sl.mine));
+  }
 
   function viewSlide(sl) {
     const s = state;
@@ -1870,43 +2219,55 @@
     } });
 
     if (sl.type === 'content') {
-      if (pace) {
-        // 각자 넘겨 보는 설문에서는 내용을 휴대폰에서 읽는다.
-        questionField(sl, index, s.total);
-        return mount(bodyOf('read', c.big && c.layout === 'number' ? el('p', { class: 'read-big disp', text: c.big }) : null,
-          c.body ? el('p', { class: 'read-body', text: c.body }) : null, c.author ? el('p', { class: 'p-hint', text: c.author }) : null, lastHint), footWait());
-      }
+      if (pace) return viewRead(sl, index, lastHint);
       scene({ id: 'content:' + sl.id, h: 42, hero: 184, mood: 0, bubble: '저기 봐요!' });
+      const now = nameOf(sl);
       return mount(copy(where(), heading('큰 화면을 봐 주세요', true), para('다음 질문이 열리면 여기에 바로 나타나요.'),
-        sl.question ? el('div', { class: 'recap' }, el('span', { class: 'n plain' }, icon('note', 18)), el('div', { class: 'tx' }, el('small', { text: `지금 화면 · ${index + 1} / ${s.total}` }), sl.question)) : null), footWait());
+        now === kindOf(sl) ? null : el('div', { class: 'recap' }, el('span', { class: 'n plain' }, icon('note', 18)), el('div', { class: 'tx' }, el('small', { text: `지금 화면 · ${index + 1} / ${s.total}` }), el('span', { class: 'nm', text: now })))), footWait());
     }
 
     if (sl.type === 'qna') {
       questionField(sl, index, s.total);
       qnaListEl = el('div', { class: 'q-list' });
-      const form = qnaForm();
+      const nav = pace ? paceRow() : null;
+      const form = qnaForm(nav && nav.lastChild);
       mount(bodyOf('', qnaListEl, el('p', { class: 'q-closed p-hint hidden', text: '지금은 새 질문을 받지 않아요' }), lastHint),
-        el('footer', { class: 'pl-foot p-foot ask' + (pace ? ' pace' : '') }, form, pace ? paceRow() : null));
+        el('footer', { class: 'pl-foot p-foot ask' + (pace ? ' pace' : '') }, form, nav));
       return fillQna();
     }
 
-    if (sl.type === 'quiz' && sl.phase === 'wait') {
-      scene({ id: 'qwait:' + sl.id, h: 42, hero: 184, mood: 4, bubble: '두근두근!' });
-      return mount(copy(el('p', { class: 'pl-kicker p-eyebrow', text: `${index + 1} / ${s.total} · ${TYPES.quiz.name}` }), heading('곧 문제가 시작돼요', true),
-        para(c.scoring === 'flat' ? '맞히면 1,000점이에요. 문제가 열리면 보기가 여기에 나타나요.' : '빨리 맞힐수록 점수가 커요. 문제가 열리면 보기가 여기에 나타나요.')), footWait());
+    if (sl.type === 'quiz' && sl.phase === 'wait' && !answered) {
+      // 각자 넘기는 발표에서는 발표자가 이 퀴즈를 보여 주기 전까지 한참일 수 있다: 기다리게 하지 않는다.
+      const far = pace && !onStage(sl);
+      scene({ id: 'qwait:' + sl.id, h: 42, hero: 184, mood: far ? 0 : 4, bubble: far ? '이따 만나요!' : '두근두근!' });
+      return mount(copy(el('p', { class: 'pl-kicker p-eyebrow', text: `${index + 1} / ${s.total} · ${TYPES.quiz.name}` }), heading(far ? '발표자가 시작하면 열려요' : '곧 문제가 시작돼요', true),
+        para(far ? (last ? '시작하면 여기에 바로 나타나요.' : '먼저 다음 질문에 답해도 돼요. 시작하면 알려 드릴게요.') : c.scoring === 'flat' ? '맞히면 1,000점이에요. 문제가 열리면 보기가 여기에 나타나요.' : '빨리 맞힐수록 점수가 커요. 문제가 열리면 보기가 여기에 나타나요.')), footWait());
     }
 
     if (sl.type === 'quiz' && sl.phase === 'ready') return viewReady(sl, index);
     if (sl.shown) return viewAnswer(sl, where, resultCard(sl), lastHint);
+    // 발표자가 이미 지나간 퀴즈: 점수와 순위는 지금 화면의 것이 아니므로 정답만 보여 준다.
+    if (sl.type === 'quiz' && sl.phase === 'result' && !(s.quiz && onStage(sl))) return viewAnswer(Object.assign({}, sl, { right: quizRight(sl) }), where, null, lastHint);
 
-    if (sl.type === 'quiz' && (sl.phase === 'result' || sl.phase === 'board') && s.quiz && sl === s.slide) {
+    if (sl.type === 'quiz' && (sl.phase === 'result' || sl.phase === 'board') && s.quiz) {
       const z = s.quiz;
-      const correctText = c.mode === 'type' ? (c.answers || []).join(', ') : (c.correct || []).map((i) => c.options[i]).join(', ');
-      const mineText = answered ? (c.mode === 'type' ? String(sl.mine) : c.options[sl.mine]) : '';
+      const correctText = correctOf(c).join(', ');
+      const mineText = answered ? quizText(sl) : '';
       // 점수가 하나도 없으면 순위를 매기지 않는다(0점 1위는 뜻이 없다).
       const rank = z.rank && z.total > 0 ? z.rank : 0;
       const rankStat = rank ? [`${rank}위`, '지금 순위'] : ['–', '지금 순위'];
+      const answerCard = correctText ? el('div', { class: 'recap', style: { '--c': 'var(--good-fill)' } }, el('span', { class: 'n' }, icon('check', 18)), el('div', { class: 'tx' }, el('small', { text: '정답' }), correctText)) : null;
+      if (z.late && !z.final) {
+        // 정답이 나온 뒤에 들어온 사람: 답할 틈이 없었으니 시간이 다 됐다고 하지 않는다.
+        scene({ id: 'hello:' + sl.id, code: LP.HOST, h: 42, hero: 184, mood: 1, bubble: '어서 오세요!' });
+        return mount(copy(where(), heading(z.last ? '곧 최종 순위가 나와요' : '다음 문제부터 함께해요', true),
+          para(z.last ? '마지막 문제까지 모두 끝났어요. 큰 화면을 함께 봐요.' : sl.phase === 'board' ? '지금은 큰 화면에 순위표가 나와 있어요.' : '이번 문제는 방금 정답이 나왔어요.'), sl.phase === 'board' ? null : answerCard), footWait());
+      }
       if (sl.phase === 'board') {
+        if (z.final && Date.now() < hushTill) {
+          scene({ id: 'hush:' + sl.id, bg: 'var(--scene-final)', h: 46, hero: 176, mood: 4, bubble: '두근두근!', act: 'hop' });
+          return mount(copy(where(), heading('큰 화면에서 순위를 발표하고 있어요', true), para('내 순위는 곧 여기에 나와요.')), footWait());
+        }
         if (z.final) {
           // 서버가 요약을 주면 그것을 쓰고(맞힌 문제 / 평균 시간 / 최고 점수), 없으면 이 기기가 본 것만으로 센다
           const seen = Object.keys(journal.q).length;
@@ -1915,8 +2276,8 @@
           scene({ id: 'final:' + sl.id, bg: 'var(--scene-final)', h: 46, hero: 176, mood: 3, crown: rank > 0 && rank <= 3, rank: rank || null, conf: rank > 0 && rank <= 3 ? CF.final : null, n: 18, act: 'jump' });
           return mount(copy(where(), el('p', { class: 'p-eyebrow', text: `퀴즈${z.quizzes ? ` ${fmtNum(z.quizzes)}문제` : ''} · ${fmtNum(z.players)}명 참여` }),
             heading(rank ? `최종 ${rank}위예요${rank <= 3 ? '!' : ''}` : '퀴즈가 끝났어요', true),
-            el('div', { class: 'score plain' }, el('span', { text: `${fmtNum(z.total)}점` })),
-            statsRow(z.quizzes ? [[`${rights} / ${z.quizzes}`, '맞힌 문제'], rights && z.avgMs ? [`${secText(z.avgMs)}초`, '평균 시간'] : [`${fmtNum(z.players)}명`, '참가자'], best ? [`${fmtNum(best)}점`, '최고 점수'] : null]
+            z.late ? para('큰 화면에서 최종 순위를 함께 봐요.') : el('div', { class: 'score plain' }, el('span', { text: `${fmtNum(z.total)}점` })),
+            z.late ? null : statsRow(z.quizzes ? [[`${rights} / ${z.quizzes}`, '맞힌 문제'], rights && z.avgMs ? [`${secText(z.avgMs)}초`, '평균 시간'] : [`${fmtNum(z.players)}명`, '참가자'], best ? [`${fmtNum(best)}점`, '최고 점수'] : null]
               : [[`${fmtNum(z.players)}명`, '참가자'], seen ? [`${rights}개`, '맞힌 문제'] : null, best ? [`${fmtNum(best)}점`, '최고 점수'] : null])), footWait());
         }
         // 말풍선은 순위에 맞춘다: 뒤쪽 순위에 '좋아요!'라고 하지 않는다.
@@ -1941,8 +2302,8 @@
       }
       scene({ id: 'wrong:' + sl.id, bg: 'var(--scene-wrong)', h: 40, hero: 180, mood: z.answered ? 5 : 4, bubble: z.answered ? '아깝다!' : '앗, 시간!', left: true, act: z.answered ? 'tilt' : '' });
       return mount(copy(where(), z.answered ? el('span', { class: 'chip bad' }, icon('x', 18), el('span', { class: 't', text: `내 답 · ${mineText}` })) : el('span', { class: 'chip ink' }, icon('clock', 18), '시간 초과'),
-        heading(z.answered ? '아쉬워요' : '시간이 다 됐어요', true), para('다음 문제에서 만회할 수 있어요.'),
-        correctText ? el('div', { class: 'recap', style: { '--c': 'var(--good-fill)' } }, el('span', { class: 'n' }, icon('check', 18)), el('div', { class: 'tx' }, el('small', { text: '정답' }), correctText)) : null,
+        heading(z.answered ? '아쉬워요' : '시간이 다 됐어요', true), para(z.last ? '곧 최종 순위가 나와요.' : '다음 문제에서 만회할 수 있어요.'),
+        answerCard,
         statsRow([rankStat, [`${fmtNum(z.total)}점`, '내 점수'], ['+0점', '이번 문제']])), footWait());
     }
 
@@ -1965,10 +2326,12 @@
       const footEl = f.foot === undefined ? footSubmit() : f.foot;
       if (pace && !answered) {
         // 건너뛰기는 할 일(보기·입력 칸) 바로 아래에 조용히 둔다.
-        const skip = el('button', { class: 'link-btn skip', type: 'button', text: last ? '답하지 않고 마무리 보기' : '이 질문 건너뛰기', onclick: () => move(1) });
+        const say = last ? '답하지 않고 마무리 보기' : '이 질문 건너뛰기';
+        const skip = el('button', { class: 'link-btn skip', type: 'button', text: say, data: { say, then: last ? '그동안 마무리 보기' : '그동안 다음 질문 보기' }, onclick: () => move(1) });
         const hint = footEl && footEl.classList.contains('entry') ? footEl.querySelector('.p-hint') : null;
+        const beside = f.body.querySelector(':scope > .link-btn');
         if (hint) hint.after(skip);
-        else f.body.append(skip);
+        else f.body.append(beside ? el('div', { class: 'links' }, beside, skip) : skip);
       }
       mount(f.body, footEl);
       pickList = f.pick || null;
@@ -2010,14 +2373,16 @@
     applyTheme(s.theme);
     const live = s.status === 'live';
     const finish = live && s.started && !!s.me && !!s.deck && at >= s.deck.length;
-    const sl = live && s.started && s.me && !finish ? cur() : null;
+    const sl = here();
+    root.classList.toggle('paced', !!s.deck);
     // 입장 화면에서는 이름을 쓰는 동안 다른 소식이 와도 다시 그리지 않는다.
     const key = live && !s.me ? ['join', s.names ? 1 : 0, s.theme, s.title].join('|') : [s.status, s.started, s.me ? s.me.avatar + s.me.name : 0, sl ? sl.id : '', sl ? sl.phase : '', sl ? sl.open : '', sl && sl.shown ? `s${sl.right}` : '', sl ? JSON.stringify(sl.mine) : '', sl && sl.tally ? 1 : 0, sl ? sl.voting || 0 : 0, editing,
-      s.quiz ? `${s.quiz.got}/${s.quiz.rank}/${s.quiz.final}/${s.quiz.total}` : '', at, s.rated || 0, s.qna ? 1 : 0, s.names ? 1 : 0, s.theme, (s.reactions || []).join(''),
-      finish && s.deck ? s.deck.map((x) => (isDone(x) ? 1 : 0)).join('') : ''].join('|');
+      Date.now() < hushTill ? 'hush' : '', s.quiz ? `${s.quiz.got}/${s.quiz.rank}/${s.quiz.final}/${s.quiz.total}` : '', at, s.rated || 0, s.qna ? 1 : 0, s.names ? 1 : 0, s.theme, (s.reactions || []).join(''),
+      finish ? s.deck.map((x) => (isDone(x) ? 1 : sending(x) ? 2 : 0)).join('') : ''].join('|');
     if (!force && key === lastKey) {
       // 같은 화면이면 바뀌는 부분만 고친다.
       renderTimer();
+      paintCall();
       if (qnaListEl) fillQna();
       if (voteListEl) fillVotes();
       drawResult(sl);
@@ -2034,6 +2399,7 @@
     else if (finish) viewFinish();
     else viewSlide(sl);
     renderTimer();
+    paintCall();
     paintOff();
     paintChrome();
     fit();
@@ -2053,17 +2419,18 @@
   put(clear(field), headEl(true), timerBar);
   mount(el('main', { class: 'p-copy center' }, LP.loading('연결하고 있어요')), null);
   paintChrome();
-  if (mode === 'ws' && 'WebSocket' in window) connectWs();
-  else startPolling();
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState !== 'visible' || stopped) return;
-    if (mode === 'poll') poll();
-    else if (!ws || ws.readyState > 1) connectWs();
-  });
+  // WebSocket이 막혀 있던 탭은 HTTPS로 바로 시작하고, 그사이 길이 열렸는지 함께 확인한다.
+  if (POLL_ONLY || blocked.get()) startPolling();
+  connectWs();
+  setTimeout(() => {
+    const p = mainEl.querySelector('.loading p');
+    if (p && !state) p.textContent = '연결이 잘 안 되고 있어요. 인터넷 연결을 확인해 주세요.';
+  }, 9000);
+  document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && wake());
+  window.addEventListener('pageshow', (e) => e.persisted && wake());
   window.addEventListener('online', () => {
-    if (stopped) return;
-    if (mode === 'poll') poll();
-    else kick();
+    if (mode === 'ws' && !refused) kick();
+    else wake();
   });
   window.addEventListener('offline', () => {
     if (!stopped && state) setOnline(false);

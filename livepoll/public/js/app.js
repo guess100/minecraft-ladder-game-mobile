@@ -101,7 +101,7 @@
       fail(e);
     }
   }
-  const start = (p) => LP.startPresentation(p.id, (at) => (location.href = `/edit?id=${p.id}&slide=${at + 1}`));
+  const start = (p, mode) => LP.startPresentation(p.id, (at) => (location.href = `/edit?id=${p.id}&slide=${at + 1}`), mode);
 
   // 폼이 들어 있는 대화창: 잘못이 있으면 닫히지 않고 칸 아래에 이유를 보여 준다.
   function formDialog(title, fields, okLabel, onSubmit) {
@@ -243,7 +243,12 @@
     };
     const rail = t.slides.map((s, i) => el('button', { class: 'tp-slide', type: 'button', 'aria-label': `${i + 1}번 슬라이드, ${TYPE_NAMES[s.type]}: ${s.question}`, onclick: () => show(i) },
       el('span', { class: 'cover' }, cover(s, t.name, t.settings.theme, s.sample)), el('span', { class: 'tp-no', text: String(i + 1) })));
-    const list = el('div', { class: 'tp-rail', onkeydown: (e) => {
+    const more = () => {
+      const [at, all, seen] = list.scrollWidth > list.clientWidth + 1 ? [list.scrollLeft, list.scrollWidth, list.clientWidth] : [list.scrollTop, list.scrollHeight, list.clientHeight];
+      list.classList.toggle('more-before', at > 2);
+      list.classList.toggle('more-after', all - at - seen > 2);
+    };
+    const list = el('div', { class: 'tp-rail', onscroll: more, onkeydown: (e) => {
       const at = rail.indexOf(document.activeElement);
       const to = /^Arrow(Down|Right)$/.test(e.key) ? at + 1 : /^Arrow(Up|Left)$/.test(e.key) ? at - 1 : -1;
       if (at < 0 || !rail[to]) return;
@@ -256,6 +261,8 @@
       el('div', { class: 'tp-view' }, el('div', { class: 'tp-main' }, big, said), list),
     ], [{ label: '닫기', value: false }, { label: '이 템플릿으로 시작', kind: 'primary', value: true, autofocus: true }], { wide: true });
     show(0);
+    more();
+    if (typeof ResizeObserver === 'function') new ResizeObserver(more).observe(list);
     if (await go) create({ title: t.name, settings: t.settings, slides: t.slides.map(({ type, question, config, notes }) => ({ type, question, config, notes })) });
   }
 
@@ -270,7 +277,7 @@
     else put(meta, `슬라이드 ${p.slideCount}장 · ${fmtAgo(p.updatedAt)} 수정`, ended.length ? [' · ', el('a', { href: ended.length === 1 ? '/results?s=' + ended[0].id : '#runs=' + p.id, text: `진행 ${ended.length}회`, title: '지난 결과 보기' })] : null);
     const more = el('button', { class: 'btn sm quiet deck-more', type: 'button', 'aria-label': `${p.title} 더 보기`, 'aria-haspopup': 'menu', onclick: (e) => menu(e.currentTarget, [
       live ? { label: '리모컨 열기', icon: 'phone', onclick: () => (location.href = '/remote?s=' + live.id) } : null,
-      live ? { label: '새로 시작', icon: 'reset', onclick: () => start(p) } : null,
+      live ? { label: '새로 시작', icon: 'reset', onclick: () => start(p, 'again') } : null,
       ended.length ? { label: '지난 결과 보기', icon: 'table', onclick: () => (location.href = ended.length === 1 && !live ? '/results?s=' + ended[0].id : '/app#runs=' + p.id) } : null,
       live || ended.length ? '-' : null,
       { label: '이름 바꾸기', icon: 'edit', onclick: () => rename(p) },

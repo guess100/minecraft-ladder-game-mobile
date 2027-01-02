@@ -23,6 +23,16 @@
       el('h1', { text: o.title }), o.text ? el('p', { text: o.text }) : null,
       o.steps ? el('ol', { class: 'rm-steps' }, o.steps.map((s) => el('li', { text: s }))) : null, o.action || null));
   }
+  // 브라우저의 주소 줄과 화면 밖 여백도 발표의 색을 따른다(나이트에서 위아래만 환하게 남지 않게)
+  const themeMeta = document.querySelector('meta[name=theme-color]');
+  function paintFrame() {
+    const top = root.appendChild(el('div', { class: 'rm-top', hidden: '' })); // 위쪽 묶음의 색은 바뀌는 중일 수 있으니, 도착할 색을 따로 풀어서 읽는다
+    const room = root.classList.contains('is-scene') ? '' : getComputedStyle(top).backgroundColor;
+    top.remove();
+    const paper = getComputedStyle(root).backgroundColor;
+    document.body.style.background = paper;
+    themeMeta.content = !room || /, 0\)$/.test(room) ? paper : room;
+  }
   const loginLink = (label) => el('a', { class: 'btn', href: '/login?next=' + encodeURIComponent('/remote?s=' + SID), text: label || '로그인해서 쓰기' });
   const HOW = ['큰 화면 아래쪽 도구 막대에서 더\u00a0보기를 눌러요', '휴대폰 리모컨 연결을 골라 QR을 띄워요', '이 휴대폰 카메라로 QR을 찍어요'];
   const doneScene = (isRemote) => scene(isRemote ? { mood: 6, title: '발표가 끝났어요', text: '수고하셨어요. 결과는 발표자 PC에서 볼 수 있어요.' }
@@ -39,12 +49,16 @@
   const asRemote = (token) => ({ headers: { 'x-remote-token': token }, auth: false });
   let saved = store.get();
   const key = qs('k');
-  // 이 리모컨으로 발표가 끝나는 것을 봤다면, 다시 열었을 때도 그렇게 말해 준다(연결하라고 하지 않는다)
-  if (saved === 'ended' && !key) {
-    doneScene(true);
-    return;
+  // 이 리모컨으로 발표가 끝나는 것을 봤다면, 다시 열었을 때도 그렇게 말해 준다(연결하라고 하지 않는다). 'ended:테마'로 적어 두어 색도 그대로다
+  if (/^ended/.test(saved || '')) {
+    if (!key) {
+      document.body.classList.add('theme-' + LP.themeOf(saved.slice(6)));
+      doneScene(true);
+      paintFrame();
+      return;
+    }
+    saved = null;
   }
-  if (saved === 'ended') saved = null;
   put(root, LP.loading(key ? '리모컨을 연결하는 중이에요' : '발표를 불러오는 중이에요'));
   if (key) {
     try {
@@ -84,7 +98,9 @@
   const POLL = ['choice', 'wordcloud', 'open', 'scale', 'ranking', 'points', 'grid', 'pin', 'number'];
   const TIMES = [[10, '10초'], [30, '30초'], [60, '1분'], [120, '2분'], [300, '5분']];
   const nameOf = (t) => (t.type === 'quiz' && t.config && t.config.mode === 'type' ? '퀴즈 · 직접 입력' : (TYPES[t.type] || TYPES.content).name);
-  const titleOf = (t) => t.question || nameOf(t);
+  // 제목이 없는 내용 슬라이드는 거기 적힌 글로 부른다. 내용은 지금 슬라이드의 것만 오므로 목록의 다른 장은 유형 이름으로 부른다
+  const wordsOf = (c) => (c.layout === 'join' ? '참여 안내' : (c.layout === 'number' && c.big) || (c.body || '').split('\n')[0].trim());
+  const titleOf = (t) => t.question || (t.type === 'content' && t.config && wordsOf(t.config)) || nameOf(t);
 
   const hTitle = el('b', { class: 'rm-title' });
   const hSub = el('span', { class: 'rm-sub' });
@@ -159,11 +175,15 @@
   let skew = 0; // 서버 시계 - 이 기기 시계
   let ended = false;
   const TWICE_MS = 350; // 이보다 빨리 거듭된 '다음'은 한 번 누른 것으로 본다
+  const SKIP_MS = 1500; // 이 안에 이어 누르면 장을 잇달아 넘기는 중이다: 앞서 누른 것이 이제야 바뀌었더라도 막지 않는다
   const WAIT_MS = 6000; // 답이 오지 않는 요청은 이만큼만 기다린다
   const open = { peek: null, qna: null, timer: null }; // 열려 있는 시트(새 상태가 오면 그 안도 고친다)
 
   const spot = (v) => `${v.started}|${v.index}|${v.slide.type === 'quiz' ? v.phase : ''}`;
-  const calmOf = (from, to) => (from.phase === 'ready' && to.phase === 'open' ? 900 : TWICE_MS); // 세는 동안 누르던 손가락이 막 열린 보기를 바로 닫지 않게
+  // 장면이 바뀐 뒤 '다음'을 받지 않는 동안. 발표자는 큰 화면을 보며 누르는데 큰 화면은 길게는 1초 늦게 따라온다: 퀴즈가 나왔거나 정답이
+  // 공개됐을 때 한 번 더 누른 것이 못 본 문제를 시작하거나 정답을 지나치지 않게 길게 막는다. 다른 슬라이드는 빨리 넘길 수 있다.
+  const CALM = { wait: 1200, open: 900, result: 1200 }; // open: 세는 동안 누르던 손가락이 막 열린 보기를 바로 닫지 않게
+  const calmOf = (v) => (v.slide.type === 'quiz' && CALM[v.phase]) || TWICE_MS;
   let sceneAt = 0;
   let calmMs = 0;
 
@@ -172,7 +192,13 @@
       if (version && r.v < version) return; // 먼저 보낸 요청의 답이 늦게 왔다
       if (view && spot(view) !== spot(r)) {
         sceneAt = Date.now();
-        calmMs = calmOf(view, r);
+        calmMs = calmOf(r);
+        btnNext.classList.remove('is-calm');
+        if (calmMs > TWICE_MS) {
+          void btnNext.offsetWidth; // 잇달아 바뀌면 처음부터 다시
+          btnNext.style.setProperty('--calm', calmMs + 'ms');
+          btnNext.classList.add('is-calm');
+        }
       }
     }
     view = r;
@@ -239,7 +265,9 @@
     busy = true;
     let ok = false;
     try {
-      apply(await call('POST', `/api/host/sessions/${SID}/command?peek=1&pk=${encodeURIComponent(pk)}`, Object.assign({ type }, extra)));
+      // 넘기는 조작은 누른 장면의 것이다: 그새 장면이 바뀌었으면(큰 화면에서도 눌렀거나 시간이 다 됐을 때) 서버가 아무것도 하지 않는다
+      const from = ['next', 'prev', 'reveal'].includes(type) ? spot(view) : undefined;
+      apply(await call('POST', `/api/host/sessions/${SID}/command?peek=1&pk=${encodeURIComponent(pk)}`, Object.assign({ type, from }, extra)));
       ok = true;
     } catch (e) {
       toast(e.status ? e.message : '연결이 끊겨서 보내지 못했어요. 잠시 뒤에 다시 눌러 주세요.', true);
@@ -285,7 +313,7 @@
       } else if (s.type === 'qna') Viz.qna(stage._box, (v.qna || []).filter((q) => q.status === 'visible' || q.status === 'answered'), s.id + ':mini', { fit: true, mini: true, highlight: v.highlight });
       else if (s.type === 'quiz' && v.phase === 'board') Viz.board(stage._box, v.board || [], s.id + ':board', { fit: true, mini: true, final: !!v.final });
       else if (before) Viz.options(stage._box, s, { fit: true, mini: true });
-      else Viz.draw(stage._box, s, v.tally, { fit: true, mini: true, reveal: !!v.shown });
+      else Viz.draw(stage._box, s, v.tally, { fit: true, mini: true, reveal: !!v.shown, join: { url: `${location.origin}/j/${v.code}`, code: v.code } });
     } catch (e) { /* 그림을 못 그려도 조작은 된다 */ }
     // 큰 화면과 다른 점을 축소판 위에 알린다: 리모컨은 숨긴 결과도 미리 본다
     const tag = v.started && POLL.includes(s.type) && v.hidden ? '큰 화면에는 숨긴 결과예요' : '';
@@ -330,7 +358,7 @@
   // ---------- 시트 ----------
   function openSlides() {
     const v = view;
-    const list = el('div', { class: 'rm-slides' }, (v.slideTitles || []).map((t, i) => el('button', {
+    const list = el('div', { class: 'rm-slides' }, (v.slideTitles || []).map((t, i) => (v.started && i === v.index ? v.slide : t)).map((t, i) => el('button', {
       class: 'menu-item rm-srow' + (v.started && i === v.index ? ' on' : ''), type: 'button', 'aria-current': v.started && i === v.index ? 'true' : null,
       onclick: async () => { s.close(); if (await command('goto', { index: i })) buzz(); },
     }, el('b', { class: 'n', text: String(i + 1) }), typeTile(t.type, 16), el('span', { text: titleOf(t) }), v.started && i === v.index ? el('span', { class: 'badge ink', text: '지금' }) : null)));
@@ -472,6 +500,8 @@
 
   // ---------- 그리기 ----------
   let deskSig = '';
+  let theme = '';
+  let frameNow = '';
 
   function fillDesk(v, s, onQna, pending) {
     if (pending.length && !onQna) {
@@ -488,26 +518,33 @@
     const v = view;
     if (v.status === 'ended') {
       ended = true;
-      if (remote) store.set('ended');
+      if (remote) store.set('ended:' + theme);
       closeSheets();
-      document.body.className = 'remote-page';
-      doneScene(!!remote);
+      doneScene(!!remote); // 마침 화면도 발표의 테마 그대로다
+      paintFrame();
       return;
     }
+    theme = LP.themeOf(v.settings && v.settings.theme);
     if (!btnNext.isConnected) mount();
     const s = v.slide;
     const isPoll = POLL.includes(s.type);
     const isQuiz = s.type === 'quiz';
     const titles = v.slideTitles || [];
-    document.body.className = 'remote-page theme-' + LP.themeOf(v.settings && v.settings.theme);
+    document.body.className = 'remote-page theme-' + theme;
     document.title = `${v.title} - 리모컨`;
 
     // 머리
     hTitle.textContent = v.title;
-    hSub.textContent = (remote ? '리모컨 연결됨 · ' : '') + `참여 코드 ${fmtCode(v.code)}`;
+    const where = `참여 코드 ${fmtCode(v.code)}`;
+    if (hSub.firstChild === null || hSub.firstChild.data !== where) put(clear(hSub), where, remote ? el('span', { text: ' · 리모컨 연결됨' }) : null);
     hLive.textContent = `${v.started ? '진행 중' : '시작 전'} · ${fmtNum(v.participants)}명`;
 
     drawMini(v);
+    const frame = theme + '|' + root.dataset.room;
+    if (frame !== frameNow) {
+      frameNow = frame;
+      paintFrame();
+    }
 
     // 어디쯤인지
     if (v.started) {
@@ -559,7 +596,8 @@
     }
     stepBtn.setAttribute('aria-pressed', stepBtn.classList.contains('on') ? 'true' : 'false');
 
-    const over = answerStep && !!v.shown; // 정답을 보여 주는 동안에는 답을 받지 않는다: 마감된 것으로 보이고, 다시 받으려면 정답을 가린다
+    // 정답을 보여 주는 동안(다시 받으려면 정답을 가린다)과 공감 투표까지 끝난 뒤에는 더 받을 것이 없다: 마감된 것으로 보인다
+    const over = (answerStep && !!v.shown) || v.voting === 2;
     // 도구 네 칸: 자리는 늘 같고, 켜져 있는 것은 잉크로 채운다
     const canClose = v.started && (isPoll || s.type === 'qna');
     const qOn = !!(v.settings && v.settings.qna === 'all') || s.type === 'qna' || (v.qna || []).length > 0;
@@ -608,13 +646,14 @@
   btnPrev.onclick = async () => { if (await command('prev')) buzz(); };
   btnNext.onclick = async () => {
     const now = Date.now();
-    if (now - sceneAt < calmMs || now - nextAt < TWICE_MS) return undefined; // 두 번 눌렸거나, 화면이 막 바뀐 줄 모르고 눌렀다
+    const skipping = view && view.slide.type !== 'quiz' && now - nextAt < SKIP_MS;
+    if ((now - sceneAt < calmMs && !skipping) || now - nextAt < TWICE_MS) return undefined; // 두 번 눌렸거나, 화면이 막 바뀐 줄 모르고 눌렀다
     nextAt = now;
     if (btnNext.dataset.act === 'end') return confirmEnd();
     if (await command('next')) buzz();
     return undefined;
   };
-  stepBtn.onclick = () => command('reveal');
+  stepBtn.onclick = () => view && command('reveal', view.votable ? undefined : { on: !view.shown });
   btnList.onclick = openSlides;
   btnMore.onclick = openMore;
   cover.onclick = openPeek;

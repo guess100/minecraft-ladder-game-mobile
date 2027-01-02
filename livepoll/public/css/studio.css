@@ -109,8 +109,10 @@
 .tp-big { border-width: var(--key); }
 .tp-cap { margin-top: 10px; color: var(--text-2); }
 .tp-cap b { color: var(--ink); margin-right: 4px; }
-.tp-rail { position: relative; display: flex; flex-direction: column; gap: 10px; height: 0; min-height: 100%; overflow-y: auto; scrollbar-width: thin; padding: 3px 8px 3px 3px; }
-.tp-slide { flex: none; display: flex; flex-direction: row-reverse; align-items: flex-start; gap: 8px; width: 100%; text-align: left; border-radius: var(--r-12); }
+.tp-rail { position: relative; display: flex; flex-direction: column; gap: 10px; height: 0; min-height: calc(100% + 4px); margin: -2px; overflow-y: auto; scrollbar-width: thin; padding: 5px 10px 5px 5px; --to: bottom; --before: 0px; --after: 0px; -webkit-mask-image: linear-gradient(to var(--to), transparent, #000 var(--before), #000 calc(100% - var(--after)), transparent); mask-image: linear-gradient(to var(--to), transparent, #000 var(--before), #000 calc(100% - var(--after)), transparent); }
+.tp-rail.more-before { --before: 32px; }   /* 이어지는 쪽의 가장자리를 흐려서 더 있다는 것을 보인다 */
+.tp-rail.more-after { --after: 32px; }
+.tp-slide { scroll-margin: 40px; flex: none; display: flex; flex-direction: row-reverse; align-items: flex-start; gap: 8px; width: 100%; text-align: left; border-radius: var(--r-12); }
 .tp-slide .cover { flex: 1; border-radius: var(--r-12); border-color: var(--outline); }
 .tp-slide:hover .cover { border-color: var(--ink); }
 .tp-slide[aria-pressed="true"] .cover { border-color: var(--ink); box-shadow: 0 0 0 1px var(--ink), 0 0 0 3px var(--primary); }
@@ -120,7 +122,7 @@
 .tp-slide[aria-pressed="true"] .tp-no { color: var(--ink); font-weight: 700; }
 @media (max-width: 720px) {
   .tp-view { grid-template-columns: minmax(0, 1fr); gap: 14px; }
-  .tp-rail { flex-direction: row; height: auto; min-height: 0; overflow: auto hidden; padding: 3px 3px 8px; }
+  .tp-rail { flex-direction: row; height: auto; min-height: 0; overflow: auto hidden; padding: 5px 5px 10px; --to: right; }
   .tp-slide { width: 128px; flex-direction: column; gap: 2px; }
   .tp-slide .cover { flex: none; width: 100%; }
   .tp-no { width: 100%; text-align: center; }

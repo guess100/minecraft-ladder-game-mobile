@@ -5,6 +5,7 @@
 //                                             solo = 무대 밖(휴대폰 결과 카드, 리모컨, 결과 보고서)에서 쓰는 작은 그림
 //   SHOTS_DIR=폴더  SHOT_SCALE=2  GALLERY_COLS=2  GALLERY_WIDTH=1500
 // 결과: gallery-<테마>.png, gallery-<테마>-extremes.png, gallery-solo.png
+// 그리기 전에 막대의 길이와 창이 커질 때의 줄 수를 셈으로 확인한다(틀리면 '오류'로 끝난다).
 const path = require('node:path');
 const fs = require('node:fs');
 const { chromium } = require('playwright');
@@ -81,9 +82,11 @@ const PIN_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="500
       const four = { options: ['새로운 아이디어', '팀과의 대화', '맛있는 점심', '일찍 끝나기'] };
       const choice = S('choice', '오늘 워크숍에서 가장 기대하는 것은?', Object.assign({ layout: 'bars' }, four));
       slideCell('객관식 · 막대 (결과)', choice, { n: 21, counts: [12, 5, 3, 1] });
-      slideCell('객관식 · 모으는 중 (24명 중 3명)', choice, { n: 3, counts: [2, 0, 1, 0] }, { collect: true, total: 24 });
+      slideCell('객관식 · 모으는 중 (24명 중 3명): 수는 보이지 않는다', choice, { n: 3, counts: [2, 0, 1, 0] }, { collect: true, total: 24 });
       slideCell('객관식 · 정답 공개', S('choice', '우리 회사 창립 연도는 언제일까요?', { options: ['1995년에 세웠어요', '2001년에 세웠어요', '2008년에 세웠어요', '2015년에 세웠어요'], layout: 'bars', correct: [1] }), { n: 18, counts: [3, 11, 3, 1], correct: [1] }, { reveal: true });
       slideCell('객관식 · 세로 막대 (짧은 보기)', S('choice', '이번 주 금요일 회식, 갈 수 있나요?', { options: ['가요', '못 가요', '미정'], layout: 'bars' }), { n: 24, counts: [14, 4, 6] });
+      slideCell('객관식 · 세로 막대 · 모으는 중', S('choice', '이번 주 금요일 회식, 갈 수 있나요?', { options: ['가요', '못 가요', '미정'], layout: 'bars' }), { n: 3, counts: [2, 0, 1] }, { collect: true, total: 24 });
+      slideCell('객관식 · 여러 개 고르기 (도넛을 골라도 막대)', S('choice', '요즘 배우고 싶은 것을 모두 골라 주세요', { options: ['엑셀로 표 만들기', '보고서 쓰기', '발표 잘하기', '외국어로 회의하기'], layout: 'donut', multi: true }), { n: 24, counts: [24, 18, 6, 6] });
       slideCell('객관식 · 보기 7개 · 비율 먼저', S('choice', '다음 분기에 가장 먼저 해야 할 일은 무엇일까요?', { options: long10.slice(0, 7), layout: 'bars', percent: true }));
       slideCell('객관식 · 도넛', S('choice', '점심은 어디서 드세요?', { options: ['구내식당', '근처 식당', '도시락', '건너뛰기'], layout: 'donut' }));
       slideCell('객관식 · 파이', S('choice', '출근은 무엇으로 하세요?', { options: ['지하철', '버스', '자가용', '자전거', '도보'], layout: 'pie' }));
@@ -97,6 +100,8 @@ const PIN_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="500
         { n: 20, items: [{ avg: 4.2, dist: [0, 1, 3, 7, 9] }, { avg: 3.6, dist: [1, 3, 4, 7, 5] }, { avg: 2.8, dist: [3, 6, 5, 4, 2] }] });
       slideCell('척도 · 거미줄', S('scale', '팀 건강 진단', { items: ['소통', '신뢰', '속도', '품질', '재미'], max: 5, layout: 'spider' }));
       slideCell('순위 매기기', S('ranking', '다음 분기 우선순위를 정해 주세요', { options: ['품질 개선', '신규 기능', '자동화', '문서 정리'] }), { n: 10, order: [2, 0, 1, 3], score: [31, 24, 36, 9], firsts: [3, 1, 6, 0], max: 40 });
+      slideCell('순위 매기기 · 점수가 같을 때', S('ranking', '다음 분기 우선순위를 정해 주세요', { options: ['품질 개선', '신규 기능', '자동화', '문서 정리'] }), { n: 10, order: [2, 0, 1, 3], score: [25, 25, 38, 12], firsts: [1, 1, 8, 0], max: 40 });
+      slideCell('순위 매기기 · 모으는 중', S('ranking', '다음 분기 우선순위를 정해 주세요', { options: ['품질 개선', '신규 기능', '자동화', '문서 정리'] }), { n: 2, order: [2, 0, 1, 3], score: [5, 5, 8, 2], firsts: [0, 0, 2, 0], max: 8 }, { collect: true, total: 24 });
       slideCell('100점 나누기', S('points', '교육 예산 100점을 나눠 주세요', { options: ['외부 강의', '도서 구입', '컨퍼런스', '사내 스터디'] }));
       slideCell('2x2', S('grid', '과제를 평가해 주세요', { items: ['배포 자동화', '문서 정리', '디자인 개편', '성능 개선'], xLabel: '노력', yLabel: '효과', xLow: '적음', xHigh: '많음', yLow: '작음', yHigh: '큼' }));
       slideCell('이미지에 핀 · 정답 영역', S('pin', '새 회의실은 어디가 좋을까요?', { imageId: 'gallery-pin', correct: { x: 0.36, y: 0.42, w: 0.3, h: 0.36 } }), { n: 14, pins: [[0.2, 0.3], [0.45, 0.6], [0.5, 0.55], [0.55, 0.7], [0.62, 0.5], [0.4, 0.5], [0.7, 0.2], [0.15, 0.75], [0.48, 0.66], [0.58, 0.62], [0.3, 0.2], [0.8, 0.7], [0.52, 0.48], [0.44, 0.72]], correct: { x: 0.36, y: 0.42, w: 0.3, h: 0.36 }, hit: 8 });
@@ -125,6 +130,7 @@ const PIN_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="500
       slideCell('보기 10개 · 응답 0', S('choice', '다음 분기에 가장 먼저 해야 할 일은?', { options: long10, layout: 'bars' }), { n: 0, counts: long10.map(() => 0) });
       slideCell('보기 8개 · 도넛', S('choice', '가장 자주 쓰는 협업 도구는?', { options: ['메신저', '이메일', '화상 회의', '위키', '이슈 트래커', '공유 문서', '전화', '기타'], layout: 'donut' }), { n: 120, counts: [44, 9, 21, 6, 12, 18, 3, 7] });
       slideCell('도넛 · 응답 0', S('choice', '점심은 어디서 드세요?', { options: ['구내식당', '근처 식당', '도시락', '건너뛰기'], layout: 'donut' }), { n: 0, counts: [0, 0, 0, 0] });
+      slideCell('점 · 300명 (점 하나가 여러 명, 남는 사람은 작은 점)', S('choice', '오늘 컨디션은 어때요?', { options: ['최고예요', '좋아요', '보통이에요', '피곤해요'], layout: 'dots' }), { n: 300, counts: [181, 72, 46, 1] });
       slideCell('점 · 120명', S('choice', '오늘 컨디션은 어때요?', { options: ['최고예요', '좋아요', '보통이에요', '피곤해요'], layout: 'dots' }), { n: 120, counts: [48, 36, 24, 12] });
       slideCell('단어 60개', S('wordcloud', '우리 팀을 한 단어로 표현한다면?', { maxWords: 3 }), cloudTally(60));
       slideCell('단어 0개', S('wordcloud', '우리 팀을 한 단어로 표현한다면?', { maxWords: 3 }), { n: 0, words: [] });
@@ -145,6 +151,8 @@ const PIN_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="500
       slideCell('핀 120개', S('pin', '새 회의실은 어디가 좋을까요?', { imageId: 'gallery-pin' }), { n: 120, pins: Array.from({ length: 120 }, (_, i) => [0.08 + ((i * 37) % 84) / 100, 0.1 + ((i * 53) % 80) / 100]) });
       slideCell('숫자 · 구간 20개 · 응답 0', S('number', '올해 매출 성장률은?', { min: 0, max: 100, step: 0.5, unit: '%' }), { n: 0, bins: Array.from({ length: 20 }, (_, i) => ({ from: i * 5, to: i * 5 + 5, count: 0 })), exact: false, mean: null, median: null });
       slideCell('숫자 · 구간 20개', S('number', '올해 매출 성장률은?', { min: 0, max: 100, step: 0.5, unit: '%' }));
+      slideCell('숫자 · 구간 20개 · 정답 공개 (맞은 답이 섞인 막대)', S('number', '서울에서 대전까지 몇 킬로미터일까요?', { min: 0, max: 200, step: 1, unit: '킬로', correct: 120, margin: 10 }), { n: 24, exact: false, bins: [0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 3, 6, 7, 0, 5, 0, 0, 0, 0].map((count, i) => ({ from: i * 10, to: i * 10 + 10, count })), mean: 123.8, median: 125, correct: 120, margin: 10, hit: 13 });
+      slideCell('숫자 · 정답을 아무도 못 맞힘', S('number', '몇 개일까요?', { min: 0, max: 10, step: 1, unit: '개', correct: 9 }), { n: 12, exact: true, bins: [0, 2, 4, 4, 1, 1, 0, 0, 0, 0, 0].map((count, i) => ({ from: i, to: i, count })), mean: 2.6, median: 2.5, correct: 9, margin: 0, hit: 0 });
       const quiz6 = S('quiz', '다음 중 우리 회사 제품이 아닌 것은 무엇일까요?', { mode: 'select', options: ['모바일 결제 서비스', '사내 메신저', '클라우드 저장소', '화상 회의 도구', '전자 서명', '지도 내비게이션 서비스'], correct: [5], seconds: 20 });
       cell('퀴즈 6개 · 긴 보기 · 문제', 'quiz', quiz6.question, (box) => Viz.options(box, quiz6, { fit: true, mini: true }));
       slideCell('퀴즈 6개 · 정답 공개', Object.assign({}, quiz6, { id: 'quiz6b' }), { n: 120, counts: [12, 8, 20, 6, 14, 60], correct: [5], right: 60 });
@@ -210,6 +218,53 @@ const PIN_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="500
     await page.screenshot({ path: path.join(OUT, name), fullPage: true });
     saved.push(name);
   };
+  // 그림으로는 놓치기 쉬워서 셈으로 확인하는 것: 막대는 모두 한 줄에서 시작해 값에 정비례하고,
+  // 창이 커져도(노트북 1280×720 → 전체 화면 1920×1080) 이름이 접힌 줄 수는 그대로다
+  const check = async () => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto(base + '/__gallery');
+    const long = ['고객 문의 응답 시간을 절반으로 줄이기', '신규 입사자 교육 자료를 처음부터 다시 정리하기', '배포 과정 자동화', '분기 목표를 팀별로 다시 세우고 공유하기', '회의 수 줄이기', '문서 검색 개선', '야근 없는 금요일 만들기', '사내 위키를 하나로 합치기', '코드 리뷰 대기 시간을 하루 안으로', '기타'];
+    const counts = [31, 4, 22, 9, 17, 2, 14, 0, 12, 1];
+    for (const [name, type, n, config] of [['막대 5개', 'choice', 5], ['막대 10개', 'choice', 10], ['점 5개', 'choice', 5, { layout: 'dots' }], ['도넛 5개', 'choice', 5, { layout: 'donut' }], ['순위 5개', 'ranking', 5], ['100점 5개', 'points', 5]]) {
+      const look = () => page.evaluate(() => [...document.querySelectorAll('.vz-row')].sort((x, y) => x.style.order - y.style.order).map((r) => {
+        const range = document.createRange();
+        range.selectNodeContents(r.querySelector('.vz-row-label'));
+        const bar = r.querySelector('.vz-row-bar');
+        const box = bar && bar.getBoundingClientRect();
+        return { name: r.querySelector('.vz-row-label').textContent, lines: new Set([...range.getClientRects()].map((b) => Math.round(b.top))).size, x: box ? box.left : 0, w: box && Number(getComputedStyle(bar).opacity) ? box.width : 0 };
+      }));
+      await page.evaluate(async ({ type, config, options, counts }) => {
+        await document.fonts.ready;
+        const { el } = LP;
+        const box = el('div', { style: { width: 'calc(var(--u) * 162)', height: 'calc(var(--u) * 60)', display: 'flex' } });
+        const g = LP.clear(document.getElementById('g'));
+        g.className = '';
+        g.append(el('div', { class: 'stage', style: { width: '100vw', height: '100vh', position: 'fixed', inset: '0' } }, box));
+        const sum = counts.reduce((a, b) => a + b, 0);
+        const order = counts.map((_, i) => i).sort((a, b) => counts[b] - counts[a]);
+        const tally = { n: sum, counts, order, score: counts, firsts: counts, max: sum, sums: counts, total: sum, avg: counts };
+        window.again = () => Viz.draw(box, { id: 'check', type, question: '', config: Object.assign({ options, layout: 'bars' }, config) }, tally, { fit: true });
+        window.again();
+        await new Promise((r) => setTimeout(r, 1100));
+        window.again(); // 글꼴 조각이 늦게 왔으면 여기서 자리를 잡는다
+        await new Promise((r) => setTimeout(r, 300));
+      }, { type, config: config || {}, options: long.slice(0, n), counts: counts.slice(0, n) });
+      const small = await look();
+      const bars = type === 'choice' && config ? [] : small.map((r) => Object.assign(r, { k: counts[long.indexOf(r.name)] }));
+      const most = bars.reduce((a, r) => (r.k > a.k ? r : a), { k: 0, w: 0 });
+      for (const r of bars) if (Math.abs(r.x - bars[0].x) > 1 || Math.abs(r.w - (r.k ? Math.max(11.6, (most.w * r.k) / most.k) : 0)) > 2.5) errs.push(`${name}: 막대가 값에 비례하지 않는다 (${r.k} → ${r.w.toFixed(1)}px, 가장 긴 막대 ${most.k} → ${most.w.toFixed(1)}px)`);
+      await page.setViewportSize({ width: 1920, height: 1080 });
+      await page.waitForTimeout(700);
+      const grown = await look();
+      await page.evaluate(() => window.again());
+      await page.waitForTimeout(700);
+      const redrawn = await look();
+      for (const [when, now] of [['창이 커진 뒤', grown], ['다시 그린 뒤', redrawn]]) if (now.map((r) => r.lines).join() !== small.map((r) => r.lines).join()) errs.push(`${name}: ${when} 이름의 줄 수가 달라졌다 (${small.map((r) => r.lines)} → ${now.map((r) => r.lines)})`);
+      await page.setViewportSize({ width: 1280, height: 720 });
+    }
+    await page.setViewportSize({ width: WIDTH, height: 900 });
+  };
+  await check();
   for (const theme of themes) for (const set of sets) if (set !== 'solo') await shoot(theme, set);
   if (sets.includes('solo')) await shoot('paper', 'solo');
   console.log(errs.length ? '오류:\n' + errs.join('\n') : '그림 저장: ' + saved.join(', '));
