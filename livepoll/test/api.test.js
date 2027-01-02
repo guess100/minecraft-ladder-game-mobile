@@ -1456,6 +1456,73 @@ test('보고 있던 장면이 이미 넘어갔으면 다음·뒤로·정답 공�
   await cmd(s.id, { type: 'end' });
 });
 
+test('PC와 리모컨을 함께 쓸 때: 보던 슬라이드가 아니면 지우기·마감·가리기·타이머가 다른 슬라이드에 닿지 않는다', async () => {
+  const s = await makeSession([
+    { type: 'wordcloud', question: '하나', config: { maxWords: 1 } },
+    { type: 'wordcloud', question: '둘', config: { maxWords: 1 } },
+  ]);
+  const a = await player(s.code, 61, '가나');
+  const first = (await view(s.id)).json.slide.id; // 첫 슬라이드에서 "응답을 지울까요?"를 띄워 두었다
+  await next(s.id); // 그사이 리모컨으로 넘겼고
+  await a.next((m) => m.type === 'state' && m.slide && m.slide.question === '둘');
+  assert.equal((await a.answer(['신뢰'])).type, 'ack'); // 둘째 슬라이드에 응답이 들어왔다
+  const before = (await view(s.id, '', true)).json;
+  for (const c of [{ type: 'reset' }, { type: 'hide', on: true }, { type: 'close', on: true }, { type: 'timer', seconds: 30 }, { type: 'hideWord', word: '신뢰' }]) {
+    const r = await cmd(s.id, { ...c, slide: first });
+    assert.equal(r.status, 200, c.type);
+    assert.deepEqual([r.json.answered, r.json.hidden, r.json.closed, r.json.deadline, r.json.index], [1, false, false, 0, 1], c.type);
+  }
+  const after = (await view(s.id, '', true)).json;
+  assert.deepEqual([after.v, after.tally.words.length], [before.v, 1], '아무것도 바뀌지 않았다');
+  const here = after.slide.id;
+  assert.equal((await cmd(s.id, { type: 'hide', on: true, slide: here })).json.hidden, true, '보던 슬라이드라면 그대로 듣는다');
+  assert.equal((await cmd(s.id, { type: 'reset', slide: here })).json.answered, 0);
+  await cmd(s.id, { type: 'end' });
+  closeAll(a);
+});
+
+test('답이 오는 길에 끊겨 다시 보낸 조작은 두 번 하지 않는다', async () => {
+  const s = await makeSession([{ type: 'choice', question: '하나', config: { options: ['a', 'b'] } }, { type: 'content', question: '둘', config: {} }, { type: 'content', question: '셋', config: {} }]);
+  const a = await player(s.code, 62, '가나');
+  await a.answer([0]);
+  assert.equal((await cmd(s.id, { type: 'reset', once: 'x1' })).json.answered, 0);
+  await a.answer([1]); // 지운 뒤에 새로 받은 응답
+  assert.equal((await cmd(s.id, { type: 'reset', once: 'x1' })).json.answered, 1, '같은 번호의 지우기가 또 와도 새 응답은 남는다');
+  const t1 = (await cmd(s.id, { type: 'timer', seconds: 60, once: 'x2' })).json.deadline;
+  assert.equal((await cmd(s.id, { type: 'timer', seconds: 60, once: 'x2' })).json.deadline, t1, '시간을 두 번 더하지 않는다');
+  assert.ok((await cmd(s.id, { type: 'timer', seconds: 60, once: 'x3' })).json.deadline > t1 + 50000);
+  assert.equal((await cmd(s.id, { type: 'next', once: 'x4' })).json.index, 1);
+  assert.equal((await cmd(s.id, { type: 'next', once: 'x4' })).json.index, 1);
+  const spot = 'true|1|';
+  await cmd(s.id, { type: 'next' }); // 못 가고 있던 사이 다른 기기로 넘겼다
+  assert.equal((await cmd(s.id, { type: 'goto', index: 0, from: spot, once: 'x5' })).json.index, 2, '목록에서 고른 이동이 뒤늦게 닿아도 도로 끌고 가지 않는다');
+  await cmd(s.id, { type: 'end' });
+  closeAll(a);
+});
+
+test('크게 띄운 질문은 퀴즈가 시작되거나 정답·순위가 나오면 내려간다', async () => {
+  const s = await makeSession([{ type: 'quiz', question: '하나', config: { options: ['a', 'b'], correct: [0] } }, { type: 'choice', question: '둘', config: { options: ['a', 'b'], correct: [0], hasCorrect: true } }], { qna: 'all', quizBoard: 'each' });
+  const a = await player(s.code, 63, '가나');
+  a.send({ t: 'qna', action: 'ask', text: '점심은 몇 시인가요?' });
+  await a.next((m) => m.type === 'state' && m.qna && m.qna.length === 1);
+  const id = (await view(s.id)).json.qna[0].id;
+  const big = async () => assert.equal((await cmd(s.id, { type: 'qna', id, action: 'highlight', on: true })).json.highlight, id);
+  for (const phase of ['open', 'result', 'board']) {
+    await big();
+    await big(); // 두 기기에서 함께 눌러도 꺼지지 않는다
+    const v = await next(s.id);
+    assert.deepEqual([v.phase, v.highlight], [phase, null], phase);
+  }
+  await next(s.id);
+  await big();
+  const v = (await cmd(s.id, { type: 'reveal', on: true })).json;
+  assert.deepEqual([v.shown, v.highlight], [true, null], '정답이 크게 띄운 질문 뒤에서 나오지 않는다');
+  await big();
+  assert.equal((await cmd(s.id, { type: 'qna', id, action: 'highlight', on: false })).json.highlight, null);
+  await cmd(s.id, { type: 'end' });
+  closeAll(a);
+});
+
 test('퀴즈: 마지막 문제인지, 정답이 나온 뒤에 들어온 사람인지 휴대폰이 안다', async () => {
   const quiz = (question) => ({ type: 'quiz', question, config: { options: ['a', 'b'], correct: [0], seconds: 60 } });
   const s = await makeSession([quiz('하나'), quiz('둘')], {}, false);

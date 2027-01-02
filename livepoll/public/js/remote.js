@@ -96,6 +96,9 @@
 
   // ---------- 화면 뼈대 ----------
   const POLL = ['choice', 'wordcloud', 'open', 'scale', 'ranking', 'points', 'grid', 'pin', 'number'];
+  // 정답을 보여 주는 동안(다시 받으려면 정답을 가린다)과 공감 투표까지 끝난 뒤에는 더 받을 것이 없다: 마감된 것으로 보인다
+  const isOver = (v) => v.voting === 2 || (v.started && POLL.includes(v.slide.type) && !v.votable && !!v.slide.config.hasCorrect && !!v.shown);
+  const canTime = (v) => v.started && POLL.includes(v.slide.type) && !isOver(v);
   const TIMES = [[10, '10초'], [30, '30초'], [60, '1분'], [120, '2분'], [300, '5분']];
   const nameOf = (t) => (t.type === 'quiz' && t.config && t.config.mode === 'type' ? '퀴즈 · 직접 입력' : (TYPES[t.type] || TYPES.content).name);
   // 제목이 없는 내용 슬라이드는 거기 적힌 글로 부른다. 내용은 지금 슬라이드의 것만 오므로 목록의 다른 장은 유형 이름으로 부른다
@@ -146,8 +149,9 @@
   const stepLabel = el('span');
   const stepBtn = el('button', { class: 'btn block', type: 'button' }, el('span', { class: 'ic' }), stepLabel);
   const step = el('div', { class: 'rm-step hidden' }, stepBtn);
-  const tResult = makeTool(() => view && command('hide', { on: !view.hidden })); // 켜고 끄는 일은 "켜라/꺼라"로 보낸다: 두 번 가도 같다
-  const tClose = makeTool(() => view && command('close', view.voting === 1 ? undefined : { on: !view.closed }));
+  // 켜고 끄는 일은 "켜라/꺼라"로 보낸다: 두 번 가도 같다. 슬라이드 번호(slide)를 함께 보내 그새 넘어간 다른 슬라이드에는 닿지 않게 한다
+  const tResult = makeTool(() => command('hide', (v) => ({ on: !v.hidden, slide: v.slide.id })));
+  const tClose = makeTool(() => command('close', (v) => ({ on: v.voting === 1 || !v.closed, slide: v.slide.id })));
   const tTimer = makeTool(() => openTimer(), { sheet: true });
   const tQna = makeTool(() => openQna(), { sheet: true });
   const tools = el('div', { class: 'rm-tools' }, tResult, tClose, tTimer, tQna);
@@ -170,14 +174,13 @@
   let version = '';
   let pk = 'x';
   let people = [];
-  let busy = false;
   let offline = 0; // 잇달아 실패한 횟수
   let skew = 0; // 서버 시계 - 이 기기 시계
   let ended = false;
   const TWICE_MS = 350; // 이보다 빨리 거듭된 '다음'은 한 번 누른 것으로 본다
   const SKIP_MS = 1500; // 이 안에 이어 누르면 장을 잇달아 넘기는 중이다: 앞서 누른 것이 이제야 바뀌었더라도 막지 않는다
   const WAIT_MS = 6000; // 답이 오지 않는 요청은 이만큼만 기다린다
-  const open = { peek: null, qna: null, timer: null }; // 열려 있는 시트(새 상태가 오면 그 안도 고친다)
+  const open = { peek: null, qna: null, timer: null, slides: null }; // 열려 있는 시트(새 상태가 오면 그 안도 고친다)
 
   const spot = (v) => `${v.started}|${v.index}|${v.slide.type === 'quiz' ? v.phase : ''}`;
   // 장면이 바뀐 뒤 '다음'을 받지 않는 동안. 발표자는 큰 화면을 보며 누르는데 큰 화면은 길게는 1초 늦게 따라온다: 퀴즈가 나왔거나 정답이
@@ -260,20 +263,35 @@
     const soon = view && view.phase === 'ready' && view.readyAt ? view.readyAt - Date.now() + 80 : 1000;
     setTimeout(loop, offline ? Math.min(5000, 1000 + offline * 500) : Math.max(60, Math.min(1000, soon)));
   }
-  async function command(type, extra) {
-    if (busy || ended) return false;
-    busy = true;
-    let ok = false;
-    try {
-      // 넘기는 조작은 누른 장면의 것이다: 그새 장면이 바뀌었으면(큰 화면에서도 눌렀거나 시간이 다 됐을 때) 서버가 아무것도 하지 않는다
-      const from = ['next', 'prev', 'reveal'].includes(type) ? spot(view) : undefined;
-      apply(await call('POST', `/api/host/sessions/${SID}/command?peek=1&pk=${encodeURIComponent(pk)}`, Object.assign({ type, from }, extra)));
-      ok = true;
-    } catch (e) {
-      toast(e.status ? e.message : '연결이 끊겨서 보내지 못했어요. 잠시 뒤에 다시 눌러 주세요.', true);
-    }
-    busy = false;
-    return ok;
+  // 조작은 차례로 보낸다: 앞서 누른 것이 가는 동안 누른 것은 말없이 버리지 않고, 그 답을 받은 뒤의 모습에 맞춰 보낸다.
+  // extra는 함께 보낼 값이거나, 보내는 순간의 모습을 받아 그것을 정하는 함수. 끝까지 갔으면 true로 끝난다
+  const STEPS = ['next', 'prev', 'reveal'];
+  let line = Promise.resolve();
+  let waiting = 0;
+  let lostAt = 0; // 못 보낸 것이 있으면 그 뒤에 줄 서 있던 것도 함께 버린다
+  function command(type, extra) {
+    if (ended || !view || waiting >= 6) return Promise.resolve(false);
+    const seen = spot(view);
+    const mine = lostAt;
+    waiting++;
+    line = line.then(async () => {
+      try {
+        // 넘기는 조작은 누른 장면의 것이다: 앞의 것으로 퀴즈가 나왔으면 보내지 않는다(아직 못 본 문제가 시작되지 않게).
+        // 다른 기기에서 그새 넘겼으면 서버가 from을 보고 아무것도 하지 않는다
+        const step = STEPS.includes(type);
+        if (ended || mine !== lostAt || (step && spot(view) !== seen && view.slide.type === 'quiz')) return false;
+        const more = typeof extra === 'function' ? extra(view) : extra;
+        apply(await call('POST', `/api/host/sessions/${SID}/command?peek=1&pk=${encodeURIComponent(pk)}`, Object.assign({ type, from: step ? spot(view) : undefined }, more)));
+        return true;
+      } catch (e) {
+        lostAt++;
+        toast(e.status ? e.message : '연결이 끊겨서 보내지 못했어요. 잠시 뒤에 다시 눌러 주세요.', true);
+        return false;
+      } finally {
+        waiting--;
+      }
+    });
+    return line;
   }
   const buzz = () => { try { if (navigator.vibrate) navigator.vibrate(12); } catch (e) { /* 진동이 없는 기기 */ } };
   const closeSheets = () => { for (const k of Object.keys(open)) if (open[k]) open[k].close(); };
@@ -329,7 +347,7 @@
   const row = (text, o) => el('div', { class: 'mod-row' + (o.off ? ' off' : '') + (o.hl ? ' hl' : '') + (o.inline ? ' inline' : '') },
     el('div', { class: 'txt' }, el('span', { text }), o.meta && o.meta.length ? el('small', null, o.meta) : null), el('div', { class: 'btns' }, o.buttons));
   function qRow(q, v, brief) {
-    const c = (action) => () => command('qna', { id: q.id, action });
+    const c = (action, on) => () => command('qna', { id: q.id, action, on });
     const votes = el('span', { class: 'votes' }, icon('thumb', 14), `공감 ${fmtNum(q.votes)}`);
     // 책상 위의 "승인을 기다리는 질문" 묶음에서는 한 줄로 줄인다: 글 · 승인 · 숨기기
     if (brief) return row(q.text, { inline: true, buttons: [act('승인', 'check', c('approve'), 'mod-ok'), act('숨기기', 'eyeOff', c('hide'), 'quiet', true)] });
@@ -338,7 +356,7 @@
     if (q.status === 'answered') return row(q.text, { off: true, meta: [el('span', { class: 'badge good', text: '답변 완료' }), votes], buttons: [act('답변 취소', 'reset', c('unanswer')), act('숨기기', 'eyeOff', c('hide'))] });
     const hl = v.highlight === q.id;
     return row(q.text, { hl, meta: [hl ? el('span', { class: 'badge ink', text: '크게 보는 중' }) : null, votes],
-      buttons: [act(hl ? '크게 보기 끄기' : '크게 보기', 'expand', c('highlight'), hl ? 'on' : 'quiet'), act('답변 완료', 'check', c('answer')), act('숨기기', 'eyeOff', c('hide'))] });
+      buttons: [act(hl ? '크게 보기 끄기' : '크게 보기', 'expand', c('highlight', !hl), hl ? 'on' : 'quiet'), act('답변 완료', 'check', c('answer')), act('숨기기', 'eyeOff', c('hide'))] });
   }
   const ORDER = { pending: 0, visible: 1, answered: 2, hidden: 3 };
   const sortQ = (list, hl) => [...list].sort((a, b) => ORDER[a.status] - ORDER[b.status] || (b.id === hl) - (a.id === hl) || b.votes - a.votes || a.at - b.at);
@@ -357,26 +375,41 @@
 
   // ---------- 시트 ----------
   function openSlides() {
-    const v = view;
-    const list = el('div', { class: 'rm-slides' }, (v.slideTitles || []).map((t, i) => (v.started && i === v.index ? v.slide : t)).map((t, i) => el('button', {
-      class: 'menu-item rm-srow' + (v.started && i === v.index ? ' on' : ''), type: 'button', 'aria-current': v.started && i === v.index ? 'true' : null,
-      onclick: async () => { s.close(); if (await command('goto', { index: i })) buzz(); },
-    }, el('b', { class: 'n', text: String(i + 1) }), typeTile(t.type, 16), el('span', { text: titleOf(t) }), v.started && i === v.index ? el('span', { class: 'badge ink', text: '지금' }) : null)));
-    const s = openSheet('슬라이드', list, { label: '슬라이드 목록' });
-    const cur = list.querySelector('.on');
+    if (open.slides) return;
+    const rows = (view.slideTitles || []).map((t, i) => {
+      const name = el('span');
+      const here = el('span', { class: 'badge ink hidden', text: '지금' });
+      const row = el('button', { class: 'menu-item rm-srow', type: 'button', onclick: async () => { s.close(); if (await command('goto', { index: i })) buzz(); } }, el('b', { class: 'n', text: String(i + 1) }), typeTile(t.type, 16), name, here);
+      row.set = (v) => {
+        const on = v.started && i === v.index;
+        row.classList.toggle('on', on);
+        if (on) row.setAttribute('aria-current', 'true');
+        else row.removeAttribute('aria-current');
+        here.classList.toggle('hidden', !on);
+        name.textContent = titleOf(on ? v.slide : t);
+      };
+      return row;
+    });
+    const s = openSheet('슬라이드', el('div', { class: 'rm-slides' }, rows), { label: '슬라이드 목록', onClose: () => (open.slides = null) });
+    s.update = () => rows.forEach((row) => row.set(view)); // 펼쳐 둔 사이 큰 화면에서 넘기면 '지금' 표시가 따라간다
+    open.slides = s;
+    s.update();
+    const cur = s.body.querySelector('.on');
     if (cur) cur.scrollIntoView({ block: 'center' });
   }
   function openTimer() {
     if (open.timer) return;
     const now = el('p', { class: 'rm-timer-now' });
-    const grid = el('div', { class: 'rm-times' }, TIMES.map(([sec, label]) => el('button', { class: 'btn', type: 'button', onclick: () => command('timer', { seconds: sec }) }, label)));
-    const stop = el('button', { class: 'btn quiet block', type: 'button', onclick: async () => { if (await command('timer', { seconds: 0 })) s.close(); } }, icon('x', 18), '타이머 끄기');
+    const grid = el('div', { class: 'rm-times' }, TIMES.map(([sec, label]) => el('button', { class: 'btn', type: 'button', onclick: () => command('timer', (v) => ({ seconds: sec, slide: v.slide.id })) }, label)));
+    const stop = el('button', { class: 'btn quiet block', type: 'button', onclick: async () => { if (await command('timer', (v) => ({ seconds: 0, slide: v.slide.id }))) s.close(); } }, icon('x', 18), '타이머 끄기');
     const s = openSheet('타이머', [now, grid, stop], { onClose: () => (open.timer = null) });
     s.update = () => {
+      if (!canTime(view)) return s.close(); // 시트를 연 채 큰 화면에서 퀴즈로 넘겼다: 여기 있는 단추는 아무 일도 하지 않는다
       const left = remain();
       s.el.querySelector('h2').textContent = left > 0 ? '시간 더하기' : '타이머';
       put(clear(now), left > 0 ? [el('b', { text: clock(left) }), ' 남았어요. 누른 만큼 시간이 늘어나요.'] : '시간이 다 되면 응답이 자동으로 마감돼요.');
       stop.classList.toggle('hidden', !(left > 0));
+      return undefined;
     };
     open.timer = s;
     s.update();
@@ -401,7 +434,7 @@
       toggle.parentNode.classList.toggle('hidden', !all);
       if (all) {
         put(clear(toggle), icon(v.qnaOpen ? 'stop' : 'chat', 18), v.qnaOpen ? '질문 그만 받기' : '질문 다시 받기');
-        toggle.onclick = () => command('qnaClose', { on: !!v.qnaOpen });
+        toggle.onclick = () => command('qnaClose', (now) => ({ on: !!now.qnaOpen }));
       }
     };
     open.qna = s;
@@ -456,8 +489,8 @@
         const words = v.tally.words || [];
         const off = v.tally.hiddenWords || [];
         if (words.length || off.length) list.append(el('h3', { class: 'rm-h', text: '단어 가리기' }));
-        for (const w of words) list.append(row(w.word, { inline: true, meta: [el('span', { class: 'votes', text: `${fmtNum(w.count)}번` })], buttons: [act('숨기기', 'eyeOff', () => command('hideWord', { word: w.word }))] }));
-        for (const w of off) list.append(row(w, { inline: true, off: true, meta: [el('span', { class: 'badge gray', text: '숨김' })], buttons: [act('다시 보이기', 'eye', () => command('hideWord', { word: w, hidden: false }))] }));
+        for (const w of words) list.append(row(w.word, { inline: true, meta: [el('span', { class: 'votes', text: `${fmtNum(w.count)}번` })], buttons: [act('숨기기', 'eyeOff', () => command('hideWord', { word: w.word, slide: sl.id }))] }));
+        for (const w of off) list.append(row(w, { inline: true, off: true, meta: [el('span', { class: 'badge gray', text: '숨김' })], buttons: [act('다시 보이기', 'eye', () => command('hideWord', { word: w, hidden: false, slide: sl.id }))] }));
       }
       if (listFresh) s.body.scrollTop = y;
     };
@@ -596,8 +629,7 @@
     }
     stepBtn.setAttribute('aria-pressed', stepBtn.classList.contains('on') ? 'true' : 'false');
 
-    // 정답을 보여 주는 동안(다시 받으려면 정답을 가린다)과 공감 투표까지 끝난 뒤에는 더 받을 것이 없다: 마감된 것으로 보인다
-    const over = (answerStep && !!v.shown) || v.voting === 2;
+    const over = isOver(v);
     // 도구 네 칸: 자리는 늘 같고, 켜져 있는 것은 잉크로 채운다
     const canClose = v.started && (isPoll || s.type === 'qna');
     const qOn = !!(v.settings && v.settings.qna === 'all') || s.type === 'qna' || (v.qna || []).length > 0;
@@ -605,7 +637,7 @@
     const showing = v.started && isPoll && !v.hidden;
     tResult.set({ ic: showing || !isPoll ? 'eye' : 'eyeOff', label: showing ? '결과 보는 중' : '결과 보기', on: showing, off: !v.started || !isPoll, toggle: true });
     tClose.set({ ic: v.closed || over ? 'lock' : 'stop', label: v.voting === 1 ? '투표 마감' : v.closed || over ? '마감됨' : s.type === 'qna' ? '질문 마감' : '응답 마감', on: canClose && (!!v.closed || over), off: !canClose || over, toggle: true });
-    tTimer.set({ ic: 'clock', label: timerText(), on: remain() > 0, off: !v.started || !isPoll || over });
+    tTimer.set({ ic: 'clock', label: timerText(), on: remain() > 0, off: !canTime(v) });
     tQna.set({ ic: 'chat', label: '질문', off: !qOn, count: v.pending || waiting, hot: !!v.pending });
 
     // 이전 | 다음
@@ -643,6 +675,7 @@
   }
 
   let nextAt = 0;
+  let going = 0; // 가는 중인 '다음'
   btnPrev.onclick = async () => { if (await command('prev')) buzz(); };
   btnNext.onclick = async () => {
     const now = Date.now();
@@ -650,10 +683,15 @@
     if ((now - sceneAt < calmMs && !skipping) || now - nextAt < TWICE_MS) return undefined; // 두 번 눌렸거나, 화면이 막 바뀐 줄 모르고 눌렀다
     nextAt = now;
     if (btnNext.dataset.act === 'end') return confirmEnd();
-    if (await command('next')) buzz();
+    // 시작하기와 퀴즈의 한 걸음은 되돌릴 수 없으니, 앞서 누른 것이 아직 가는 중이면 더 쌓지 않는다
+    if (going && (!view.started || view.slide.type === 'quiz')) return undefined;
+    going++;
+    const ok = await command('next');
+    going--;
+    if (ok) buzz();
     return undefined;
   };
-  stepBtn.onclick = () => view && command('reveal', view.votable ? undefined : { on: !view.shown });
+  stepBtn.onclick = () => command('reveal', (v) => (v.votable ? null : { on: !v.shown }));
   btnList.onclick = openSlides;
   btnMore.onclick = openMore;
   cover.onclick = openPeek;

@@ -170,12 +170,18 @@
   let sceneAt = 0; // 마지막으로 장면이 바뀐 때
   let calmMs = 0; // 그 장면에서 '다음'을 받지 않는 동안
 
-  // 무대를 잠깐 덮어 둔 것(참여 안내, 빈 화면, 단축키)은 장면이 바뀌면 걷는다: 휴대폰 리모컨으로 넘겨도 새 질문이 가려지지 않는다
-  function uncover() {
+  // 무대를 잠깐 덮어 둔 것(참여 안내, 빈 화면, 단축키)은 장면이 바뀌면 걷는다: 휴대폰 리모컨으로 넘겨도 새 질문이 가려지지 않는다.
+  // 열어 둔 메뉴와 확인 창도 누가 넘겼으면 걷는다. 다만 세던 시간이 다 되어 저절로 바뀐 것(byItself)이면 누르려던 것이 사라지지 않게 둔다
+  let dialog = null; // 열려 있는 창을 닫는 함수
+  function uncover(byItself) {
     lobbyOpen = false;
     if (keysOpen) toggleKeys(false);
     if (blank) toggleBlank(false);
+    if (byItself) return;
+    closeMenu();
+    if (dialog) dialog(null);
   }
+  const byItself = (a, b) => a.index === b.index && b.slide.type === 'quiz' && ((a.phase === 'ready' && b.phase === 'open') || (a.phase === 'open' && b.phase === 'result'));
 
   function apply(r) {
     if (r.status === 'ended') {
@@ -188,13 +194,14 @@
     if (version && r.v < version) return; // 먼저 보낸 요청의 답이 늦게 왔다: 지나간 장면으로 돌아가지 않는다
     version = r.v;
     window.__lpVersion = r.v;
-    if (view && spot(view) !== spot(r)) {
+    const was = view;
+    view = r;
+    if (was && spot(was) !== spot(r)) {
       sceneAt = Date.now();
       calmMs = r.slide.type === 'quiz' && r.phase !== 'board' ? QUIZ_MS : TWICE_MS;
-      uncover();
+      uncover(byItself(was, r));
     }
-    const first = !view;
-    view = r;
+    const first = !was;
     if (r.now) skew = r.now - Date.now();
     if (r.people) people = r.people;
     if (r.pk) pk = r.pk;
@@ -299,7 +306,10 @@
   // --- 조작: 차례로 보낸다. 앞선 요청의 답이 온 뒤의 상태를 보고 다음 조작을 정한다 ---
   // 연결이 끊겨 못 간 조작은 맨 앞에 그대로 두었다가, 다음 갱신이 성공하면 다시 보낸다(15초까지).
   const KEEP_MS = 15000;
-  const queue = []; // {make() → [type, extra] | null, at, kind, cmd, landed}
+  // 답만 못 받았을 뿐 서버에는 닿은 조작일 수도 있다: 조작마다 번호(once)를 붙여, 서버가 같은 번호를 두 번 하지 않게 한다(두 번 넘어가거나 두 번 지우지 않는다)
+  const queue = []; // {make() → [type, extra] | null, at, kind, cmd, seen(보낼 때 보던 장면)}
+  const TAG = Math.random().toString(36).slice(2, 10);
+  let sent = 0;
   let busy = false;
   let stalled = false;
   function enqueue(make, kind) {
@@ -307,35 +317,26 @@
     queue.push({ make, kind, at: Date.now() });
     pump();
   }
-  // 답을 못 받은 조작이 사실은 서버에 닿았는지: 그 조작이 바꾸는 값이 보낼 때와 달라졌으면 닿은 것이다(두 번 넘어가지 않게)
-  function landing(c, v) {
-    const was = spot(v);
-    const { deadline, highlight, voting } = v;
-    if (c[0] === 'next' || c[0] === 'prev' || c[0] === 'goto') return (n) => spot(n) !== was;
-    if (c[0] === 'reveal') return (n) => spot(n) !== was || n.voting !== voting;
-    if (c[0] === 'timer') return (n) => n.deadline > deadline;
-    if (c[0] === 'qna') return (n) => n.highlight !== highlight;
-    return () => false; // 켜고 끄는 조작은 "켜라/꺼라"로 보내므로 두 번 가도 같다
-  }
   async function pump() {
     if (busy || stalled) return;
     busy = true;
     while (queue.length && !ended) {
       const job = queue[0];
-      const c = job.cmd || job.make();
-      if (!c || (job.landed && job.landed(view))) {
-        queue.shift();
-        continue;
-      }
       if (!job.cmd) {
-        job.cmd = c;
-        job.landed = landing(c, view);
+        const c = job.make();
+        if (!c) {
+          queue.shift();
+          continue;
+        }
+        job.cmd = Object.assign({ type: c[0], once: TAG + ++sent }, c[1]);
+        job.seen = spot(view);
       }
       let r = null;
       try {
-        r = await call('POST', `/api/host/sessions/${sid}/command?pk=${pk}`, Object.assign({ type: c[0] }, c[1]));
+        r = await call('POST', `/api/host/sessions/${sid}/command?pk=${pk}`, job.cmd);
       } catch (e) {
         if (isOffline(e)) {
+          if (job.cmd.type === 'goto') job.cmd.from = job.seen; // 못 가고 있던 사이 리모컨으로 넘겼으면, 이어진 뒤에 도로 끌고 가지 않는다
           stalled = true;
           missed(true);
           break;
@@ -374,14 +375,14 @@
     }, kind);
   }
   const prev = () => step('prev');
-  // 켜고 끄는 조작은 지금 상태를 보고 "켜라" 또는 "꺼라"로 보낸다
+  // 켜고 끄는 조작은 지금 상태를 보고 "켜라" 또는 "꺼라"로 보낸다. 보던 슬라이드(slide)를 함께 보내면, 그새 리모컨으로 넘어간 다른 슬라이드에는 닿지 않는다
   const hasAnswer = (v) => !!v.slide.config.hasCorrect && v.slide.type !== 'quiz' && !v.votable;
   const answerShown = (v) => hasAnswer(v) && v.shown; // 정답을 보여 주는 동안에는 답을 받지 않는다
-  const toggleHide = () => enqueue(() => (POLL.includes(view.slide.type) ? ['hide', { on: !view.hidden }] : null), 'hide');
+  const toggleHide = () => enqueue(() => (POLL.includes(view.slide.type) ? ['hide', { on: !view.hidden, slide: view.slide.id }] : null), 'hide');
   const voteOver = (v) => v.voting === 2; // 공감 투표까지 끝난 주관식: 응답도 투표도 더 받지 않는다
-  const toggleClose = () => enqueue(() => (answerShown(view) || voteOver(view) ? null : ['close', { on: !view.closed }]), 'close');
+  const toggleClose = () => enqueue(() => (answerShown(view) || voteOver(view) ? null : ['close', { on: !view.closed, slide: view.slide.id }]), 'close');
   const reveal = () => step('reveal', () => (hasAnswer(view) ? ['reveal', { on: !view.shown }] : ['reveal']));
-  const setTimer = (seconds) => enqueue(() => (answerShown(view) || (seconds && voteOver(view)) ? null : ['timer', { seconds }]), 'timer');
+  const setTimer = (seconds) => enqueue(() => (answerShown(view) || (seconds && voteOver(view)) ? null : ['timer', { seconds, slide: view.slide.id }]), 'timer');
 
   async function loadTitles() {
     if (!titles) titles = (await call('GET', `/api/host/sessions/${sid}/view?peek=1&pk=${pk}`)).slideTitles || [];
@@ -772,7 +773,10 @@
     if (node._bound) return;
     node._bound = true;
     node.style.cursor = 'pointer';
-    node.addEventListener('click', async () => (await confirmBox(ask, text(), '가리기')) && cmd());
+    node.addEventListener('click', async () => {
+      const slide = view.slide.id;
+      if (await confirmBox(ask, text(), '가리기')) cmd(slide);
+    });
   }
   function stageQna(box, q) { // Q&A 슬라이드: 질문을 누르면 크게 보인다. 승인·숨김 단추는 질문 목록 패널과 리모컨에만 둔다
     const row = box.parentNode;
@@ -780,7 +784,7 @@
     if (row._bound) return;
     row._bound = true;
     row.style.cursor = 'pointer';
-    row.addEventListener('click', () => command('qna', { id: row._q.id, action: 'highlight' }));
+    row.addEventListener('click', () => command('qna', { id: row._q.id, action: 'highlight', on: view.highlight !== row._q.id }));
   }
   // 차트에서 기다리는 그림으로 돌아갈 때(결과 가리기, 응답 지우기): 막대가 번호판으로 줄어드는 동안에는 새로 서는 진행자와 겹친다.
   // 그래서 보던 그림을 그대로 떼어 먼저 지우고, 기다리는 그림은 그다음에 나타나게 한다
@@ -864,7 +868,7 @@
         if (!testMode) bindHide(card, '이 응답을 화면에서 가릴까요?', () => it.text, () => command('hideResponse', { id: it.id }));
       },
       onWord(span, word) {
-        if (!testMode) bindHide(span, '이 단어를 화면에서 가릴까요?', () => word, () => command('hideWord', { word }));
+        if (!testMode) bindHide(span, '이 단어를 화면에서 가릴까요?', () => word, (slide) => command('hideWord', { word, slide }));
       },
     });
   }
@@ -1276,6 +1280,7 @@
     clearTimeout(chartTimer);
     toggleBlank(false);
     closeMenu();
+    if (dialog) dialog(null);
     clear(layer);
     document.querySelectorAll('.toast').forEach((t) => t.remove()); // 진행 중에 떠 있던 발표자 알림은 마무리 장면에 남기지 않는다
     lobbyEl = joinEl = qpanelEl = keysEl = spotEl = null;
@@ -1337,8 +1342,9 @@
   // ===================================================================
   let qpanelEl = null;
   function qnaButtons(box, q) {
-    const act = (label, action) => el('button', { class: 'btn sm', type: 'button', text: label, onclick: (e) => { e.stopPropagation(); e.currentTarget.blur(); command('qna', { id: q.id, action }); } });
-    box.append(act(view.highlight === q.id ? '크게 보기 끄기' : '크게 보기', 'highlight'), act(q.status === 'answered' ? '답변 취소' : '답변 완료', q.status === 'answered' ? 'unanswer' : 'answer'), act('숨기기', 'hide'));
+    const act = (label, action, on) => el('button', { class: 'btn sm', type: 'button', text: label, onclick: (e) => { e.stopPropagation(); e.currentTarget.blur(); command('qna', { id: q.id, action, on }); } });
+    const big = view.highlight === q.id;
+    box.append(act(big ? '크게 보기 끄기' : '크게 보기', 'highlight', !big), act(q.status === 'answered' ? '답변 취소' : '답변 완료', q.status === 'answered' ? 'unanswer' : 'answer'), act('숨기기', 'hide'));
   }
   // 승인은 모두가 보는 이 화면이 아니라 따로 뜨는 작은 창(리모컨)에서 한다. 노트북 화면으로 옮겨 놓고 쓰면 된다
   function openModeration(e) {
@@ -1394,10 +1400,7 @@
 
   // Q&A가 아닌 슬라이드에서 '크게 보기'를 고른 질문: 슬라이드 위에 한 장의 카드로 띄운다
   let spotEl = null;
-  // 크게 보기 끄기. 켜고 끄는 조작이라, 앞서 누른 것이 가는 중에 또 누르면 도로 켜진다: 그동안은 흘려보낸다
-  const unspot = () => {
-    if (view.highlight && !queue.some((j) => j.kind === 'qna')) command('qna', { id: view.highlight, action: 'highlight' });
-  };
+  const unspot = () => view.highlight && command('qna', { id: view.highlight, action: 'highlight', on: false });
   function renderSpot(v) {
     const q = v.started && v.slide.type !== 'qna' && v.highlight ? (v.qna || []).find((x) => x.id === v.highlight) : null;
     if (!changed('spot', q ? q.id + '|' + q.votes : '')) return;
@@ -1441,8 +1444,17 @@
   // ===================================================================
   // 대화창과 메뉴: 무대 안(.st-ui)에 띄워 테마를 따라가게 한다
   // ===================================================================
-  const confirmBox = (title, text, okLabel, danger) => modal(title, el('p', { class: 'muted', text, style: { whiteSpace: 'pre-line' } }),
-    [{ label: '취소', kind: 'quiet', value: false, autofocus: !!danger }, { label: okLabel || '확인', kind: danger ? 'danger' : 'primary', value: true, autofocus: !danger }], { confirm: true, parent: ui }).then((x) => !!x);
+  async function stageModal(title, content, buttons, o) {
+    let mine = null;
+    const pick = await modal(title, content, buttons, Object.assign({ parent: ui }, o, { onOpen: (close) => {
+      dialog = mine = close;
+      if (o && o.onOpen) o.onOpen(close);
+    } }));
+    if (dialog === mine) dialog = null;
+    return pick;
+  }
+  const confirmBox = async (title, text, okLabel, danger) => !!(await stageModal(title, el('p', { class: 'muted', text, style: { whiteSpace: 'pre-line' } }),
+    [{ label: '취소', kind: 'quiet', value: false, autofocus: !!danger }, { label: okLabel || '확인', kind: danger ? 'danger' : 'primary', value: true, autofocus: !danger }], { confirm: true }));
 
   // 도구 위쪽에 뜨는 메뉴. items: [{label, icon, lead(요소), on, danger, onclick}] ('-'는 구분선)
   let menuEl = null;
@@ -1594,18 +1606,18 @@
     return popMenu(anchor, titles.map((t, i) => ({ label: `${i + 1}. ${t.question || TYPE_NAMES[t.type]}`, lead: LP.typeTile(t.type, 16), on: i === view.index, onclick: () => command('goto', { index: i }) })), 'st-slides');
   }
   // 휴대폰 리모컨 연결: 한 번만 쓸 수 있는 QR을 만들어 보여 준다. 찍은 휴대폰은 로그인 없이 리모컨이 된다.
-  // 찍히면 창이 그렇게 말하고 스스로 닫힌다. 리모컨으로 벌써 넘겼으면 기다리지 않고 바로 비켜 준다
-  let pair = null; // 열려 있는 연결 창: {box, note, close, mine, done, at}
+  // 찍히면 창이 그렇게 말하고 스스로 닫힌다. 리모컨으로 벌써 넘겼으면 기다리지 않고 바로 비켜 준다(uncover)
+  let pair = null; // 열려 있는 연결 창: {box, note, close, mine, done}
   function watchPair(v) {
     if (!pair) return;
     if (v.remote !== 'paired') pair.mine = true; // 새 QR이 나간 뒤의 모습을 봤다: 이제부터의 '연결됨'은 이 창의 것이다
     else if (!pair.mine) version = ''; // 앞서 연결한 휴대폰의 기록이 아직 남아 보인다: 다음 갱신 때 통째로 다시 받는다
     else if (!pair.done) {
-      Object.assign(pair, { done: true, at: spot(v) });
+      pair.done = true;
       pair.box.classList.add('is-ok');
       setText(pair.note, '휴대폰이 연결됐어요');
       setTimeout(pair.close, 1500);
-    } else if (pair.at !== spot(v)) pair.close();
+    }
   }
   async function pairRemote() {
     let r;
@@ -1621,15 +1633,16 @@
       version = '';
       pollIn(0);
     }
-    await modal('휴대폰 리모컨 연결', [
+    await stageModal('휴대폰 리모컨 연결', [
       el('div', { class: 'remote-qr', data: { url } }, qrSvg(url, { margin: 0 }), el('div', { class: 'remote-ok' }, Avatars.face(Avatars.withMood(HOST, 6)), icon('check', 28))), note,
       el('p', { class: 'hint', text: '발표자만 찍어 주세요. 한 번 연결하면 이 QR은 더 쓸 수 없어요. 다른 사람이 먼저 찍었다면 창을 닫고 다시 열어 새 QR을 만들어 주세요.' }),
-    ], [{ label: '닫기', kind: 'primary', value: true }], { parent: ui, onOpen: (close) => { pair = Object.assign(me, { close, box: note.parentNode }); } });
+    ], [{ label: '닫기', kind: 'primary', value: true }], { onOpen: (close) => { pair = Object.assign(me, { close, box: note.parentNode }); } });
     if (pair === me) pair = null;
     return undefined;
   }
   async function resetSlide() {
-    if (await confirmBox('이 슬라이드의 응답을 지울까요?', '지금까지 들어온 응답이 모두 지워지고, 처음부터 다시 받아요.', '응답 지우기', true)) command('reset');
+    const slide = view.slide.id; // 창을 열 때 보던 슬라이드의 것이다: 그새 리모컨으로 넘어갔으면 아무것도 지우지 않는다
+    if (await confirmBox('이 슬라이드의 응답을 지울까요?', '지금까지 들어온 응답이 모두 지워지고, 처음부터 다시 받아요.', '응답 지우기', true)) command('reset', { slide });
   }
   async function endSession() {
     if (ended) return;

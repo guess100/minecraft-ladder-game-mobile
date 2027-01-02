@@ -1,8 +1,9 @@
 'use strict';
 // 실제 브라우저로 발표자 1명 + 참가자 3명을 띄워 처음부터 끝까지 진행해 본다.
 // 참가자 한 명은 WebSocket 없이 HTTPS 폴링만 쓴다(사내 PC 상황).
-//   node test/e2e.js                 다섯 부분을 동시에 돌린다. 부분마다 서버와 브라우저를 따로 띄워 서로 기대지 않는다
+//   node test/e2e.js                 여섯 부분을 동시에 돌린다. 부분마다 서버와 브라우저를 따로 띄워 서로 기대지 않는다
 //   node test/e2e.js quiz survey     고른 부분만: studio(편집·목록·관리) polls(대기실~척도) more(순위~숫자) quiz(퀴즈~종료·결과) survey(설문·나이트)
+//                                    together(큰 화면·리모컨·휴대폰을 섞어 쓸 때)
 //   SHOT_SCALE=2 node test/e2e.js    사람이 볼 선명한 그림.  SHOTS_DIR=폴더 로 저장할 곳을 바꾼다
 const path = require('node:path');
 const fs = require('node:fs');
@@ -1350,6 +1351,110 @@ const PARTS = {
       assert.equal(await p.locator('.error-text:visible, .toast.bad:visible').count(), 0, '별점을 보내는데 답하지 않은 척도의 안내가 나오지 않는다');
       await p.context().close();
     }
+  },
+
+  // 큰 화면·리모컨·휴대폰을 섞어 쓸 때: 한 기기에서 무언가 열어 둔 사이 다른 기기로 넘기면, 열어 둔 것이 새 장면을 가리거나 엉뚱한 슬라이드에 닿지 않아야 한다
+  async together(t) {
+    const { base, host, hostCtx, hostApi, watch } = t;
+    await t.login();
+    const vote = (question, more) => ({ type: 'choice', question, config: { options: ['가', '나'], ...more } });
+    const pres = await hostApi('POST', '/api/presentations', { title: '섞어 쓰기', settings: { theme: 'paper', qna: 'all' }, slides: [
+      vote('하나'), vote('둘'), { type: 'quiz', question: '셋', config: { mode: 'select', options: ['가', '나', '다'], correct: [0], seconds: 30 } }, vote('넷'), vote('다섯'),
+    ] });
+    const run = await hostApi('POST', `/api/presentations/${pres.id}/sessions`, {});
+    const order = (type, extra) => hostApi('POST', `/api/host/sessions/${run.id}/command`, { type, ...extra });
+    const now = () => hostApi('GET', `/api/host/sessions/${run.id}/view?peek=1`);
+    const answer = await t.guests(run.code, 3);
+    await order('next');
+    for (let i = 0; i < 3; i++) await answer(i, [0]);
+    await order('next');
+    for (let i = 0; i < 3; i++) await answer(i, [1]);
+    await order('prev');
+    await host.goto(`${base}/present?s=${run.id}`);
+    await host.waitForSelector('.st-q:has-text("하나")');
+    const rm = await hostCtx.newPage();
+    watch(rm, 'remote');
+    await rm.setViewportSize({ width: 390, height: 800 });
+    await rm.goto(`${base}/remote?s=${run.id}`);
+    await rm.waitForSelector('.rm-meta:has-text("하나")');
+    const go = async (title) => { // 리모컨으로 넘긴다. 막 바뀐 장면에서는 누름을 흘려보내므로 사람처럼 잠깐 뒤에 누른다
+      await rm.waitForTimeout(500);
+      await rm.click('#rm-next');
+      await rm.waitForSelector(`.rm-meta:has-text("${title}")`);
+      await host.waitForSelector(`.st-q:has-text("${title}")`);
+    };
+    const more = async () => {
+      await host.mouse.move(700, 800);
+      await host.mouse.move(720, 790);
+      await host.click('.st-tools .tool[title="더 보기"]');
+    };
+
+    t.step = '확인 창을 띄운 사이 리모컨으로 넘기기';
+    await more();
+    await host.click('.st-menu >> text=이 슬라이드 응답 지우기');
+    await host.waitForSelector('.modal.confirm');
+    await go('둘');
+    await host.waitForSelector('.modal-back', { state: 'detached' });
+    assert.equal((await now()).answered, 3, '새 슬라이드의 응답이 그대로다');
+    assert.equal((await order('prev')).answered, 3, '앞 슬라이드의 응답도 그대로다');
+    await host.waitForSelector('.st-q:has-text("하나")');
+
+    t.step = '메뉴를 펼친 사이 리모컨으로 넘기기';
+    await rm.waitForSelector('.rm-meta:has-text("하나")');
+    await more();
+    await host.waitForSelector('.st-menu');
+    await go('둘');
+    assert.equal(await host.locator('.st-menu').count(), 0, '메뉴가 새 질문을 가리지 않는다');
+
+    t.step = '시트를 펼친 사이 큰 화면에서 넘기기';
+    await rm.click('.rm-meta');
+    await rm.waitForSelector('.rm-srow.on:has-text("둘")');
+    await order('prev');
+    await rm.waitForSelector('.rm-srow.on:has-text("하나")'); // '지금' 표시가 따라온다
+    assert.equal(await rm.locator('.rm-srow .badge:visible').count(), 1);
+    await rm.keyboard.press('Escape');
+    await rm.click('.rm-tool:has-text("타이머")');
+    await rm.waitForSelector('.rm-times');
+    await order('goto', { index: 2 });
+    await rm.waitForSelector('.sheet', { state: 'detached' }); // 퀴즈에는 타이머를 더할 수 없다: 눌러도 소용없는 시트를 남기지 않는다
+
+    t.step = '크게 띄운 질문 위로 퀴즈를 시작하기';
+    await fetch(`${base}/api/play/${run.code}/qna`, { method: 'POST', headers: { 'x-device-token': `guest-${run.code}-0-0000000000`, 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'ask', text: '점심은 몇 시인가요?' }) });
+    const q = (await now()).qna[0].id;
+    await order('qna', { id: q, action: 'highlight', on: true });
+    await host.waitForSelector('.st-spot');
+    await rm.waitForFunction(() => /문제 시작/.test(document.querySelector('#rm-next').textContent));
+    await rm.waitForTimeout(1300);
+    await rm.click('#rm-next');
+    await host.waitForSelector('.st-spot', { state: 'detached' });
+    assert.notEqual((await now()).phase, 'wait');
+
+    t.step = '느린 회선에서 리모컨을 이어 누르기';
+    await order('goto', { index: 3 });
+    await rm.waitForSelector('.rm-meta:has-text("넷")');
+    await rm.waitForTimeout(500);
+    await rm.route('**/command?*', async (r) => {
+      await new Promise((ok) => setTimeout(ok, 400));
+      await r.continue();
+    });
+    await rm.click('#rm-next');
+    await rm.click('.rm-tool >> nth=0'); // 앞의 것이 가는 동안 누른 '결과 가리기'도 버려지지 않는다
+    await rm.waitForSelector('.rm-tool:has-text("결과 보기")');
+    const v = await now();
+    assert.deepEqual([v.index, v.hidden], [4, true]);
+    await rm.unroute('**/command?*');
+
+    t.step = '창을 띄워 둔 사이 리모컨에서 마치기';
+    await host.waitForSelector('.st-q:has-text("다섯")');
+    await host.keyboard.press('q');
+    await more();
+    await host.click('.st-menu >> text=이 슬라이드 응답 지우기');
+    await host.waitForSelector('.modal.confirm');
+    await order('end');
+    await host.waitForSelector('.closing');
+    await host.waitForSelector('.modal-back', { state: 'detached' });
+    assert.equal(await host.locator('.qpanel, .st-menu, .st-spot').count(), 0, '마무리 장면 위에 아무것도 남지 않는다');
+    await rm.waitForSelector('text=발표가 끝났어요');
   },
 };
 

@@ -77,6 +77,7 @@ class LiveSession {
     this.revealTimer = null;
     this.lastOnline = 0;
     this.boardCache = null;
+    this.done = []; // 최근에 한 조작의 번호(메모리에만 둔다)
 
     this.lastActive = this.startedAt; // 발표자나 참가자가 마지막으로 무언가 한 때. 방치된 진행을 가려낸다
     const active = (t) => (this.lastActive = Math.max(this.lastActive, t || 0));
@@ -256,6 +257,7 @@ class LiveSession {
     this.state.deadline = Date.now() + this.state.timerMs;
   }
   startQuiz() {
+    this.state.highlight = null; // 크게 띄워 둔 질문은 장면이 바뀌면 내려간다: 시작된 문제를 가리지 않는다
     const wait = this.mgr.quizReadyMs;
     if (!wait) return this.openQuiz();
     this.state.phase = 'ready';
@@ -277,6 +279,7 @@ class LiveSession {
     const st = this.state;
     clearTimeout(this.revealTimer);
     st.phase = 'result';
+    st.highlight = null;
     st.deadline = 0;
     if (!st.revealed.includes(this.slide.id)) {
       st.revealed.push(this.slide.id);
@@ -295,6 +298,7 @@ class LiveSession {
       if (st.phase === 'open') return this.revealQuiz();
       if (st.phase === 'result' && this.boardAfter(slide)) {
         st.phase = 'board';
+        st.highlight = null;
         return undefined;
       }
     }
@@ -304,9 +308,17 @@ class LiveSession {
 
   command(cmd) {
     if (this.status !== 'live') throw new HttpError(409, '이미 끝난 발표예요.');
+    // once = 조작의 번호. 답이 오는 길에 끊겨 같은 조작이 다시 오면 두 번 하지 않는다(그사이 새로 받은 응답을 또 지우거나 시간을 두 번 더하지 않는다)
+    if (cmd.once) {
+      if (this.done.includes(cmd.once)) return;
+      this.done.push(cmd.once);
+      if (this.done.length > 60) this.done.shift();
+    }
     // from = 누른 사람이 보고 있던 장면. 그사이 장면이 넘어갔으면(느린 회선에서 거듭 눌렀거나, PC와 리모컨이 함께 눌렀거나,
     // 모두 답해 정답이 막 공개됐으면) 아무것도 하지 않는다. 화면은 돌려받은 지금 장면을 그린다
-    if (cmd.from !== undefined && ['next', 'prev', 'reveal'].includes(cmd.type) && String(cmd.from) !== this.spot()) return;
+    if (cmd.from !== undefined && ['next', 'prev', 'goto', 'reveal'].includes(cmd.type) && String(cmd.from) !== this.spot()) return;
+    // slide = 누른 사람이 보고 있던 슬라이드. 한 기기에서 "응답을 지울까요?"를 띄워 둔 사이 다른 기기로 넘어갔으면 엉뚱한 슬라이드의 응답을 지우거나 닫지 않는다
+    if (cmd.slide !== undefined && cmd.slide !== this.slide.id) return;
     this.lastActive = Date.now();
     const st = this.state;
     const slide = this.slide;
@@ -327,6 +339,7 @@ class LiveSession {
         this.gotoSlide(cmd.index);
         break;
       case 'reveal': // Enter: 퀴즈 시작·정답 공개, 투표형은 정답 표시 켜고 끄기
+        st.highlight = null; // 정답이나 투표가 크게 띄운 질문 뒤에서 나오지 않게
         if (!st.started) this.gotoSlide(0);
         else if (slide.type === 'quiz') {
           if (st.phase === 'wait') this.startQuiz();
@@ -427,8 +440,11 @@ class LiveSession {
       case 'qna': {
         const q = this.questions.get(cmd.id);
         if (!q) break;
-        if (cmd.action === 'highlight') st.highlight = st.highlight === q.id ? null : q.id;
-        else {
+        if (cmd.action === 'highlight') { // on이 있으면 켜라/꺼라, 없으면 뒤집는다
+          const on = typeof cmd.on === 'boolean' ? cmd.on : st.highlight !== q.id;
+          if (on) st.highlight = q.id;
+          else if (st.highlight === q.id) st.highlight = null;
+        } else {
           const map = { approve: 'visible', unhide: 'visible', hide: 'hidden', answer: 'answered', unanswer: 'visible' };
           if (!map[cmd.action]) throw bad('알 수 없는 조작이에요.');
           q.status = map[cmd.action];
