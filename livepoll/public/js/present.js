@@ -170,6 +170,13 @@
   let sceneAt = 0; // 마지막으로 장면이 바뀐 때
   let calmMs = 0; // 그 장면에서 '다음'을 받지 않는 동안
 
+  // 무대를 잠깐 덮어 둔 것(참여 안내, 빈 화면, 단축키)은 장면이 바뀌면 걷는다: 휴대폰 리모컨으로 넘겨도 새 질문이 가려지지 않는다
+  function uncover() {
+    lobbyOpen = false;
+    if (keysOpen) toggleKeys(false);
+    if (blank) toggleBlank(false);
+  }
+
   function apply(r) {
     if (r.status === 'ended') {
       if (!ended) {
@@ -184,6 +191,7 @@
     if (view && spot(view) !== spot(r)) {
       sceneAt = Date.now();
       calmMs = r.slide.type === 'quiz' && r.phase !== 'board' ? QUIZ_MS : TWICE_MS;
+      uncover();
     }
     const first = !view;
     view = r;

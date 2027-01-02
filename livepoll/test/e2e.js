@@ -992,6 +992,18 @@ const PARTS = {
     assert.equal(await remote.locator('.menu-item').count(), DECK.length);
     await remote.keyboard.press('Escape');
     await remote.mouse.click(5, 5); // 메뉴 닫기
+    // 참여 안내나 빈 화면으로 덮어 둔 채 리모컨으로 넘겨도 새 장면은 가려지지 않는다
+    await host.keyboard.press('i');
+    await host.waitForSelector('.st-joinover');
+    await remote.click('#rm-next');
+    await waitHost(() => /오늘의 정리/.test(document.querySelector('.st-q').textContent));
+    await host.waitForSelector('.st-joinover', { state: 'detached', timeout: 2000 });
+    await host.keyboard.press('b');
+    await host.waitForSelector('.blank');
+    await remote.click('.rm-prev');
+    await waitHost(() => !/오늘의 정리/.test(document.querySelector('.st-q').textContent));
+    assert.equal(await host.locator('.blank').count(), 0, '빈 화면은 장면이 바뀌면 걷힌다');
+    await host.waitForTimeout(500);
     await remote.click('#rm-next');
     await waitHost(() => /오늘의 정리/.test(document.querySelector('.st-q').textContent));
     await remote.waitForSelector('text=마무리 인사 후 종료'); // 발표자 메모
