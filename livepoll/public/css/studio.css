@@ -208,8 +208,8 @@
 .door-l { display: flex; flex-direction: column; min-width: 0; padding: 28px 40px 32px; }
 .door-l > .brand { align-self: flex-start; }
 .door-form { margin: auto; width: min(360px, 100%); display: flex; flex-direction: column; gap: 16px; padding: 24px 0; }
-.door-form h1 { font-size: var(--sd-6); line-height: 1.3; }
-.door-form > h1 + p { color: var(--text-2); margin-top: -10px; }
+.door-form h1 { font-size: 40px; line-height: 1.3; letter-spacing: var(--track-display); }
+.door-form > h1 + p { color: var(--text-2); margin-top: -8px; }
 .door-form .field > small:empty { display: none; }
 .door-form .field > small.err { color: var(--bad-text); font-size: var(--sd-2); }
 .door-form .btn.lg { width: 100%; margin-top: 4px; }
@@ -236,7 +236,8 @@
 
 /* 참가자 쪽: 귤빛 바탕, 캐릭터가 서 있는 땅 */
 .door-r { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; min-width: 0; padding: 40px 24px; overflow: hidden; background: var(--primary-soft); }
-.door-r h1, .door-r h2 { font-size: 40px; line-height: 1.3; text-align: center; letter-spacing: var(--track-display); }
+.door-r h1 { font-size: 40px; line-height: 1.3; text-align: center; letter-spacing: var(--track-display); }
+.door-r h2 { font-size: var(--sd-6); line-height: 1.3; text-align: center; }   /* 로그인·가입 화면의 곁 이야기: 그 화면이 할 일보다 작게 */
 .door-r .sub { color: var(--text-2); font-size: var(--sd-4); margin-top: 10px; text-align: center; }
 .join-box { display: flex; flex-direction: column; align-items: center; width: 100%; }
 .codebox { margin-top: 40px; display: grid; grid-template-columns: auto auto; gap: 8px; align-items: center; justify-content: center; max-width: 100%; }
@@ -268,7 +269,8 @@
   .door-l { padding: 20px 20px 28px; }
   .door-form { padding: 28px 0 8px; }
   .door-r { padding: 36px 20px 0; justify-content: flex-start; }
-  .door-r h1, .door-r h2 { font-size: var(--sd-6); letter-spacing: 0; }
+  .door-form h1, .door-r h1 { font-size: var(--sd-6); letter-spacing: 0; }
+  .door-r h2 { font-size: var(--sd-5); }
   .door-r .sub { font-size: var(--sd-3); margin-top: 6px; }
   .codebox { margin-top: 20px; }
   .crowd { margin-top: auto; padding: 16px 12px 0; }
@@ -283,7 +285,7 @@
   .door-join .codebox .error-text { min-height: 0; }
   .door-join .codebox .error-text:empty { display: none; }
   .door-join .tip { margin-top: 12px; }
-  .door-join .crowd { margin-top: auto; }
+  .door-join .crowd { margin-top: auto; border-bottom: 0; }   /* 바로 아래 발표자 줄의 윗선이 땅이 된다 */
   .host-side { padding: 14px 20px calc(14px + env(safe-area-inset-bottom, 0px)); border-top: var(--key) solid var(--ink); }
   .host-box { width: 100%; flex-direction: row; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; }
   .host-box .face, .host-box p, .host-box .door-note { display: none; }

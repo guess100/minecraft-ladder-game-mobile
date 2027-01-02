@@ -126,7 +126,12 @@ class LiveSession {
     if (!st.started) return 'lobby';
     if (slide.type === 'quiz') return slide === this.slide ? st.phase : st.revealed.includes(slide.id) ? 'result' : 'wait';
     if (slide.type === 'content') return 'show';
-    return st.closed[slide.id] ? 'closed' : 'open';
+    return this.isClosed(slide) ? 'closed' : 'open';
+  }
+  // 닫았는가. 모든 슬라이드에서 질문을 받는 발표에서는 질문 받기 스위치가 하나뿐이다: Q&A 슬라이드에서 마감해도 그 스위치가 꺼진다
+  isClosed(slide) {
+    const st = this.state;
+    return slide.type === 'qna' && this.settings.qna === 'all' ? !!st.qnaClosed : !!st.closed[slide.id];
   }
   // 지금 장면의 이름(시작 여부·슬라이드·퀴즈 단계). 발표 화면과 리모컨의 spot()과 같은 글이다
   spot() {
@@ -165,7 +170,7 @@ class LiveSession {
   qnaAccepting() {
     const st = this.state;
     if (this.status !== 'live' || !st.started) return false;
-    return this.settings.qna === 'all' ? !st.qnaClosed : this.slide.type === 'qna' && !st.closed[this.slide.id];
+    return this.settings.qna === 'all' ? !st.qnaClosed : this.slide.type === 'qna' && !this.isClosed(this.slide);
   }
   save() {
     this.db.run('UPDATE sessions SET state=? WHERE id=?', JSON.stringify(this.state), this.id);
@@ -266,6 +271,7 @@ class LiveSession {
     st.timerMs = this.slide.config.seconds * 1000;
     st.deadline = st.openedAt + st.timerMs;
     this.armTimer();
+    this.maybeRevealEarly(this.slide); // 하다 만 문제를 다시 열었는데 모두 이미 답했으면 시간을 다 기다리지 않는다
   }
   revealQuiz() {
     const st = this.state;
@@ -345,6 +351,8 @@ class LiveSession {
           st.deadline = 0;
           st.timerMs = 0;
           this.armTimer();
+        } else if (slide.type === 'qna' && this.settings.qna === 'all') {
+          st.qnaClosed = typeof cmd.on === 'boolean' ? cmd.on : !st.qnaClosed;
         } else if (this.isPoll(slide) || slide.type === 'qna') {
           if (toggle(st.closed, cmd.on)) {
             st.deadline = 0;
@@ -669,9 +677,10 @@ class LiveSession {
     this.v++;
     return token;
   }
-  remoteOk(token) {
+  // past: 끝난 발표도 알아본다. 큰 화면에서 발표를 마쳤을 때 리모컨이 '연결이 끊겼다'가 아니라 '끝났다'고 말할 수 있게
+  remoteOk(token, past) {
     const r = this.state.remote;
-    return this.status === 'live' && !!r && !!r.token && !!token && sha(String(token)) === r.token;
+    return (past || this.status === 'live') && !!r && !!r.token && !!token && sha(String(token)) === r.token;
   }
 
   // 주관식 응답에 공감을 주거나 거둔다. 한 사람이 줄 수 있는 수는 슬라이드 설정(votes)까지다.
@@ -782,8 +791,9 @@ class LiveSession {
       open: this.canAnswer(slide), phase: this.displayPhase(slide),
       mine: this.mineOf(slide, this.bucket(slide.id).get(pid)),
     };
-    if (slide.type === 'quiz' && (o.phase === 'wait' || o.phase === 'ready')) {
-      // 보기는 모두에게 한꺼번에 열린다: 열리기 전에는 몇 개인지만 보낸다
+    if (slide.type === 'quiz' && (o.phase === 'wait' || o.phase === 'ready') && o.mine === null) {
+      // 보기는 모두에게 한꺼번에 열린다: 열리기 전에는 몇 개인지만 보낸다.
+      // 이미 답한 사람(발표자가 문제를 하다 말고 다른 슬라이드에 다녀왔다)에게는 내 답을 보여 주도록 그대로 보낸다
       o.config.optionCount = (o.config.options || []).length;
       o.config.options = [];
     }
@@ -947,7 +957,7 @@ class LiveSession {
       v: this.v, id: this.id, status: this.status, code: this.code, title: this.title,
       started: st.started, index: st.index, total: this.slides.length, phase,
       atEnd: st.started && st.index === this.slides.length - 1 && !(isQuiz && (st.phase === 'wait' || st.phase === 'ready' || st.phase === 'open' || (st.phase === 'result' && this.boardAfter(slide)))),
-      hidden, closed: !!st.closed[slide.id], shown: !!st.shown[slide.id], accepting: this.canAnswer(slide),
+      hidden, closed: this.isClosed(slide), shown: !!st.shown[slide.id], accepting: this.canAnswer(slide),
       participants: this.lastOnline, joined: this.namedCount(), answered: b.size,
       slide: { id: slide.id, type: slide.type, question: slide.question, config: T.publicConfig(slide, this.isRevealed(slide)) },
       tally: showTally ? this.tallyFor(slide, { forHost: true, includeHidden: !!peek && slide.type === 'open' }) : null,
@@ -982,6 +992,7 @@ class LiveSession {
     out.qnaOpen = this.qnaAccepting();
     out.remote = st.remote && st.remote.token ? 'paired' : st.remote && st.remote.pair ? 'waiting' : 'none';
     out.boardNext = isQuiz && st.phase === 'result' && this.boardAfter(slide);
+    out.finalNext = out.boardNext && this.slides.indexOf(slide) === this.lastQuiz; // 다음에 나올 순위표가 최종 순위다
     if (peek) {
       out.notes = slide.notes || '';
       out.slideTitles = this.slides.map((s) => ({ type: s.type, question: s.question }));

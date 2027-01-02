@@ -89,7 +89,8 @@
       data = await res.json();
     } catch (e) { /* 내용 없음 */ }
     if (!res.ok) {
-      if (res.status === 401 && o.auth !== false && !location.pathname.startsWith('/login')) {
+      // 로그인이 풀렸다. 떠나면 잃을 것이 있는 화면(편집)은 LP.onLogout으로 제 나름대로 알린다
+      if (res.status === 401 && o.auth !== false && !location.pathname.startsWith('/login') && !(window.LP && window.LP.onLogout && window.LP.onLogout())) {
         location.href = '/login?next=' + encodeURIComponent(location.pathname + location.search + location.hash);
         return new Promise(() => {});
       }

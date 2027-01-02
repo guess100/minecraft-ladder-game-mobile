@@ -154,10 +154,13 @@
           err.classList.remove('hidden');
           return days.focus();
         }
+        const now = d.settings.retentionDays;
+        if (n < now && !(await confirmBox(`결과를 ${fmtNum(n)}일만 남길까요?`, `지금은 ${fmtNum(now)}일 동안 남겨요. 저장하면 끝난 지 ${fmtNum(n)}일이 넘은 결과가 하루 안에 모두 지워지고, 되돌릴 수 없어요.`, '줄이고 저장', true))) return days.focus();
         save.disabled = true;
         try {
           await api('PUT', '/api/admin/settings', { retentionDays: n, bannedWords: words.value.split('\n').map((w) => w.trim()).filter(Boolean) });
           d = await api('GET', '/api/admin/overview');
+          sum.textContent = sumText();
           toast('설정을 저장했어요');
         } catch (ex) {
           err.textContent = ex.message;
@@ -187,13 +190,16 @@
     draw();
   }
 
+  const sumText = () => `발표자 ${fmtNum(d.users.length)}명 · 진행 중인 발표 ${fmtNum(d.live.length)}개 · 결과 보존 ${fmtNum(d.settings.retentionDays)}일`;
+  const sum = el('p');
   function render() {
+    sum.textContent = sumText();
     const tab = tabOf();
     $$('.menu').forEach((m) => m.remove());
     done();
     const sec = el('section', { class: 'adm-sec' });
     put(page,
-      el('div', { class: 'hd' }, el('div', null, el('h1', { text: '관리' }), el('p', { text: `발표자 ${fmtNum(d.users.length)}명 · 진행 중인 발표 ${fmtNum(d.live.length)}개 · 결과 보존 ${fmtNum(d.settings.retentionDays)}일` }))),
+      el('div', { class: 'hd' }, el('div', null, el('h1', { text: '관리' }), sum)),
       el('div', { class: 'seg adm-tabs', role: 'tablist', 'aria-label': '관리 메뉴' }, TABS.map(([id, label]) =>
         el('a', { href: '#' + id, role: 'tab', 'aria-selected': String(id === tab), class: id === tab ? 'on' : '' }, label, id === 'live' && d.live.length ? el('span', { class: 'n', text: String(d.live.length) }) : null))),
       sec);

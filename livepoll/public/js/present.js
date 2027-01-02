@@ -117,14 +117,15 @@
   const kindDot = el('i');
   const kindName = el('span', { class: 'st-kind' });
   // 연결 상태: 슬라이드에서는 위 줄에, 대기실에서는 제목 옆에 같은 말을 띄운다
-  const connNode = () => el('span', { class: 'st-conn hidden' }, el('i'), el('span'));
+  const connNode = () => el('span', { class: 'st-conn hidden' }, el('i'), el('span'), el('a', { class: 'hidden', href: '/login?next=%2Fapp', target: '_blank', rel: 'noopener', text: '새 창에서 로그인' }));
   const conn = connNode();
   const lobbyConn = connNode();
   const eyebrow = el('div', { class: 'st-eyebrow' }, logo(), deckName, kindDot, kindName, conn);
   // 주소는 낱말(점으로 나뉜 마디) 안에서 끊기지 않는다: 마디마다 묶어 두고, 자리가 모자랄 때만 점 뒤에서 줄을 바꾼다
   const hostName = (cls) => el('span', { class: 'st-url' + (cls ? ' ' + cls : '') }, location.host.split('.').flatMap((w, i, all) => [el('span', { text: w + (i < all.length - 1 ? '.' : '') }), document.createElement('wbr')]));
-  const ticketHost = hostName();
-  const hostWide = Math.min(20, Math.max(10.8, ...location.host.split('.').map((w) => (w.length + 1) * 0.55))); // 표의 글 폭(글자 크기의 배수): 가장 긴 마디가 한 줄에 들어가게
+  const hostOne = location.host.length <= 32; // 포트까지 붙어도 이만큼은 한 줄이다
+  const ticketHost = hostName(hostOne ? 'is-one' : '');
+  const hostWide = Math.min(20, Math.max(10.8, hostOne ? location.host.length * 0.48 : 0, ...location.host.split('.').map((w) => (w.length + 1) * 0.55))); // 표의 글 폭(글자 크기의 배수): 가장 긴 마디가 한 줄에 들어가게
   const ticketCode = el('b');
   const ticketQr = el('div', { class: 'qr' });
   const ticket = el('button', { class: 'st-ticket', type: 'button', 'aria-label': '참여 안내 크게 보기' }, el('div', { class: 'st-ticket-txt' }, ticketHost, ticketCode), ticketQr);
@@ -225,7 +226,8 @@
       up = true;
     } catch (e) {
       if (e.status === 404) return lost();
-      missed();
+      if (e.status === 401) signedOut();
+      else missed();
     }
     if (r) take(r);
     if (up) {
@@ -254,11 +256,19 @@
   // --- 연결 알림: 두 번 이어 실패하거나 누른 조작이 못 갔을 때부터. 5초가 넘으면 끊겼다고 말한다 ---
   let fails = 0;
   let downAt = 0;
-  function sayConn(text) {
+  function sayConn(text, login) {
     for (const node of [conn, lobbyConn]) {
-      setText(node.lastChild, text);
+      setText(node.children[1], text);
+      show(node.lastChild, !!login);
       show(node, !!text);
     }
+  }
+  // 발표하는 사이에 로그인이 풀렸다(비밀번호를 바꿨거나 계정이 막혔다): 모두가 보는 화면을 로그인 화면으로 바꾸지 않는다.
+  // 장면은 그대로 두고 알리기만 한다. 다른 창에서 로그인하면 다음 갱신부터 저절로 이어진다.
+  LP.onLogout = () => !!view;
+  function signedOut() {
+    if (!downAt) downAt = Date.now();
+    sayConn('로그인이 풀렸어요', true);
   }
   function missed(now) {
     fails++;
@@ -764,11 +774,26 @@
     row.style.cursor = 'pointer';
     row.addEventListener('click', () => command('qna', { id: row._q.id, action: 'highlight' }));
   }
+  // 차트에서 기다리는 그림으로 돌아갈 때(결과 가리기, 응답 지우기): 막대가 번호판으로 줄어드는 동안에는 새로 서는 진행자와 겹친다.
+  // 그래서 보던 그림을 그대로 떼어 먼저 지우고, 기다리는 그림은 그다음에 나타나게 한다
+  function liftChart(at) {
+    const ghost = viz.cloneNode(false);
+    Object.assign(ghost.style, { position: 'absolute', margin: '0', pointerEvents: 'none', left: viz.offsetLeft + 'px', top: viz.offsetTop + 'px', width: viz.offsetWidth + 'px', height: viz.offsetHeight + 'px' });
+    ghost.append(...viz.childNodes);
+    viz._v = null;
+    main.append(ghost);
+    ghost.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 130, easing: 'ease-in', fill: 'forwards' }).onfinish = () => ghost.remove();
+    const late = { duration: 260, delay: 120, easing: 'ease-out', fill: 'backwards' };
+    viz.animate([{ opacity: 0 }, { opacity: at === 'side' ? 1 : 0 }], late);
+    collect.animate([{ opacity: 0 }, { opacity: 1 }], late);
+  }
   function renderMain(v) {
     const s = v.slide;
     const quiz = s.type === 'quiz';
-    const tally = POLL.includes(s.type) ? (testMode ? Viz.sample(s, v.index + 3) : v.tally) : v.tally;
+    const tally = testMode && POLL.includes(s.type) ? Viz.sample(Object.assign({}, s, { config: Object.assign({}, s.config, { correct: null }) }), v.index + 3) : v.tally; // 예시 응답이 정답을 귀띔하지 않게 한다
     const plan = collectPlan(v, tally);
+    if (memo.full === s.id && plan && !reduced()) liftChart(plan.at);
+    memo.full = tally && !plan && !quiz ? s.id : '';
     const clockOn = renderClock(v);
     const winOn = renderWinners(v);
     // 진행자가 비켜난 직후 260ms 동안은 막대를 아직 방 전체 기준으로 둔다(비킨 다음에 막대가 다시 자란다)
@@ -808,7 +833,7 @@
       return;
     }
     if (s.type === 'qna') {
-      if (changed('main', base.concat(v.highlight, JSON.stringify(v.qna)).join('|'))) Viz.qna(viz, v.qna, s.id + ':qna', { fit: true, highlight: v.highlight, onItem: stageQna });
+      if (changed('main', base.concat(v.highlight, v.qnaOpen, JSON.stringify(v.qna)).join('|'))) Viz.qna(viz, v.qna, s.id + ':qna', { fit: true, highlight: v.highlight, onItem: stageQna, closed: !v.qnaOpen });
       return;
     }
     if (quiz && v.phase === 'board') {
@@ -1350,7 +1375,7 @@
     show(qpanelEl._toggle, v.settings.qna === 'all');
     show(qpanelEl._wait, v.pending > 0);
     setText(qpanelEl._wait.firstChild, `승인을 기다리는 질문 ${fmtNum(v.pending)}개`);
-    Viz.qna(qpanelEl._list, v.qna || [], 'qpanel', { highlight: v.highlight, onItem: qnaButtons, empty: v.pending > 0 ? '승인한 질문이 여기에 나타나요' : v.settings.qna === 'all' ? '질문이 올라오면 여기에 나타나요' : 'Q&A 슬라이드에서 질문을 받을 수 있어요' });
+    Viz.qna(qpanelEl._list, v.qna || [], 'qpanel', { highlight: v.highlight, onItem: qnaButtons, closed: !v.qnaOpen && v.settings.qna === 'all' && !v.pending, empty: v.pending > 0 ? '승인한 질문이 여기에 나타나요' : v.settings.qna === 'all' ? '질문이 올라오면 여기에 나타나요' : 'Q&A 슬라이드에서 질문을 받을 수 있어요' });
   }
   function toggleQ(on) {
     if (ended || !view || !view.started) return;
@@ -1466,7 +1491,7 @@
       if (v.phase === 'wait') return '퀴즈 시작';
       if (v.phase === 'ready') return '준비 중';
       if (v.phase === 'open') return '정답 공개';
-      if (v.boardNext) return '순위 보기';
+      if (v.boardNext) return v.finalNext ? '최종 순위' : '순위 보기';
     }
     return v.atEnd ? '발표 마치기' : '다음';
   }
@@ -1532,7 +1557,7 @@
       sep(),
       tool(v.hidden ? 'eye' : 'eyeOff', v.hidden ? '결과 보기' : '결과 가리기', toggleHide, { disabled: !isPoll, on: v.hidden, title: (v.hidden ? '결과 보기' : '결과 가리기') + ' (H)' }),
       tool(v.closed && !done ? 'unlock' : 'lock', done ? '마감됨' : v.closed ? '다시 받기' : '응답 마감', toggleClose, { disabled: !(isPoll || s.type === 'qna') || !!v.voting || done, on: v.closed || done, title: over ? '정답을 보여 주는 동안에는 응답을 받지 않아요' : done ? '공감 투표까지 끝나서 응답을 받지 않아요' : (v.closed ? '응답 다시 받기' : '응답 마감') + ' (C)' }),
-      v.votable ? tool('heart', v.voting === 1 ? '투표 마감' : v.voting === 2 ? '투표 다시 열기' : '공감 투표 시작', reveal, { on: v.voting === 1, title: '공감 투표 (Enter)' }) : null,
+      v.votable ? tool('thumb', v.voting === 1 ? '투표 마감' : v.voting === 2 ? '투표 다시 열기' : '공감 투표 시작', reveal, { on: v.voting === 1, title: '공감 투표 (Enter)' }) : null,
       s.config.hasCorrect && s.type !== 'quiz' ? tool('check', v.shown ? '정답 가리기' : '정답 보기', reveal, { on: v.shown, title: v.shown ? '정답을 가리고 응답을 다시 받아요 (Enter)' : '정답을 보여 주고 응답을 마감해요 (Enter)' }) : null,
       tool('timer', '타이머', (e) => popMenu(e.currentTarget, [
         ...[[10, '10초'], [30, '30초'], [60, '1분'], [120, '2분'], [180, '3분'], [300, '5분']].map(([sec, label]) => ({ label: `${label} 더하기`, icon: 'timer', onclick: () => setTimer(sec) })),

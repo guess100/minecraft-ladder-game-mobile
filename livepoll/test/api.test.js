@@ -682,6 +682,21 @@ test('Q&A를 모든 슬라이드에서 받기', async () => {
   assert.equal(res.qna.length, 1);
   await cmd(s.id, { type: 'end' });
   closeAll(a);
+  // Q&A 슬라이드에서 '질문 마감'을 눌러도 같은 스위치가 꺼진다: 마감됐다고 말하면서 계속 받지 않는다
+  const q = await makeSession([{ type: 'qna', question: '무엇이든', config: {} }, { type: 'content', question: '내용', config: {} }], { qna: 'all' });
+  const b = await player(q.code, 32, '궁금이');
+  assert.equal(b.state.qnaOpen, true);
+  v = (await cmd(q.id, { type: 'close', on: true })).json;
+  assert.deepEqual([v.closed, v.qnaOpen], [true, false]);
+  b.send({ t: 'qna', action: 'ask', text: '마감한 뒤' });
+  assert.equal((await b.next((m) => m.type === 'error')).for, 'qna');
+  v = await next(q.id);
+  assert.equal(v.qnaOpen, false, '다음 슬라이드로 가도 닫힌 채로 있다');
+  await cmd(q.id, { type: 'prev' });
+  v = (await cmd(q.id, { type: 'qnaClose', on: false })).json;
+  assert.deepEqual([v.closed, v.qnaOpen], [false, true], '질문 목록에서 다시 열면 슬라이드의 마감도 풀린다');
+  await cmd(q.id, { type: 'end' });
+  closeAll(b);
 });
 
 test('청중 속도: 참가자가 슬라이드를 오가며 응답', async () => {
@@ -1001,12 +1016,17 @@ test('휴대폰 리모컨: QR 연결 코드는 한 번만 쓸 수 있고, 연결
   // 새 QR을 만들면 앞서 연결한 리모컨은 끊긴다
   await api('POST', `/api/host/sessions/${s.id}/remote-key`, {});
   assert.equal((await api('GET', `/api/host/sessions/${s.id}/view`, undefined, rt)).status, 404);
-  // 발표가 끝나면 연결도 끝난다
+  // 발표가 끝나면 끝났다는 것만 알려 준다(큰 화면에서 마쳤어도 리모컨이 '연결이 끊겼다'고 하지 않게). 조작과 새 연결은 안 된다
   const key2 = (await api('POST', `/api/host/sessions/${s.id}/remote-key`, {})).json.key;
   const p2 = await api('POST', `/api/host/sessions/${s.id}/pair`, { key: key2 }, anon);
   const rt2 = { cookie: false, headers: { 'x-remote-token': p2.json.token } };
-  assert.equal((await api('POST', `/api/host/sessions/${s.id}/command`, { type: 'end' }, rt2)).json.status, 'ended');
-  assert.equal((await api('GET', `/api/host/sessions/${s.id}/view`, undefined, rt2)).status, 404);
+  assert.equal((await cmd(s.id, { type: 'end' })).json.status, 'ended');
+  const over = await api('GET', `/api/host/sessions/${s.id}/view`, undefined, rt2);
+  assert.equal(over.status, 200);
+  assert.deepEqual(Object.keys(over.json).sort(), ['id', 'status', 'title', 'v'], '결과나 참가자는 담지 않는다');
+  assert.equal(over.json.status, 'ended');
+  assert.equal((await api('GET', `/api/host/sessions/${s.id}/view`, undefined, rt)).status, 404, '앞서 끊긴 리모컨에는 아무것도 알려 주지 않는다');
+  assert.equal((await api('POST', `/api/host/sessions/${s.id}/command`, { type: 'next' }, rt2)).status, 404);
   await cmd(other.id, { type: 'end' });
 });
 
@@ -1593,6 +1613,29 @@ test('익명 발표의 응답 목록으로는 누가 답했는지 되짚을 수 
   assert.deepEqual([open, num].map((l) => l.filter((r) => r[5] === 'O').length), [0, 4]);
   assert.equal(num.filter((r) => r[5] === 'X').length, 5);
   closeAll(...ps);
+});
+
+test('쓰는 동안에는 로그인이 풀리지 않는다: 하루에 한 번 기한이 다시 14일로 늘어난다', async () => {
+  app.auth.createUser('steady', '꾸준이', 'steady-pass-1', 'presenter');
+  const mine = await loginAs('steady', 'steady-pass-1');
+  const day = 86400000;
+  const row = () => app.db.get("SELECT s.token_hash, s.expires_at FROM auth_sessions s JOIN users u ON u.id = s.user_id WHERE u.login='steady'");
+  const left = (ms) => app.db.run('UPDATE auth_sessions SET expires_at=? WHERE token_hash=?', Date.now() + ms, row().token_hash);
+  const ask = () => api('GET', '/api/presentations', undefined, { cookie: mine });
+  assert.equal((await ask()).headers.get('set-cookie'), null, '막 로그인했으면 그대로 둔다');
+  left(2 * day);
+  const r = await ask();
+  assert.equal(r.status, 200);
+  assert.match(r.headers.get('set-cookie'), new RegExp('^' + mine + ';.*HttpOnly.*Max-Age=1209600'), '같은 로그인의 기한만 늘린다');
+  assert.ok(row().expires_at > Date.now() + 13.9 * day);
+  assert.equal((await ask()).headers.get('set-cookie'), null);
+  left(2 * day);
+  const out = await api('POST', '/api/logout', {}, { cookie: mine });
+  assert.match(out.headers.get('set-cookie'), /^lp_sid=;.*Max-Age=0/, '나가기는 그대로 나가기다');
+  assert.equal((await ask()).status, 401);
+  const again = await loginAs('steady', 'steady-pass-1');
+  left(-1);
+  assert.equal((await api('GET', '/api/presentations', undefined, { cookie: again })).status, 401, '14일 동안 쓰지 않았으면 풀린다');
 });
 
 test('비밀번호를 잊은 사람은 관리자가 만든 링크로 한 번만 다시 정하고, 관리자는 서버에서 다시 정한다', async () => {

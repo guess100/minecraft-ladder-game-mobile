@@ -297,10 +297,10 @@ function createApp(opts = {}) {
     return { id: s.id, code: s.code };
   });
   // 발표 화면 조작은 자료의 주인(로그인) 또는 그 회차에 연결된 휴대폰 리모컨(x-remote-token)이 할 수 있다.
-  const hostSession = (req, user, id) => {
+  const hostSession = (req, user, id, past) => {
     const s = mgr.load(id);
     if (s && user && s.ownerId === user.id) return s;
-    if (s && s.remoteOk(req.headers['x-remote-token'])) return s;
+    if (s && s.remoteOk(req.headers['x-remote-token'], past)) return s;
     if (!user && !req.headers['x-remote-token']) throw new HttpError(401, '먼저 로그인해 주세요.');
     throw new HttpError(404, '발표를 찾지 못했어요.');
   };
@@ -316,7 +316,7 @@ function createApp(opts = {}) {
     return { token: s.pairRemote(body.key), title: s.title };
   });
   route('GET', '/api/host/sessions/:id/view', {}, ({ req, user, params, query, res }) => {
-    const s = hostSession(req, user, params.id);
+    const s = hostSession(req, user, params.id, true); // 끝난 발표에서는 끝났다는 것만 알려 준다
     if (s.status !== 'live') return { v: s.v, id: s.id, status: 'ended', title: s.title };
     if (query.get('v') === String(s.v)) {
       res.writeHead(204, { 'Cache-Control': 'no-store' });
@@ -557,6 +557,7 @@ function createApp(opts = {}) {
       const user = auth.userFromRequest(req);
       if (r.o.auth && !user) throw new HttpError(401, '먼저 로그인해 주세요.');
       if (r.o.auth === 'admin' && user.role !== 'admin') throw new HttpError(403, '관리자만 쓸 수 있어요.');
+      if (user && req.loginAging) res.setHeader('Set-Cookie', auth.renew(req, isHttps(req)));
       let body = {};
       if (mutating) {
         const buf = await readBody(req, r.o.limit || 64 * 1024);

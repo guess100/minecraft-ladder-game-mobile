@@ -143,6 +143,7 @@
   function travel(d) {
     pushHist();
     if (hi + d < 0 || hi + d >= hist.length) return false;
+    if (goneToast) goneToast.remove(); // 단계를 오가면 '지웠어요 · 되돌리기'는 뜻을 잃는다
     const back = holdPlace();
     hi += d;
     const data = JSON.parse(hist[hi].j);
@@ -227,6 +228,14 @@
   const win = newId(); // 이 창의 이름. 저장은 됐는데 답을 못 받아 base가 뒤처졌을 때, 마지막에 저장한 창이 바로 이 창임을 서버가 알아본다
   let conflict = false; // 다른 창에서 고쳤다: 어느 쪽을 남길지 고를 때까지 저장을 멈춘다
   let live = pres.live || null; // 이 자료로 지금 진행 중인 발표
+  // 로그인이 풀렸다(비밀번호가 바뀌었거나 오래 비웠다). 이 창을 떠나면 저장하지 못한 글이 사라지므로 새 창에서 로그인하고 돌아오게 한다
+  let outside = false;
+  LP.onLogout = () => {
+    if (!dirty) return false; // 잃을 것이 없으면 바로 로그인 화면으로 간다
+    outside = true;
+    paintNotes();
+    return true;
+  };
   function paintSave() {
     clear(saveState);
     if (conflict) {
@@ -264,6 +273,11 @@
         const r = await api('PUT', '/api/presentations/' + id, { title: pres.title, settings: pres.settings, slides: pres.slides, base, win });
         base = r.updatedAt;
         failed = 0;
+        if (outside) {
+          outside = false;
+          paintNotes();
+          toast('다시 로그인했어요. 고친 내용을 저장했어요');
+        }
         if (mine === saveSeq && !saveTimer) dirty = false;
       } catch (e) {
         if (e.data && e.data.conflict) {
@@ -275,7 +289,7 @@
         }
         failed++;
         saveError = e.status ? e.message : '서버에 닿지 못했어요. 인터넷 연결을 확인해 주세요.';
-        if (failed === 1) toast(e.status ? '저장하지 못했어요. ' + e.message : '저장하지 못했어요. 연결되면 다시 저장할게요.', true);
+        if (failed === 1 && !outside) toast(e.status ? '저장하지 못했어요. ' + e.message : '저장하지 못했어요. 연결되면 다시 저장할게요.', true);
         if (mine === saveSeq && !saveTimer) retryTimer = setTimeout(save, Math.min(30000, 2000 * 2 ** (failed - 1)));
       }
       paintSave();
@@ -323,7 +337,11 @@
   }
   function paintNotes() {
     clear(note);
-    if (conflict) {
+    if (outside) {
+      put(note, el('div', { class: 'ed-note is-warn', role: 'alert' }, icon('alert', 20),
+        el('p', null, el('b', { text: '로그인이 풀렸어요' }), el('span', { text: '이 창은 그대로 두고 새 창에서 로그인해 주세요. 돌아오면 고친 내용을 이어서 저장해요.' })),
+        el('a', { class: 'btn sm', href: '/login?next=%2Fapp', target: '_blank', rel: 'noopener', text: '새 창에서 로그인' })));
+    } else if (conflict) {
       put(note, el('div', { class: 'ed-note is-warn', role: 'alert' }, icon('alert', 20),
         el('p', null, el('b', { text: '다른 창에서 이 자료를 고쳤어요' }), el('span', { text: '어느 쪽을 남길지 고를 때까지 저장하지 않아요.' })),
         el('button', { class: 'btn sm', type: 'button', text: '새로 불러오기', title: '다른 창에서 고친 내용으로 바꿔요. 이 창에서 저장하지 못한 내용은 사라져요', onclick: async () => { if (await takeTheirs()) toast('다른 창에서 고친 내용을 불러왔어요'); } }),
@@ -351,11 +369,13 @@
       if (!dirty && !conflict && base !== undefined && base === asked && fresh.updatedAt !== base && await takeTheirs(fresh)) toast('다른 창에서 고친 내용을 불러왔어요');
     } catch (e) { /* 연결이 끊겼으면 저장할 때 알린다 */ }
   }
-  window.addEventListener('focus', peek);
+  window.addEventListener('focus', () => (outside ? save() : peek()));
   window.addEventListener('online', () => { if (dirty && failed) save(); });
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) peek();
-    else if (saveTimer) save();
+    if (!document.hidden) {
+      if (outside) save();
+      else peek();
+    } else if (saveTimer) save();
   });
   const onLeave = (e) => {
     if (!dirty) return;
@@ -364,13 +384,14 @@
     e.returnValue = '';
   };
   window.addEventListener('beforeunload', onLeave);
+  const blocked = () => (outside ? '먼저 새 창에서 다시 로그인해 주세요.' : conflict ? '먼저 어느 쪽을 남길지 골라 주세요.' : '');
   // 목록으로 나갈 때는 먼저 저장을 끝낸다(경고 없이 안전하게).
   for (const a of $$('a[href="/app"]', bar)) {
     a.addEventListener('click', async (e) => {
       if (!dirty) return;
       e.preventDefault();
       await save();
-      if (dirty) toast(conflict ? '먼저 어느 쪽을 남길지 골라 주세요.' : '아직 저장하지 못했어요. 연결을 확인해 주세요.', true);
+      if (dirty) toast(blocked() || '아직 저장하지 못했어요. 연결을 확인해 주세요.', true);
       else location.href = '/app';
     });
   }
@@ -384,7 +405,7 @@
     startBtn.disabled = true;
     if (dirty && !conflict) await save();
     if (dirty && !(live && !fresh)) {
-      toast(conflict ? '먼저 어느 쪽을 남길지 골라 주세요.' : '저장한 뒤에 시작할 수 있어요. 연결을 확인해 주세요.', true);
+      toast(blocked() || '저장한 뒤에 시작할 수 있어요. 연결을 확인해 주세요.', true);
       startBtn.disabled = false;
       return;
     }
@@ -555,12 +576,19 @@
   function removeSlide(i) {
     if (!pres.slides[i]) return;
     before();
-    pres.slides.splice(i, 1);
+    const [gone] = pres.slides.splice(i, 1);
     if (sel > i || sel >= pres.slides.length) sel = Math.max(0, sel - 1);
     schedule();
     pushHist();
     renderAll();
-    notice('슬라이드를 지웠어요', '되돌리기', undo);
+    goneNote('슬라이드를 지웠어요', () => {
+      pres.slides.splice(Math.min(i, pres.slides.length), 0, gone);
+      sel = pres.slides.indexOf(gone);
+      schedule();
+      pushHist();
+      renderAll();
+      return true;
+    });
   }
   function moveSlide(from, to) {
     if (from === to || from < 0 || to < 0 || from >= pres.slides.length || to >= pres.slides.length) return;
@@ -643,6 +671,37 @@
   }
   // 알림에 버튼 하나를 붙인다(지운 것 되돌리기). 보통 알림보다 오래 떠 있는다.
   const notice = (msg, label, fn) => toast(msg, { action: { label, onclick: fn } });
+  // 지웠다는 알림의 '되돌리기'. 지운 바로 뒤면 한 단계 되돌리고, 그사이 다른 것을 고쳤으면 고친 것은 그대로 두고 지운 것만 제자리에 다시 넣는다
+  let goneToast = null;
+  function goneNote(text, putBack) {
+    const mark = hist[hi];
+    goneToast = notice(text, '되돌리기', () => {
+      pushHist();
+      if (hist[hi] === mark) return undo();
+      before();
+      if (!putBack()) toast('되돌릴 자리가 없어졌어요', true);
+      return undefined;
+    });
+  }
+  // 목록(보기 · 항목 · 인정할 답)에서 지운 한 줄을 다시 넣는다
+  function rowBack(id, i, text, right) {
+    const at = pres.slides.findIndex((x) => x.id === id);
+    const s = pres.slides[at];
+    const L = s && (listOf(s) || (s.config.answers && { arr: s.config.answers, max: 10 }));
+    if (!L || L.arr.length >= L.max) return false;
+    const k = Math.min(i, L.arr.length);
+    L.arr.splice(k, 0, text);
+    if (L.mark) {
+      L.mark.inserted(k);
+      if (right && (s.type === 'choice' || manyRight(s) || !s.config.correct.length)) L.mark.toggle(k); // 그사이 정답을 새로 골랐으면 그대로 둔다
+    }
+    if (L.commit) L.commit();
+    sel = at;
+    schedule();
+    pushHist();
+    renderAll();
+    return true;
+  }
 
   // ===================================================================
   // 왼쪽: 슬라이드 줄. 축소판은 큰 화면과 같은 그림이다.
@@ -666,13 +725,25 @@
       t.avg = t.sums.map((x) => Math.round(x / 10));
     }
     if (s.type === 'pin' && c.correct) {
-      t.correct = c.correct;
-      t.hit = 5;
+      const a = c.correct;
+      t.correct = a;
+      t.hit = (t.pins || []).filter(([x, y]) => x >= a.x && x <= a.x + a.w && y >= a.y && y <= a.y + a.h).length; // 그려진 핀에서 센다
     }
     if (s.type === 'number' && c.correct !== null && c.correct !== '') {
       t.correct = Number(c.correct);
       t.margin = Number(c.margin) || 0;
-      t.hit = 4;
+      // 맞힌 사람 수도 그려진 막대에서 센다. 구간 막대의 답은 그 구간의 눈금에 고르게 흩어져 있는 것으로 본다
+      const step = Number(c.step) || 1;
+      const tick = (x) => Math.ceil((x - c.min) / step - 1e-6);
+      t.hit = t.bins.reduce((sum, b, i) => {
+        const from = tick(b.from);
+        const ticks = Math.max(1, t.exact || i === t.bins.length - 1 ? tick(b.to) - from + 1 : tick(b.to) - from);
+        for (let k = 0; k < b.count; k++) if (Math.abs(c.min + (from + Math.floor((k * ticks) / b.count)) * step - t.correct) <= t.margin + 1e-9) sum += 1;
+        return sum;
+      }, 0);
+      // 눈금이 아주 잘면 고르게 흩은 답이 정답을 비껴간다. 예시에서는 그 막대의 두 사람쯤이 맞힌 것으로 둔다
+      const home = t.hit ? null : t.bins.find((b) => b.count && b.to > b.from && t.correct >= b.from && t.correct <= b.to);
+      if (home) t.hit = Math.min(2, home.count);
     }
     return t;
   }
@@ -710,6 +781,8 @@
   let dragFrom = -1;
   const thumbAt = (i) => (slidesBox.children[i] ? slidesBox.children[i].querySelector('.ed-thumb') : null);
   const warnDot = (why) => (why ? el('i', { class: 'warn-dot', title: why }) : null);
+  // 슬라이드가 읽히는 이름: 차례, 유형, 질문의 앞부분, 빠진 것
+  const slideName = (s, i, why) => [`${i + 1}번 슬라이드`, typeName(s), (s.question || '').replace(/\s+/g, ' ').trim().slice(0, 40), why].filter(Boolean).join(', ');
   // 슬라이드 하나에 하는 일. 줄의 ⋯ 단추와 오른쪽 단추 누르기가 같은 메뉴를 연다(손가락으로도 순서를 바꿀 수 있다)
   function slideMenu(anchor, i) {
     const last = pres.slides.length - 1;
@@ -749,7 +822,7 @@
     pres.slides.forEach((s, i) => {
       alive.add(s.id);
       const why = problemOf(s);
-      const t = el('button', { class: 'ed-thumb' + (i === sel ? ' on' : ''), type: 'button', 'aria-label': `${i + 1}번 슬라이드, ${typeName(s)}${why ? ', ' + why : ''}`, 'aria-current': i === sel ? 'true' : null, tabindex: i === sel ? '0' : '-1', title: why || null, onclick: () => select(i) },
+      const t = el('button', { class: 'ed-thumb' + (i === sel ? ' on' : ''), type: 'button', 'aria-label': slideName(s, i, why), 'aria-current': i === sel ? 'true' : null, tabindex: i === sel ? '0' : '-1', title: why || null, onclick: () => select(i) },
         el('span', { class: 'side' }, el('span', { class: 'n', text: String(i + 1) }), icon(TYPES[s.type].icon, 14), warnDot(why)), frameOf(s));
       const item = el('div', { class: 'ed-item' + (i === sel ? ' on' : ''), oncontextmenu: (e) => {
         e.preventDefault();
@@ -779,9 +852,11 @@
     const side = t.firstChild;
     const dot = side.querySelector('.warn-dot');
     if (why && !dot) side.append(warnDot(why));
-    else if (!why && dot) dot.remove();
+    else if (why) dot.title = why;
+    else if (dot) dot.remove();
     if (why) t.title = why;
     else t.removeAttribute('title');
+    t.setAttribute('aria-label', slideName(s, sel, why));
     paintTodo();
     refreshWhy();
   }
@@ -793,7 +868,7 @@
       clear(grid);
       pres.slides.forEach((s, i) => {
         const why = problemOf(s);
-        const b = el('button', { class: 'ov-card' + (i === sel ? ' on' : ''), type: 'button', 'aria-label': `${i + 1}번 슬라이드, ${typeName(s)}${why ? ', ' + why : ''}`, 'aria-current': i === sel ? 'true' : null,
+        const b = el('button', { class: 'ov-card' + (i === sel ? ' on' : ''), type: 'button', 'aria-label': slideName(s, i, why), 'aria-current': i === sel ? 'true' : null,
           onclick: () => {
             close();
             select(i, true);
@@ -1388,11 +1463,12 @@
     if (!L || L.arr.length <= L.min) return;
     const fromCtx = ctx >= 0;
     before();
+    const right = !!L.mark && L.mark.has(i);
     const [gone] = L.arr.splice(i, 1);
     if (L.mark) L.mark.removed(i);
     if (L.commit) L.commit();
     changed();
-    if (gone && !quiet) notice(`${josa(L.noun, '을', '를')} 지웠어요`, '되돌리기', undo);
+    if (gone && !quiet) goneNote(`${josa(L.noun, '을', '를')} 지웠어요`, () => rowBack(s.id, i, gone, right));
     if (quiet || fromCtx) focusEdit('o' + Math.max(0, i - 1));
   }
   function optMove(i, d) {
@@ -1487,6 +1563,10 @@
       node.style.height = h + 'px';
       node.classList.remove('is-out');
     };
+    // 도넛·파이: 줄 끝의 단추가 그래프를 밟으면 모든 줄의 단추를 번호표 왼쪽으로 옮긴다(몇 줄만 옮기면 들쭉날쭉하다)
+    const ring = cv.box && cv.box.querySelector('.vz-donut:not(.is-wait) .vz-donut-chart');
+    const ringL = ring ? ring.getBoundingClientRect().left - c.left : Infinity;
+    const onRing = cv.parts.some((p) => p && p.ctl && p.at === 'after' && p.box.isConnected && rectOf(p.box).right - c.left + 10 + (p.mark && p.del ? 68 : 32) > ringL - 4);
     for (const p of cv.parts) {
       if (!p || !p.ctl || !p.box.isConnected) continue;
       const r = rectOf(p.box);
@@ -1528,6 +1608,9 @@
         const x = [R + 19, L - 19].find(free);
         if (x === undefined) p.del && p.del.classList.add('is-out');
         else put2(p.del, x, y, hc);
+      } else if (p.at === 'after' && onRing) {
+        put2(p.mark || p.del, L - 20, y, h);
+        if (two) p.del.classList.add('is-out'); // 지우기는 위쪽 줄에 있다
       } else if (p.at === 'after' && R + 10 + (two ? 68 : 32) <= c.width + spare) {
         if (p.mark) put2(p.mark, R + 10 + 16, y, h);
         put2(p.del, R + 10 + 16 + (p.mark ? 36 : 0), y, h);
@@ -1719,7 +1802,11 @@
       editable(cv.q, {
         key: 'q', id: 'q-input', label: s.type === 'content' ? '제목' : '질문', ph: s.type === 'content' ? '제목을 입력해 주세요' : '질문을 입력해 주세요', max: 200,
         set: (t) => { s.question = t; },
-        enter: () => focusEdit('o0') || focusEdit('body') || document.activeElement.blur(),
+        enter: () => {
+          if (focusEdit('o0') || focusEdit('body')) return;
+          const answer = s.type === 'quiz' ? $('.opt-row input[type=text]', panel) : null; // 입력형 퀴즈의 답은 오른쪽에 적는다
+          if (answer) answer.select();
+        },
       });
     }
     cv.box = el('div', { class: 'mini-viz cv-viz' });
@@ -2011,11 +2098,13 @@
           } }),
         el('button', { class: 'icon-btn sm', type: 'button', 'aria-label': `${o.noun} ${i + 1} 지우기`, disabled: arr.length <= (o.min || 1), onclick: () => {
           before();
+          const { id } = cur();
+          const right = !!o.mark && o.mark.has(i);
           const [gone] = arr.splice(i, 1);
           if (o.mark) o.mark.removed(i);
           if (o.commit) o.commit();
           changed();
-          if (gone) notice(`${josa(o.noun, '을', '를')} 지웠어요`, '되돌리기', undo);
+          if (gone) goneNote(`${josa(o.noun, '을', '를')} 지웠어요`, () => rowBack(id, i, gone, right));
         } }, icon('x', 16))));
     });
     box.append(el('button', { class: 'btn sm', type: 'button', disabled: arr.length >= (o.max || 10), onclick: () => add() }, icon('plus', 15), `${o.noun} 추가`));
@@ -2188,6 +2277,20 @@
     toast(`범위에 맞춰 눈금 간격을 ${numWord(c.step)}${c.step >= 10 ? '으로' : '로'} 넓혔어요`);
   }
   const round6 = (x) => +x.toFixed(6); // 0.1 + 0.2 같은 셈의 꼬리를 떼어 낸다
+  // 참가자가 고를 수 있는 눈금 가운데 정답으로 치는 것이 하나라도 있는가
+  const reachable = (c) => c.correct === null || c.correct === '' || !(c.max > c.min) || Math.abs(Math.min(c.max, c.min + Math.round((c.correct - c.min) / c.step) * c.step) - c.correct) <= (c.margin || 0) + 1e-9;
+  // 정답이 눈금 사이에 있으면 아무도 맞힐 수 없다: 정답을 고를 수 있을 만큼 눈금을 좁힌다(너무 잘아지면 그대로 두고 알려 준다)
+  function finer(c) {
+    if (reachable(c)) return;
+    for (let unit = 10 ** Math.ceil(Math.log10(c.step)); unit >= 0.005; unit = round6(unit / 10)) {
+      for (const step of [unit, round6(unit / 2)]) {
+        if (step >= c.step || step < 0.01 || (c.max - c.min) / step > 10000 || !reachable(Object.assign({}, c, { step }))) continue;
+        c.step = step;
+        toast(`정답을 고를 수 있게 눈금 간격을 좁혔어요(${numWord(c.step)})`);
+        return;
+      }
+    }
+  }
   const numWord = (x) => round6(x).toLocaleString('ko-KR', { maximumFractionDigits: 6 });
   function answerPart(s, L) {
     const c = s.config;
@@ -2221,8 +2324,8 @@
       case 'number':
         return group('응답', el('div', { class: 'pair' }, numField('최솟값', c.min, -1e9, 1e9, (n) => { c.min = n === null ? 0 : n; widen(c); }), numField('최댓값', c.max, -1e9, 1e9, (n) => { c.max = n === null ? 100 : n; widen(c); })),
           el('div', { class: 'pair' }, numField('눈금 간격', c.step, 0.01, 1e9, (n) => { c.step = n || 1; }), field('단위', text(c.unit, { maxlength: '8', placeholder: '명, 년 …', 'aria-label': '단위' }, (v) => { c.unit = v; }))),
-          el('div', { class: 'pair' }, numField('정답', c.correct, -1e9, 1e9, (n) => { c.correct = n; }, '없음'), numField('허용 오차', c.margin, 0, 1e9, (n) => { c.margin = n || 0; }, '0', c.correct === null || c.correct === '')),
-          hint(c.correct === null || c.correct === '' ? '정답을 비워 두면 분포만 봐요.' : c.margin ? `${numWord(Math.max(c.min, c.correct - c.margin))}~${numWord(Math.min(c.max, c.correct + c.margin))}${c.unit || ''}까지 맞은 것으로 봐요.` : `${numWord(c.correct)}${c.unit || ''}만 맞은 것으로 봐요.`));
+          el('div', { class: 'pair' }, numField('정답', c.correct, -1e9, 1e9, (n) => { c.correct = n; finer(c); }, '없음'), numField('허용 오차', c.margin, 0, 1e9, (n) => { c.margin = n || 0; }, '0', c.correct === null || c.correct === '')),
+          hint(c.correct === null || c.correct === '' ? '정답을 비워 두면 분포만 봐요.' : !reachable(c) ? `지금 눈금 간격(${numWord(c.step)})으로는 아무도 ${numWord(c.correct)}에 맞출 수 없어요. 눈금 간격을 줄이거나 허용 오차를 적어 주세요.` : c.margin ? `${numWord(Math.max(c.min, c.correct - c.margin))}~${numWord(Math.min(c.max, c.correct + c.margin))}${c.unit || ''}까지 맞은 것으로 봐요.` : `${numWord(c.correct)}${c.unit || ''}만 맞은 것으로 봐요.`));
       case 'qna':
         return group('응답', hint(pres.settings.qna === 'all' ? '지금은 모든 슬라이드에서 질문을 받아요.' : '발표 내내 질문을 받으려면 "모든 슬라이드에서 질문 받기"를 켜요.'), hint(pres.settings.qnaModeration ? '승인한 질문만 큰 화면에 보여요.' : '올라온 질문이 바로 큰 화면에 보여요.'),
           el('button', { class: 'btn sm', type: 'button', onclick: openSettings }, icon('sliders', 16), '질문 받기 설정'));
@@ -2360,4 +2463,6 @@
   }
   paintNotes();
   renderAll();
+  // 막 만든 빈 자료: 바로 질문을 칠 수 있게 커서를 둔다(고칠 곳을 찾아 들어온 때에는 그곳에 둔다)
+  if (pres.slides.length === 1 && !pres.slides[0].question && !qs('slide')) focusQuestion();
 })();

@@ -22,6 +22,7 @@ body.present { --pu: min(1vh, .5625vw); --tb-h: max(48px, calc(var(--pu) * 6)); 
 .st-eyebrow { flex: none; display: flex; align-items: center; gap: calc(var(--u) * 1.3); height: calc(var(--u) * 4.6); font-size: var(--st-small); color: var(--st-ink-2); white-space: nowrap; }
 .st-eyebrow .logo { width: calc(var(--u) * 4.2); height: calc(var(--u) * 4.2); }
 .st-conn { display: inline-flex; align-items: center; gap: calc(var(--u) * .9); padding: calc(var(--u) * .5) calc(var(--u) * 1.6) calc(var(--u) * .5) calc(var(--u) * 1.2); border-radius: var(--r-pill); background: var(--st-sunken); color: var(--st-ink); white-space: nowrap; }
+.st-conn a { color: inherit; text-underline-offset: .2em; }
 .st-conn i { flex: none; width: calc(var(--u) * 1.3); height: calc(var(--u) * 1.3); border-radius: 50%; background: var(--st-bad); animation: st-blink 1.4s ease-in-out infinite; }
 @keyframes st-blink { 50% { opacity: .25; } }
 .st-eyebrow > i { flex: none; width: calc(var(--u) * .5); height: calc(var(--u) * .5); border-radius: 50%; background: currentColor; opacity: .5; }
@@ -35,6 +36,8 @@ body.present { --pu: min(1vh, .5625vw); --tb-h: max(48px, calc(var(--pu) * 6)); 
 /* 주소: 마디 안에서는 끊기지 않고, 모자랄 때만 점 뒤에서 줄이 바뀐다 */
 .st-url { word-break: keep-all; overflow-wrap: normal; }
 .st-url > span { white-space: nowrap; }
+.st-ticket-txt > .st-url.is-one { white-space: nowrap; }
+.st-ticket-txt > .st-url.is-one wbr { display: none; }
 .st-ticket-txt b { display: block; font-size: var(--st-label); letter-spacing: .03em; white-space: nowrap; }
 .st-ticket .qr { width: calc(var(--u) * 13); height: calc(var(--u) * 13); padding: calc(var(--u) * 1); border-radius: calc(var(--u) * 1.6); border: var(--st-key-w) solid var(--st-key); }
 
@@ -46,7 +49,7 @@ body.present { --pu: min(1vh, .5625vw); --tb-h: max(48px, calc(var(--pu) * 6)); 
 .st-sub { flex: none; margin-top: calc(var(--u) * 1); font-size: var(--st-body); color: var(--st-ink-2); line-height: 1.45; }
 
 .st-main { flex: 1 1 0; min-height: 0; position: relative; display: flex; }
-.st-viz { flex: 1 1 0; min-width: 0; min-height: 0; position: relative; display: flex; flex-direction: column; justify-content: center; padding: max(calc(var(--u) * 2.5), 1.9vh) 0 calc(var(--u) * 1.5); transition: opacity var(--t-base) var(--ease-out); }
+.st-viz { flex: 1 1 0; min-width: 0; min-height: 0; position: relative; display: flex; flex-direction: column; justify-content: center; padding: max(calc(var(--u) * 2.5), 1.9vh) 0 calc(var(--u) * 1.5); transition: opacity var(--t-base) var(--ease-out) 90ms; } /* 가운데 서 있던 진행자가 먼저 비키고 그림이 뒤따른다 */
 .st-main[data-kind="tiles"] .st-viz { padding: 0; } /* 퀴즈 타일은 제 여백을 갖고 있다 */
 .st-main[data-kind="tiles"][data-phase="result"] .st-viz { padding-top: calc(var(--u) * 1); }
 .st-main[data-kind="final"] .st-viz { padding-bottom: 0; margin-bottom: calc(var(--u) * -6.5); } /* 시상대: 4위·5위 줄이 아랫줄(진행 점 오른쪽)에 놓이고 블록이 바닥 가까이 선다 */
@@ -57,7 +60,7 @@ body.present { --pu: min(1vh, .5625vw); --tb-h: max(48px, calc(var(--pu) * 6)); 
 .st-main.is-start .vz-tile { animation: st-tile 420ms var(--ease-out) backwards; } /* 준비가 끝나면 네 장이 함께 들어온다 */
 @keyframes st-tile { from { opacity: 0; transform: translateY(calc(var(--u) * 4)) scale(.95); } }
 
-.st-foot { position: relative; flex: none; margin-top: auto; height: calc(var(--u) * 6); display: flex; align-items: center; justify-content: space-between; gap: calc(var(--u) * 3); font-size: var(--st-small); color: var(--st-ink-2); white-space: nowrap; }
+.st-foot { position: relative; flex: none; margin-top: auto; height: max(calc(var(--u) * 6), calc(var(--st-body) * 1.1 + var(--u) * 2.1)); display: flex; align-items: center; justify-content: space-between; gap: calc(var(--u) * 3); font-size: var(--st-small); color: var(--st-ink-2); white-space: nowrap; }
 .st-foot > * { max-width: calc((100vw - var(--tools-w, 0px)) / 2 - var(--st-pad-x) - var(--u) * 2); }
 .st-prog { display: flex; align-items: center; gap: calc(var(--u) * 1.6); min-width: 0; }
 .st-dots { display: flex; gap: calc(var(--u) * .7); }
@@ -102,7 +105,7 @@ body.present { --pu: min(1vh, .5625vw); --tb-h: max(48px, calc(var(--pu) * 6)); 
 .st-collect { position: absolute; right: 0; top: 50%; z-index: 1; width: calc(var(--u) * 52); max-height: 100%; display: flex; flex-direction: column; align-items: center; gap: calc(var(--u) * 1.8); text-align: center; transform: translateY(-50%); transition: opacity var(--t-base) var(--ease-out), transform var(--t-base) var(--ease-out); }
 .st-collect.is-off { opacity: 0; transform: translate(calc(var(--u) * 2), -50%); pointer-events: none; }
 .st-collect[data-at="center"] { right: 50%; width: calc(var(--u) * 110); transform: translate(50%, -50%); }
-.st-collect[data-at="center"].is-off { transform: translate(50%, calc(-50% + var(--u) * 2)); }
+.st-collect[data-at="center"].is-off { transform: translate(50%, calc(-50% + var(--u) * 2)); transition-duration: 110ms; }
 .st-bubble { position: relative; max-width: 100%; padding: calc(var(--u) * 1.5) calc(var(--u) * 2.8); border-radius: calc(var(--u) * 2.6); background: var(--st-card); color: var(--st-ink); font-size: var(--st-body); line-height: 1.4; }
 .st-bubble::after { content: ""; position: absolute; left: 50%; bottom: calc(var(--u) * -1); width: calc(var(--u) * 2.2); height: calc(var(--u) * 2.2); border-radius: calc(var(--u) * .4); background: inherit; transform: translateX(-50%) rotate(45deg); }
 .theme-paper .st-bubble { background: var(--st-sunken); }

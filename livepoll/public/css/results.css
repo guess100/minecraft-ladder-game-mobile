@@ -98,14 +98,6 @@
 .res-board { min-width: 0; max-width: 600px; }
 .res-board .vz-bmove, .res-board .vz-bgain { display: none; }   /* 보고서에는 오르내림과 이번 문제 점수가 없다: 빈 칸을 이름에 돌려준다 */
 
-/* 별점 분포: 줄마다 점수 · 막대 · 사람 수 */
-.rp-stars { display: grid; grid-template-columns: max-content minmax(0, 1fr) max-content; gap: 8px 12px; align-items: center; }
-.rs-k { font-size: var(--sd-3); }
-.rs-track { display: block; height: 22px; }
-.rs-track i { display: block; height: 100%; width: calc(var(--p, 0) * 100%); min-width: 6px; border-radius: 6px; background: var(--gold); border: var(--edge) solid var(--key-c); }
-.rs-v { min-width: 72px; text-align: right; font-size: var(--sd-2); color: var(--text-2); }
-.rs-v b { font-size: var(--sd-3); color: var(--ink); }
-
 .rp-foot { margin-top: 20px; font-size: var(--sd-2); color: var(--text-2); }
 
 /* 내려받기 대화창: 엑셀 파일에 담기는 시트 두 장, 그 아래 CSV는 글줄 속 링크로만 */
@@ -158,7 +150,6 @@
   .res-tools .btn.sm, .res-more { height: var(--h-md); }
   .res-table { padding: 2px 12px; }
   .res-table .table-scroll table.simple { min-width: 0; }
-  .rs-v { min-width: 64px; }
 }
 
 /* ---------- 인쇄 · PDF로 저장 ---------- */

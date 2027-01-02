@@ -137,7 +137,7 @@
   function paintOff() {
     const on = offShown && !stopped && !!state;
     offBar.classList.toggle('hidden', !on);
-    if (on) put(clear(offBar), el('span', { class: 'dots' }, el('i'), el('i'), el('i')), el('span', { text: [...outbox.values()].some((o) => !o.by) ? '연결이 끊겼어요. 다시 연결되면 바로 보낼게요.' : '연결이 끊겼어요. 다시 연결하고 있어요.' }));
+    if (on) put(clear(offBar), el('span', { class: 'dots' }, el('i'), el('i'), el('i')), el('span', { text: [...outbox.values()].some((o) => !o.by) || (asking && !asking.by) ? '연결이 끊겼어요. 다시 연결되면 바로 보낼게요.' : '연결이 끊겼어요. 다시 연결하고 있어요.' }));
   }
   function setOnline(v) {
     if (online === v) return;
@@ -217,6 +217,7 @@
       old.close();
     } catch (e) { /* 무시 */ }
     for (const o of outbox.values()) if (o.by === old) o.by = null;
+    if (asking && asking.by === old) asking.by = null;
   }
   function lostWs() {
     dropWs();
@@ -267,22 +268,29 @@
   async function poll() {
     clearTimeout(pollTimer);
     const no = ++pollNo; // 그사이 새로 물어봤거나 WebSocket으로 옮겼으면 이 대답은 버린다
+    let s = null;
+    let lost = false;
     try {
-      const s = await call('GET', `/state?v=${state ? state.pv : ''}`);
-      if (no !== pollNo || stopped) return;
-      if (!wsHeard && !POLL_ONLY) blocked.set(true);
-      setOnline(true);
-      const live = Date.now() - polledAt < POLL_MS * 2;
-      polledAt = Date.now();
-      if (s) onMsg(s, live);
-      else flush();
+      s = await call('GET', `/state?v=${state ? state.pv : ''}`);
     } catch (e) {
       if (no !== pollNo || stopped) return;
       if (e.status === 404 || e.status === 410) return onMsg(Object.assign({ type: 'gone', message: e.message }, e.data));
       if (!state && e.status && e.status < 500) return onMsg({ type: 'error', for: 'join', message: e.message });
-      setOnline(false);
+      lost = true;
     }
-    if (!stopped && no === pollNo) pollTimer = setTimeout(poll, nextPoll());
+    if (no !== pollNo || stopped) return;
+    setOnline(!lost);
+    try { // 그리다가 잘못돼도 계속 물어본다. 연결이 끊긴 것으로 말하지 않는다
+      if (!lost) {
+        if (!wsHeard && !POLL_ONLY) blocked.set(true);
+        const live = Date.now() - polledAt < POLL_MS * 2;
+        polledAt = Date.now();
+        if (s) onMsg(s, live);
+        else flush();
+      }
+    } finally {
+      if (!stopped && no === pollNo) pollTimer = setTimeout(poll, nextPoll());
+    }
   }
   // 무언가를 보내면 그 전에 떠난 물음의 대답은 낡은 것이 된다: 버리고 다음 차례를 새로 잡는다.
   async function push(path, body) {
@@ -343,8 +351,54 @@
     push('/answer', { slideId: id, value: o.value }).then((r) => (r ? onMsg({ type: 'ack', slideId: id, mine: r.mine }) : fail()), fail);
     return undefined;
   }
+  // ----- 질문(Q&A) 보내기 -----
+  // 내 질문이 목록에 나타날 때까지 칸의 글을 지우지 않는다. 그사이 연결이 끊겼으면 다시 이어졌을 때 보낸다(이미 닿았으면 수가 늘어 있으니 거듭 보내지 않는다)
+  let asking = null; // {text, had: 보내기 전 내 질문 수, by: 보낸 길, done: 칸을 되돌리는 일}
+  let askText = (store.get(K_DRAFT + 'ask') || {}).v || ''; // 쓰던 질문: 장이 넘어가거나 시트를 닫거나 새로 고쳐도 남는다
+  const keepAsk = (text) => {
+    askText = text;
+    store.set(K_DRAFT + 'ask', text ? { v: text, t: Date.now() } : null);
+  };
+  const myQuestions = () => ((state && state.qna) || []).filter((q) => q.mine).length;
+  function postAsk() {
+    const a = asking;
+    if (mode === 'ws') {
+      if (!ws || ws.readyState !== 1) return hold();
+      a.by = ws;
+      ws.send(JSON.stringify({ t: 'qna', action: 'ask', text: a.text }));
+      return expect(REPLY_MS);
+    }
+    a.by = 'http';
+    push('/qna', { action: 'ask', text: a.text }).then((s) => s && onMsg(s), (e) => {
+      if (asking !== a) return;
+      if (e.status) {
+        onMsg({ type: 'error', for: 'qna', message: e.message });
+        if (e.status === 409) poll();
+        return;
+      }
+      a.by = null;
+      hold();
+    });
+    return undefined;
+  }
+  function endAsk(sent) {
+    const a = asking;
+    asking = null;
+    if (a) a.done(sent);
+  }
+  function flushAsk() {
+    if (!asking) return;
+    if (myQuestions() > asking.had) endAsk(true);
+    else if (asking.by) return; // 대답을 기다리는 중
+    else if (state.qnaOpen) postAsk();
+    else {
+      endAsk(false);
+      if (!showError('qna', '그사이 질문 받기가 끝나서 보내지 못했어요.')) toast('그사이 질문 받기가 끝나서 보내지 못했어요.', true);
+    }
+  }
   // 못 보낸 답을, 그 질문이 아직 열려 있을 때만 다시 보낸다.
   function flush() {
+    flushAsk();
     for (const [id, o] of outbox) {
       if (o.by) continue;
       const sl = slideOf(id);
@@ -454,6 +508,12 @@
   };
   const emptyDraft = (d) => d === null || d === undefined || d === '' || (Array.isArray(d) && !d.some((x) => (Array.isArray(x) ? true : x !== '' && x !== 0 && x !== null && x !== undefined)));
 
+  // 잘된 일도 잘못된 일도 아닌 안내
+  function tell(text, name, ms) {
+    const t = toast(text, { ms });
+    t.replaceChild(icon(name, 18), t.firstChild);
+    t.classList.add('plain');
+  }
   // live: 바로 앞 소식에 이어서 온 소식인지(새로 붙었거나 한참 만에 들은 것이면 false)
   function onMsg(msg, live) {
     if (msg.type === 'state') {
@@ -483,20 +543,22 @@
       if (!prevSlide || !nowSlide || prevSlide.id !== nowSlide.id) {
         // 쓰던 글은 기기에 남아 있어서, 같은 질문으로 돌아오면 다시 나타난다. 보내진 것으로 읽히지 않게 말하고, 퀴즈가 시작될 때는 가리지 않는다.
         const wrote = typeof draft === 'string' || (prevSlide && prevSlide.type === 'wordcloud');
-        if (prevSlide && nowSlide && wrote && dirty && !editing && !isDone(prevSlide) && !sending(prevSlide) && !emptyDraft(draft) && nowSlide.type !== 'quiz' && !told.has(prevSlide.id)) {
+        if (prevSlide && nowSlide && wrote && dirty && !editing && !isDone(prevSlide) && !sending(prevSlide) && !emptyDraft(draft) && prevSlide.type !== 'quiz' && nowSlide.type !== 'quiz' && !told.has(prevSlide.id)) { // 지나간 퀴즈는 다시 열리지 않는다
           told.add(prevSlide.id); // 같은 질문을 두고 거듭 말하지 않는다
-          const t = toast('앞 질문의 답은 보내지 않았어요. 그 질문이 다시 열리면 이어서 쓸 수 있어요.', { ms: 4200 });
-          t.replaceChild(icon('edit', 18), t.firstChild);
-          t.classList.add('plain');
+          tell('쓰던 답은 보내지 않고 남겨 뒀어요', 'edit', 3600);
         }
         draft = null;
         editing = false;
         dirty = false;
+      } else if (live && msg.status !== 'ended' && isDone(prevSlide) && !isDone(nowSlide) && !sending(nowSlide)) {
+        // 발표자가 응답을 지우고 다시 받는다. 보낸 답이 까닭 없이 사라진 것으로 보이지 않게 알린다
+        tell('발표자가 이 질문을 처음부터 다시 받아요', 'redo', 4200);
       }
       if (msg.status === 'ended') {
         stopped = true;
         dropWs();
         outbox.clear();
+        asking = null;
         for (const s of [profileSheet, qnaSheet, paceSheet]) if (s) s.close();
       }
       // 확인은 못 들었지만 이미 닿아 있는 답
@@ -533,6 +595,7 @@
         if (far) toast(missed(id), true); // 지금 질문의 오류처럼 보이지 않게 따로 알린다
       }
       if (msg.for === 'profile') profileWait = null;
+      if (msg.for === 'qna') endAsk(false); // 쓴 글은 칸에 그대로 둔다
       if (!far && !showError(msg.for, msg.message)) toast(msg.message, true);
       paintJoining();
       refreshSubmit();
@@ -630,6 +693,8 @@
     root.classList.toggle('kb', kb);
     root.classList.toggle('wide', wide);
     root.classList.toggle('typing', typing);
+    document.body.classList.toggle('kb-up', kb);
+    document.body.style.setProperty('--vtop', top + 'px');
     fitQuestion(h, kb);
     // 몸통의 높이: 2x2 판·그림·보기 줄이 이 안에 맞춰 커지고 작아진다.
     const body = mainEl.querySelector('.p-body');
@@ -807,6 +872,7 @@
     const num = timerBar.lastChild.firstChild;
     const unit = timerBar.lastChild.lastChild;
     const tick = () => {
+      if (!state || !state.deadline) return;
       const left = Math.max(0, state.deadline - (Date.now() + skew));
       const sec = Math.ceil(left / 1000);
       const text = sec >= 60 ? `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}` : String(sec);
@@ -1148,7 +1214,7 @@
     if (submitSpec && submitSpec.valid()) submit(submitSpec.value());
   }
   function refreshSubmit() {
-    if (!submitBtn || !submitSpec) return;
+    if (!submitBtn || !submitBtn.isConnected || !submitSpec) return; // 끝난 장면처럼 보내기 단추가 없는 화면
     const o = outbox.get((here() || {}).id);
     submitBtn.disabled = !!o || !submitSpec.valid();
     submitBtn.textContent = !o ? submitSpec.label || '보내기' : o.by ? '보내는 중' : '연결되면 보낼게요';
@@ -1771,17 +1837,18 @@
     const nm = (i) => el('span', { class: 'n', style: { '--c': col(i) }, text: String(i + 1) });
     const line = (marker, kids, val) => el('div', { class: 'ln' }, marker, el('span', { class: 't' }, kids), val ? el('b', { text: val }) : null);
     // 고치기는 제목 줄에 둔다: 답이 길어 카드가 접힌 곳까지 내려가도 보인다.
+    const opt = (i) => c.options[i] || `${i + 1}번`;
     const many = (small, lines) => el('div', { class: 'recap col' }, el('div', { class: 'hd' }, el('small', { text: small }), link), el('div', { class: 'lines' }, lines));
     // 짧은 답 하나는 한 줄로. 긴 답은 옆의 단추에 눌리지 않게 제목 아래에서 카드 너비를 다 쓴다.
     const one = (marker, small, text) => (text.length > (link ? 12 : 30) ? many(small, line(marker, text))
       : el('div', { class: 'recap' }, marker, el('div', { class: 'tx' }, el('small', { text: small }), text), link));
     switch (sl.type) {
       case 'choice':
-        if (v.length === 1) return one(nm(v[0]), '내가 고른 답', c.options[v[0]]);
-        return many('내가 고른 답', v.map((i) => line(nm(i), c.options[i])));
+        if (v.length === 1) return one(nm(v[0]), '내가 고른 답', opt(v[0]));
+        return many('내가 고른 답', v.map((i) => line(nm(i), opt(i))));
       case 'quiz':
         if (c.mode === 'type') return one(el('span', { class: 'n plain' }, icon('edit', 18)), '내가 쓴 답', String(v));
-        return one(nm(v), '내가 고른 답', c.options[v]);
+        return one(nm(v), '내가 고른 답', opt(v));
       case 'wordcloud': return many('내가 보낸 단어', el('div', { class: 'chips' }, v.map((t) => el('span', { class: 'chip', text: t }))));
       case 'open': return many(v.length > 1 ? `내가 쓴 의견 ${v.length}개` : '내가 쓴 의견', v.map((t) => el('p', { class: 'quote', text: t })));
       case 'scale': return many('내가 준 점수', c.items.map((it, i) => line(null, it, `${v[i]}점`))); // 문항에는 번호가 없다(큰 화면도 같다)
@@ -1829,7 +1896,7 @@
       voteListEl.append(el('button', { class: 'vote-item' + (e.voted ? ' on' : '') + (isTop ? ' top' : '') + (e.own ? ' own' : ''), type: 'button', disabled: !canPick, 'aria-pressed': e.voted ? 'true' : 'false',
         onclick: () => send({ t: 'vote', slideId: sl.id, id: e.id }) },
         el('span', { class: 'txt' }, isTop ? el('span', { class: 'badge ink', text: '1위' }) : null, e.own ? el('span', { class: 'badge', text: '내 응답' }) : null, el('span', { text: e.text })),
-        e.own && voting ? null : el('span', { class: 'heart' }, icon('heart', 20), voting ? null : el('b', { text: String(e.votes || 0) }))));
+        e.own && voting ? null : el('span', { class: 'like' }, icon('thumb', 20), voting ? null : el('b', { text: String(e.votes || 0) }))));
     });
   }
 
@@ -1865,6 +1932,7 @@
     qnaErr = el('p', { class: 'error-text hidden', role: 'alert' });
     qnaErr._input = ta;
     const ask = () => {
+      if (asking) return undefined;
       const text = ta.value.trim();
       if (!text) {
         qnaErr.textContent = '질문을 적어 주세요.';
@@ -1872,9 +1940,21 @@
         ta.setAttribute('aria-invalid', 'true');
         return ta.focus();
       }
-      send({ t: 'qna', action: 'ask', text });
-      ta.value = '';
-      ta.dispatchEvent(new Event('input'));
+      clearError(qnaErr);
+      ta.readOnly = true;
+      btn.disabled = true;
+      btn.textContent = '보내는 중';
+      asking = { text, had: myQuestions(), by: null, done(sent) {
+        ta.readOnly = false;
+        btn.disabled = false;
+        btn.textContent = '보내기';
+        if (sent) keepAsk('');
+        if (!sent || ta.value.trim() !== text) return;
+        ta.value = '';
+        ta.dispatchEvent(new Event('input'));
+      } };
+      postAsk();
+      return undefined;
     };
     const btn = el('button', { class: 'btn primary', type: 'button', onclick: ask, text: '보내기' });
     const lead = () => {
@@ -1884,9 +1964,14 @@
     };
     lead();
     ta.addEventListener('input', () => {
+      keepAsk(ta.value);
       clearError(qnaErr);
       lead();
     });
+    if (askText && !asking) {
+      ta.value = askText;
+      requestAnimationFrame(() => ta.isConnected && ta.dispatchEvent(new Event('input'))); // 글자 수와 칸의 높이는 화면에 놓인 다음에 맞춘다
+    }
     ta.addEventListener('keydown', (e) => {
       if (e.key !== 'Enter' || e.shiftKey || e.isComposing || e.keyCode === 229) return;
       e.preventDefault();
@@ -1988,7 +2073,7 @@
       try {
         const r = await call('POST', '/rate', { stars: starDraft });
         rating = false;
-        onMsg(r);
+        queueMicrotask(() => onMsg(r)); // 그리다 난 오류를 보내지 못했다고 말하지 않는다
       } catch (e) {
         rating = false;
         paintSend();
@@ -2184,7 +2269,8 @@
   }
   const fix6 = (v) => Math.round(v * 1e6) / 1e6;
   // 퀴즈의 정답과 내 답을 글로. 직접 적는 퀴즈의 정답은 여러 표기를 한 줄로 잇는다.
-  const correctOf = (c) => (c.mode === 'type' ? [(c.answers || []).join(', ')] : (c.correct || []).map((i) => c.options[i]));
+  // 입력형 퀴즈는 맨 앞의 답만 말한다: 뒤의 것은 '2001년'처럼 같은 답을 달리 적은 것이다
+  const correctOf = (c) => (c.mode === 'type' ? (c.answers || []).slice(0, 1) : (c.correct || []).map((i) => c.options[i]));
   const quizText = (sl) => (sl.config.mode === 'type' ? String(sl.mine) : sl.config.options[sl.mine]);
   // 지나간 퀴즈를 내가 맞혔는지: 그때 본 결과가 있으면 그것을, 없으면 정답과 견주어 본다(서버와 같은 규칙으로 글을 다듬는다).
   function quizRight(sl) {
@@ -2244,6 +2330,12 @@
         para(far ? (last ? '시작하면 여기에 바로 나타나요.' : '먼저 다음 질문에 답해도 돼요. 시작하면 알려 드릴게요.') : c.scoring === 'flat' ? '맞히면 1,000점이에요. 문제가 열리면 보기가 여기에 나타나요.' : '빨리 맞힐수록 점수가 커요. 문제가 열리면 보기가 여기에 나타나요.')), footWait());
     }
 
+    if (sl.type === 'quiz' && (sl.phase === 'wait' || sl.phase === 'ready') && answered) {
+      // 답한 뒤에 발표자가 문제를 멈추고 다른 슬라이드에 다녀왔다. 답은 서버에 있고, 다시 열려도 처음 답으로 채점한다
+      scene({ id: 'sent:' + sl.id, h: 44, hero: 196, mood: 3, bubble: '보냈어요!', conf: CF.sent });
+      return mount(copy(where(), heading('내 답은 받아 뒀어요', true),
+        para(pace && !onStage(sl) ? '발표자가 정답을 보여 주면 여기에 나와요.' : '문제가 다시 열려도 처음 보낸 답으로 채점해요.'), recapOf(sl), lastHint), footWait());
+    }
     if (sl.type === 'quiz' && sl.phase === 'ready') return viewReady(sl, index);
     if (sl.shown) return viewAnswer(sl, where, resultCard(sl), lastHint);
     // 발표자가 이미 지나간 퀴즈: 점수와 순위는 지금 화면의 것이 아니므로 정답만 보여 준다.
@@ -2294,15 +2386,15 @@
         const first = !celebrated.has('right:' + sl.id);
         scene({ id: 'right:' + sl.id, bg: 'var(--scene-right)', h: 40, hero: 180, mood: 6, bubble: '앗싸!', conf: CF.right, n: 16, act: 'jump' });
         const num = el('span', { text: first ? '+0점' : `+${fmtNum(z.got)}점` });
-        mount(copy(where(), el('span', { class: 'chip good' }, icon('check', 18), el('span', { class: 't', text: `정답 · ${correctText}` })),
+        mount(copy(where(), el('span', { class: 'chip good' }, icon('check', 18), el('span', { class: 't', text: `정답 · ${c.mode === 'type' && mineText ? mineText : correctText}` })),
           heading('맞혔어요!', true), el('div', { class: 'score' + (first ? ' stamp' : '') }, num),
           statsRow([rankStat, [`${fmtNum(z.total)}점`, '내 점수'], z.ms ? [`${secText(z.ms)}초`, '걸린 시간'] : [`${fmtNum(z.players)}명`, '참가자']])), footWait());
         if (first) setTimeout(() => rollNumber(num, z.got, { from: 0, format: (n) => `+${fmtNum(n)}점` }), 320);
         return undefined;
       }
       scene({ id: 'wrong:' + sl.id, bg: 'var(--scene-wrong)', h: 40, hero: 180, mood: z.answered ? 5 : 4, bubble: z.answered ? '아깝다!' : '앗, 시간!', left: true, act: z.answered ? 'tilt' : '' });
-      return mount(copy(where(), z.answered ? el('span', { class: 'chip bad' }, icon('x', 18), el('span', { class: 't', text: `내 답 · ${mineText}` })) : el('span', { class: 'chip ink' }, icon('clock', 18), '시간 초과'),
-        heading(z.answered ? '아쉬워요' : '시간이 다 됐어요', true), para(z.last ? '곧 최종 순위가 나와요.' : '다음 문제에서 만회할 수 있어요.'),
+      return mount(copy(where(), z.answered ? el('span', { class: 'chip bad' }, icon('x', 18), el('span', { class: 't', text: `내 답 · ${mineText}` })) : el('span', { class: 'chip ink' }, icon('clock', 18), '답하지 못했어요'),
+        heading(z.answered ? '아쉬워요' : '답할 시간이 끝났어요', true), para(z.last ? '곧 최종 순위가 나와요.' : '다음 문제에서 만회할 수 있어요.'),
         answerCard,
         statsRow([rankStat, [`${fmtNum(z.total)}점`, '내 점수'], ['+0점', '이번 문제']])), footWait());
     }
@@ -2312,7 +2404,7 @@
       questionField(sl, index, s.total);
       voteListEl = el('div', { class: 'vote-list' });
       mount(bodyOf('', el('p', { class: 'p-hint first', text: sl.voting === 1 ? '마음에 드는 응답을 눌러 공감해 주세요. 다시 누르면 취소돼요' : '투표가 끝났어요. 공감을 많이 받은 순서예요' }),
-        el('div', { class: 'vote-left' }, icon('heart', 18), el('span')), voteListEl, lastHint), sl.voting === 1 && !pace ? null : footWait());
+        el('div', { class: 'vote-left' }, icon('thumb', 18), el('span')), voteListEl, lastHint), sl.voting === 1 && !pace ? null : footWait());
       return fillVotes();
     }
 

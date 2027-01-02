@@ -310,7 +310,7 @@
         stage._lobby.code.textContent = fmtCode(v.code);
         stage._lobby.count.textContent = fmtNum(v.joined);
         put(clear(stage._lobby.crowd), people.slice(-7).map((p) => Avatars.el(p[1])));
-      } else if (s.type === 'qna') Viz.qna(stage._box, (v.qna || []).filter((q) => q.status === 'visible' || q.status === 'answered'), s.id + ':mini', { fit: true, mini: true, highlight: v.highlight });
+      } else if (s.type === 'qna') Viz.qna(stage._box, (v.qna || []).filter((q) => q.status === 'visible' || q.status === 'answered'), s.id + ':mini', { fit: true, mini: true, highlight: v.highlight, closed: !v.qnaOpen });
       else if (s.type === 'quiz' && v.phase === 'board') Viz.board(stage._box, v.board || [], s.id + ':board', { fit: true, mini: true, final: !!v.final });
       else if (before) Viz.options(stage._box, s, { fit: true, mini: true });
       else Viz.draw(stage._box, s, v.tally, { fit: true, mini: true, reveal: !!v.shown, join: { url: `${location.origin}/j/${v.code}`, code: v.code } });
@@ -627,8 +627,8 @@
       label = '정답 공개';
       hint = remain() > 0 ? `${fmtNum(v.answered)}명이 답했어요` : '시간이 끝났어요';
     } else if (v.boardNext) {
-      label = '순위 보기';
-      hint = '지금까지의 점수를 보여 줘요';
+      label = v.finalNext ? '최종 순위 보기' : '순위 보기';
+      hint = v.finalNext ? '1등부터 시상대에 세워요' : '지금까지의 점수를 보여 줘요';
     } else if (v.atEnd) {
       label = '발표 마치기';
       hint = '마지막 슬라이드예요';

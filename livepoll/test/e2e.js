@@ -211,11 +211,21 @@ const PARTS = {
     await host.waitForFunction(() => document.querySelector('#todo-btn').classList.contains('hidden'));
     await host.click('#del-slide');
     assert.equal(await host.locator('.ed-thumb').count(), 1);
+    // 지웠다는 안내의 되돌리기는 지운 슬라이드만 되살린다: 그사이에 고친 글은 그대로다
+    await host.locator('.opt-text').nth(0).fill('첫째 다시');
+    await host.click('.toast-act');
+    assert.equal(await host.locator('.ed-thumb').count(), 2);
+    await host.locator('.ed-thumb').nth(0).click();
+    assert.equal((await opts())[0], '첫째 다시');
+    await host.locator('.ed-thumb').nth(1).click();
+    await host.click('#del-slide');
+    assert.equal(await host.locator('.ed-thumb').count(), 1);
     // 슬라이드 추가: 퀴즈(직접 입력)
     await host.click('#add-slide');
     await host.click('.type-card:has-text("퀴즈 · 직접 입력")');
     await host.fill('#q-input', '수도는?');
-    await host.locator('.opt-row input[type=text]').nth(0).fill('서울');
+    await host.press('#q-input', 'Enter'); // 질문을 마치면 답을 적는 칸으로 간다
+    await host.keyboard.type('서울');
     await saved();
     got = await hostApi('GET', '/api/presentations/' + presId);
     assert.equal(got.slides[1].type, 'quiz');
@@ -235,6 +245,18 @@ const PARTS = {
     await host.click('.ed-note button:has-text("내 것으로 덮어쓰기")');
     await saved();
     assert.equal((await hostApi('GET', '/api/presentations/' + presId)).title, '이 창의 제목');
+    // 편집하는 사이에 로그인이 풀려도 창을 떠나지 않고, 다시 로그인하면 쓰던 글을 저장한다
+    await t.hostCtx.clearCookies();
+    await host.fill('.title-input', '로그인이 풀린 뒤에 쓴 제목');
+    await host.waitForSelector('.ed-note.is-warn:has-text("로그인이 풀렸어요")');
+    assert.equal(await host.inputValue('.title-input'), '로그인이 풀린 뒤에 쓴 제목');
+    await t.hostCtx.request.post(base + '/api/login', { data: { login: 'admin', password: 'admin-pass-1234' } });
+    await host.evaluate(() => window.dispatchEvent(new Event('focus'))); // 새 창에서 로그인하고 돌아왔다
+    await saved();
+    assert.equal((await hostApi('GET', '/api/presentations/' + presId)).title, '로그인이 풀린 뒤에 쓴 제목');
+    assert.equal(await host.locator('.ed-note').count(), 0);
+    await host.fill('.title-input', '이 창의 제목');
+    await saved();
     // 설정: 테마, 모든 슬라이드에서 질문 받기
     await host.click('#settings-btn');
     await host.click('.swatch:has-text("컬러 룸")');
@@ -572,6 +594,15 @@ const PARTS = {
       const [x1, y1, x2, y2] = boxes[i]; const [u1, v1, u2, v2] = boxes[j];
       assert.ok(x2 <= u1 || u2 <= x1 || y2 <= v1 || v2 <= y1, '단어가 서로 겹치지 않는다');
     }
+    // 결과를 가렸다 다시 보여도 단어는 있던 자리에 있던 색으로 선다
+    const spots = () => host.evaluate(() => [...document.querySelectorAll('.vz-word')].map((w) => { const r = w.getBoundingClientRect(); return [w.textContent, Math.round(r.left), Math.round(r.top), getComputedStyle(w).color].join(' '); }).sort());
+    const before = await spots();
+    await key('h');
+    await waitHost(() => !document.querySelector('.vz-word'));
+    await key('h');
+    await waitHost(() => document.querySelectorAll('.vz-word').length === 6);
+    await host.waitForTimeout(1200);
+    assert.deepEqual(await spots(), before);
 
     // ================= 주관식 =================
     t.step = '주관식';
@@ -1093,11 +1124,22 @@ const PARTS = {
     await mute.goto(`${base}/j/${code2}`);
     await mute.waitForSelector('.join-ava', { timeout: 6000 });
     await muteCtx.close();
-    // 질문은 승인해야 보인다
+    // 질문은 승인해야 보인다. 연결이 끊긴 사이에 보낸 질문은 칸에 남아 있다가, 다시 이어지면 한 번만 닿는다
+    const k2Ctx = k2.context();
     await k2.click('.qna-fab');
     await k2.fill('.sheet textarea', '다음 행사는 언제인가요?');
+    await k2.reload(); // 쓰던 질문은 새로 고쳐도 남는다
+    await k2.click('.qna-fab');
+    assert.equal(await k2.inputValue('.sheet textarea'), '다음 행사는 언제인가요?');
+    await k2Ctx.setOffline(true);
     await k2.click('.sheet .q-form .btn');
-    await k2.waitForSelector('.sheet .q-item .badge.warn'); // 승인 대기
+    await k2.waitForSelector('.sheet .q-form .btn:has-text("보내는 중")');
+    await k2.waitForTimeout(1500);
+    assert.equal(await k2.inputValue('.sheet textarea'), '다음 행사는 언제인가요?');
+    await k2Ctx.setOffline(false);
+    await k2.waitForSelector('.sheet .q-item .badge.warn', { timeout: 15000 }); // 승인 대기
+    assert.equal(await k2.inputValue('.sheet textarea'), '');
+    assert.equal(await k2.locator('.sheet .q-item').count(), 1);
     await k2.click('.sheet .icon-btn');
     await host.keyboard.press('q');
     await host.waitForSelector('.qpanel-wait:not(.hidden)'); // 모두가 보는 화면에는 개수만 나온다

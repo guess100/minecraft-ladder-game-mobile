@@ -72,7 +72,8 @@
       case 'number': {
         if (t.mean === null || t.mean === undefined) return null;
         const u = c.unit || '';
-        return { label: '평균', value: one(t.mean) + u, extra: t.hit !== undefined ? `정답 ${fmtNum(t.correct)}${u} · ${fmtNum(t.hit)}명이 맞혔어요` : `중앙값 ${one(t.median)}${u}` };
+        const val = Viz.fineOf(c);
+        return { label: '평균', value: val(t.mean) + u, extra: t.hit !== undefined ? `정답 ${fmtNum(t.correct)}${u} · ${fmtNum(t.hit)}명이 맞혔어요` : `중앙값 ${val(t.median)}${u}` };
       }
       case 'pin': return t.hit !== undefined ? { label: '정답 영역', value: `${fmtNum(t.hit)}명이 맞혔어요`, extra: pct(t.hit, t.n) + '%' } : null;
       default: return null;
@@ -378,6 +379,7 @@
 
     // 별점과 맺음말
     S.rating = el('section', { class: 'rp-row rp-rating hidden' });
+    S.stars = el('div', { class: 'res-viz' });
     S.foot = el('p', { class: 'rp-foot' });
     page.append(S.rating, S.foot);
 
@@ -440,15 +442,11 @@
     const rt = r.rating;
     S.rating.classList.toggle('hidden', !rt.count);
     if (rt.count) {
-      const max = Math.max(1, ...rt.dist);
       put(clear(S.rating), el('span', { class: 'res-no' }, icon('star', 22)),
         el('div', { class: 'res-main' }, el('h2', { class: 'res-q', text: '참가자가 남긴 별점' }), el('p', { class: 'res-meta', text: `발표가 끝난 뒤 ${fmtNum(rt.count)}명이 남겼어요` }),
           el('p', { class: 'res-take' }, el('span', { class: 'chip sm', text: '평균' }), el('b', { text: rt.avg.toFixed(1) + '점' }), el('span', { text: '5점 만점' }))),
-        el('div', { class: 'res-body' }, el('div', { class: 'rp-stars' }, [5, 4, 3, 2, 1].map((k) => [
-          el('span', { class: 'rs-k', text: `${k}점` }),
-          el('span', { class: 'rs-track' }, rt.dist[k - 1] ? el('i', { style: { '--p': (rt.dist[k - 1] / max).toFixed(3) } }) : null),
-          el('span', { class: 'rs-v' }, el('b', { text: `${fmtNum(rt.dist[k - 1])}명` }), ` ${pct(rt.dist[k - 1], rt.count)}%`),
-        ]))));
+        el('div', { class: 'res-body' }, S.stars));
+      Viz.stars(S.stars, rt.dist);
     }
     S.foot.textContent = r.settings.names ? '이 발표는 응답에 이름을 함께 기록했어요. 내려받은 응답 목록에 이름이 나와요.' : '이 발표는 익명으로 진행했어요. 투표와 의견에는 이름이 붙지 않아요.';
   }

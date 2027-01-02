@@ -4,6 +4,7 @@ const crypto = require('node:crypto');
 const { rid, sha, cleanText, HttpError, bad, RateLimiter } = require('./util');
 
 const SESSION_DAYS = 14;
+const SESSION_MS = SESSION_DAYS * 86400000;
 const INVITE_DAYS = 7;
 const RESET_HOURS = 24;
 const COOKIE = 'lp_sid';
@@ -49,7 +50,14 @@ module.exports = function createAuth(db) {
       sha(tok)
     );
     if (!row || row.disabled || row.expires_at < Date.now()) return null;
+    req.loginAging = row.expires_at - Date.now() < SESSION_MS - 86400000;
     return { id: row.id, login: row.login, name: row.name, role: row.role };
+  }
+  // 쓰는 동안에는 하루에 한 번 기한을 다시 14일로 늘린다: 편집하거나 발표하는 도중에 로그인이 풀리지 않게
+  function renew(req, secure) {
+    const tok = parseCookie(req);
+    db.run('UPDATE auth_sessions SET expires_at=? WHERE token_hash=?', Date.now() + SESSION_MS, sha(tok));
+    return cookieFor(tok, secure, SESSION_DAYS * 86400);
   }
   function cookieFor(token, secure, maxAgeSec) {
     return `${COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSec}${secure ? '; Secure' : ''}`;
@@ -67,7 +75,7 @@ module.exports = function createAuth(db) {
     }
     failLimiter.clear(key);
     const token = rid(32);
-    db.run('INSERT INTO auth_sessions(token_hash, user_id, expires_at) VALUES(?,?,?)', sha(token), u.id, Date.now() + SESSION_DAYS * 86400000);
+    db.run('INSERT INTO auth_sessions(token_hash, user_id, expires_at) VALUES(?,?,?)', sha(token), u.id, Date.now() + SESSION_MS);
     db.audit(u.id, 'login');
     return { token, maxAge: SESSION_DAYS * 86400, user: { id: u.id, login: u.login, name: u.name, role: u.role } };
   }
@@ -158,5 +166,5 @@ module.exports = function createAuth(db) {
     return { login: loginId, password, generated: !env.ADMIN_PASSWORD };
   }
 
-  return { userFromRequest, cookieFor, login, logout, createUser, createInvite, openInvite, signup, changePassword, createReset, openReset, useReset, resetOnServer, bootstrapAdmin, COOKIE };
+  return { userFromRequest, renew, cookieFor, login, logout, createUser, createInvite, openInvite, signup, changePassword, createReset, openReset, useReset, resetOnServer, bootstrapAdmin, COOKIE };
 };
