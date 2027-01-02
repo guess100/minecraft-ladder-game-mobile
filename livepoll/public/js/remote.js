@@ -96,9 +96,11 @@
 
   // ---------- 화면 뼈대 ----------
   const POLL = ['choice', 'wordcloud', 'open', 'scale', 'ranking', 'points', 'grid', 'pin', 'number'];
-  // 정답을 보여 주는 동안(다시 받으려면 정답을 가린다)과 공감 투표까지 끝난 뒤에는 더 받을 것이 없다: 마감된 것으로 보인다
-  const isOver = (v) => v.voting === 2 || (v.started && POLL.includes(v.slide.type) && !v.votable && !!v.slide.config.hasCorrect && !!v.shown);
-  const canTime = (v) => v.started && POLL.includes(v.slide.type) && !isOver(v);
+  // 정답을 보여 주는 동안(다시 받으려면 정답을 가린다)과 공감 투표까지 끝난 뒤에는 더 받을 것이 없다: 마감된 것으로 보인다.
+  // 투표까지 끝난 뒤에 마감을 풀면 투표를 물리고 응답을 받던 때로 돌아간다
+  const inAnswer = (v) => v.started && POLL.includes(v.slide.type) && !v.votable && !!v.slide.config.hasCorrect && !!v.shown;
+  const isShut = (v) => (v.voting ? v.voting === 2 : !!v.closed) || inAnswer(v);
+  const canTime = (v) => v.started && POLL.includes(v.slide.type) && v.voting !== 2 && !inAnswer(v);
   const TIMES = [[10, '10초'], [30, '30초'], [60, '1분'], [120, '2분'], [300, '5분']];
   const nameOf = (t) => (t.type === 'quiz' && t.config && t.config.mode === 'type' ? '퀴즈 · 직접 입력' : (TYPES[t.type] || TYPES.content).name);
   // 제목이 없는 내용 슬라이드는 거기 적힌 글로 부른다. 내용은 지금 슬라이드의 것만 오므로 목록의 다른 장은 유형 이름으로 부른다
@@ -157,7 +159,7 @@
     const moving = moves > 0;
     return (v) => (moving && v.slide.id !== seen.slide.id ? v : seen);
   };
-  const FLIPS = { hide: (v) => v.hidden, close: (v) => v.closed, reveal: (v) => v.shown + '|' + v.voting };
+  const FLIPS = { hide: (v) => v.hidden, close: (v) => v.closed + '|' + v.voting, reveal: (v) => v.shown + '|' + v.voting };
   const flipped = {}; // 저마다 마지막으로 바뀐 때
   const flip = (kind, want) => () => {
     if (!view || Date.now() - (flipped[kind] || 0) < TWICE_MS) return undefined;
@@ -169,7 +171,7 @@
     return command('timer', (v) => ({ seconds, slide: at(v).slide.id }));
   };
   const tResult = makeTool(flip('hide', (v) => !v.hidden));
-  const tClose = makeTool(flip('close', (v) => v.voting === 1 || !v.closed));
+  const tClose = makeTool(flip('close', (v) => !isShut(v)));
   const tTimer = makeTool(() => openTimer(), { sheet: true });
   const tQna = makeTool(() => openQna(), { sheet: true });
   const tools = el('div', { class: 'rm-tools' }, tResult, tClose, tTimer, tQna);
@@ -646,7 +648,7 @@
     step.classList.toggle('hidden', !(voteStep || answerStep));
     if (voteStep) {
       setIcon(stepBtn, 'thumb', 18);
-      stepLabel.textContent = v.voting === 1 ? `공감 투표 마감하기 · ${fmtNum(v.voters || 0)}명 참여` : v.voting === 2 ? '공감 투표 다시 열기' : '공감 투표 시작하기';
+      stepLabel.textContent = v.voting === 1 ? `공감 투표 마감하기 · ${fmtNum(v.voters || 0)}명 참여` : !v.canVote ? '응답이 들어오면 공감 투표를 시작할 수 있어요' : v.voting === 2 ? '공감 투표 다시 열기' : '공감 투표 시작하기';
       stepBtn.classList.toggle('on', v.voting === 1);
     } else if (answerStep) {
       setIcon(stepBtn, 'check', 18);
@@ -654,15 +656,16 @@
       stepBtn.classList.toggle('on', !!v.shown);
     }
     stepBtn.setAttribute('aria-pressed', stepBtn.classList.contains('on') ? 'true' : 'false');
+    stepBtn.disabled = voteStep && v.voting !== 1 && !v.canVote; // 고를 의견이 없다
 
-    const over = isOver(v);
+    const shut = isShut(v);
     // 도구 네 칸: 자리는 늘 같고, 켜져 있는 것은 잉크로 채운다
     const canClose = v.started && (isPoll || s.type === 'qna');
     const qOn = !!(v.settings && v.settings.qna === 'all') || s.type === 'qna' || (v.qna || []).length > 0;
     const waiting = (v.qna || []).filter((q) => q.status === 'visible').length;
     const showing = v.started && isPoll && !v.hidden;
     tResult.set({ ic: showing || !isPoll ? 'eye' : 'eyeOff', label: showing ? '결과 보는 중' : '결과 보기', on: showing, off: !v.started || !isPoll, toggle: true });
-    tClose.set({ ic: v.closed || over ? 'lock' : 'stop', label: v.voting === 1 ? '투표 마감' : v.closed || over ? '마감됨' : s.type === 'qna' ? '질문 마감' : '응답 마감', on: canClose && (!!v.closed || over), off: !canClose || over, toggle: true });
+    tClose.set({ ic: shut ? 'lock' : 'stop', label: v.voting === 1 ? '투표 마감' : shut ? '마감됨' : s.type === 'qna' ? '질문 마감' : '응답 마감', on: canClose && shut, off: !canClose || inAnswer(v), toggle: true });
     tTimer.set({ ic: 'clock', label: timerText(), on: remain() > 0, off: !canTime(v) });
     tQna.set({ ic: 'chat', label: '질문', off: !qOn, count: v.pending || waiting, hot: !!v.pending });
 

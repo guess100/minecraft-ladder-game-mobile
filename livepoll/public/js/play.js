@@ -2000,7 +2000,7 @@
       head.classList.toggle('done', left === 0);
     }
     clear(voteListEl);
-    if (!sl.entries.length) voteListEl.append(el('p', { class: 'p-hint', text: '아직 응답이 없어요' }));
+    if (!sl.entries.length) voteListEl.append(el('p', { class: 'p-hint', text: '보여 드릴 응답이 없어요' }));
     const top = voting ? 0 : Math.max(0, ...sl.entries.map((e) => e.votes || 0));
     sl.entries.forEach((e) => {
       const canPick = voting && !e.own && (on.has(e) || left > 0); // 내 응답에는 공감할 수 없다

@@ -391,7 +391,7 @@
     const moving = queue.some((j) => MOVES.includes(j.kind));
     return () => (moving && view.slide.id !== seen.slide.id ? view : seen);
   };
-  const FLIPS = { hide: (v) => v.hidden, close: (v) => v.closed, reveal: (v) => v.shown + '|' + v.voting };
+  const FLIPS = { hide: (v) => v.hidden, close: (v) => v.closed + '|' + v.voting, reveal: (v) => v.shown + '|' + v.voting };
   const flipped = {}; // 저마다 마지막으로 바뀐 때
   function flip(kind, make, send) {
     if (!view || Date.now() - (flipped[kind] || 0) < TWICE_MS) return;
@@ -401,9 +401,14 @@
   const hasAnswer = (v) => !!v.slide.config.hasCorrect && v.slide.type !== 'quiz' && !v.votable;
   const answerShown = (v) => hasAnswer(v) && v.shown; // 정답을 보여 주는 동안에는 답을 받지 않는다
   const toggleHide = () => flip('hide', (v) => (POLL.includes(v.slide.type) ? ['hide', { on: !v.hidden, slide: v.slide.id }] : null));
-  const voteOver = (v) => v.voting === 2; // 공감 투표까지 끝난 주관식: 응답도 투표도 더 받지 않는다
-  const toggleClose = () => flip('close', (v) => (answerShown(v) || voteOver(v) ? null : ['close', { on: !v.closed, slide: v.slide.id }]));
-  const reveal = () => flip('reveal', (v) => ['reveal', hasAnswer(v) ? { on: !v.shown } : v.votable ? { on: v.voting !== 1 } : {}], (make, kind) => step(kind, make));
+  const voteOver = (v) => v.voting === 2; // 공감 투표까지 끝난 주관식: 응답도 투표도 더 받지 않는다. 마감을 풀면("다시 받기") 응답을 받던 때로 돌아간다
+  const isShut = (v) => (v.voting ? voteOver(v) : v.closed);
+  const toggleClose = () => flip('close', (v) => (answerShown(v) ? null : ['close', { on: !isShut(v), slide: v.slide.id }]));
+  const noVote = (v) => v.votable && v.voting !== 1 && !v.canVote; // 고를 의견이 없다
+  const reveal = () => {
+    if (view && noVote(view)) return toast('응답이 들어오면 공감 투표를 시작할 수 있어요', true);
+    return flip('reveal', (v) => ['reveal', hasAnswer(v) ? { on: !v.shown } : v.votable ? { on: v.voting !== 1 } : {}], (make, kind) => step(kind, make));
+  };
   const setTimer = (seconds) => {
     if (!view) return;
     const at = aim();
@@ -890,7 +895,7 @@
       return;
     }
     Viz.draw(viz, s, tally, {
-      fit: true, reveal: v.shown, collect: collecting, total: v.participants,
+      fit: true, reveal: v.shown, collect: collecting, total: v.participants, empty: v.voting ? '보여 드릴 응답이 없어요' : '', // 투표 중에는 새 응답을 받지 않는다: 들어온 것을 모두 가렸을 때
       onItem(card, it) {
         if (!testMode) bindHide(card, '이 응답을 화면에서 가릴까요?', () => it.text, () => command('hideResponse', { id: it.id }));
       },
@@ -930,16 +935,16 @@
       return { note: [top, v.tie ? TIE : ''].filter(Boolean).join(' · ') };
     }
     if (testMode) return { test: true, note: '' };
-    if (v.voting === 1) return { note: `공감 투표를 하고 있어요 · ${people_(v.voters || 0)} 투표` };
+    if (v.voting === 1) return { note: `공감 투표 중 · ${people_(v.voters || 0)} 투표` };
     if (v.voting === 2) return { note: `투표가 끝났어요 · ${people_(v.voters || 0)} 투표` };
-    if (!v.tally) return { note: v.closed || answerShown(v) ? '응답이 마감됐어요 · 결과는 곧 함께 봐요' : '결과는 잠시 뒤에 함께 봐요' };
-    if (memo.collect && memo.collect !== 'off') return { note: v.closed ? '응답이 마감됐어요' : '응답을 받고 있어요' };
-    const over = v.closed || answerShown(v);
-    let label = over ? '응답 · 마감' : '응답';
+    const hosted = memo.collect && memo.collect !== 'off'; // 진행자가 서 있다: 마감된 것은 그 말풍선이 말한다
+    if (!v.tally) return { note: !v.closed && !answerShown(v) ? '결과는 잠시 뒤에 함께 봐요' : hosted ? '결과는 곧 함께 봐요' : '응답이 마감됐어요' };
+    if (hosted) return { note: v.closed ? '응답이 마감됐어요' : '응답을 받고 있어요' };
     // 한 사람이 여럿 보낼 수 있는 유형은 그 수를 덧붙인다. 단어는 서로 다른 것만 센다(구름에 보이는 수와 같게)
-    if (t === 'wordcloud') label += ` · 단어 ${fmtNum(v.tally.distinct === undefined ? (v.tally.words || []).length : v.tally.distinct)}개`;
-    else if (t === 'open' && v.tally.total > v.answered && !viz.querySelector('.vz-open-more')) label += ` · 모두 ${fmtNum(v.tally.total)}개`; // 쪽이 나뉘면 쪽 번호 줄이 그 수를 말한다
-    return { note: '', meter: [v.answered, of, label] };
+    let more = '';
+    if (t === 'wordcloud') more = `· 단어 ${fmtNum(v.tally.distinct === undefined ? (v.tally.words || []).length : v.tally.distinct)}개`;
+    else if (t === 'open' && v.tally.total > v.answered && !viz.querySelector('.vz-open-more')) more = `· 모두 ${fmtNum(v.tally.total)}개`; // 쪽이 나뉘면 쪽 번호 줄이 그 수를 말한다
+    return { note: '', meter: [v.answered, of, v.closed || answerShown(v), more] };
   }
   function renderFoot(v) {
     const p = footPlan(v);
@@ -947,8 +952,8 @@
     if (!changed('foot', sig)) return;
     if (!ft) {
       ft = { test: el('span', { class: 'chip test' }, icon('flask', 18), '예시 응답 · 저장되지 않아요'), note: el('span', { class: 'chip st-note hidden' }), faces: el('span', { class: 'st-faces hidden' }),
-        fill: el('i'), of: document.createTextNode(''), n: el('b'), label: document.createTextNode(''), map: new Map() };
-      ft.text = el('span', { class: 'chip st-count' }, ft.of, ft.n, ft.label);
+        fill: el('i'), of: document.createTextNode(''), n: el('b'), shut: el('span', { text: '· 마감' }), more: el('span', { class: 'st-more' }), map: new Map() };
+      ft.text = el('span', { class: 'chip st-count' }, ft.of, ft.n, el('span', { class: 'st-word', text: '응답' }), ft.shut, ft.more);
       ft.meter = el('div', { class: 'st-meter hidden' }, ft.text, el('div', { class: 'st-track' }, ft.fill));
       put(status, ft.note, ft.faces, ft.meter);
     }
@@ -961,11 +966,25 @@
     show(ft.faces, faces.length > 0);
     show(ft.meter, !!p.meter);
     if (p.meter) {
-      const [n, of, label] = p.meter;
+      const [n, of, shut, more] = p.meter;
       ft.fill.style.width = `${of ? Math.min(100, (n / of) * 100) : 0}%`;
       setText(ft.of, v.participants ? `${people_(of)} 중 ` : '');
       setText(ft.n, people_(n));
-      setText(ft.label, ' ' + label);
+      show(ft.shut, !!shut);
+      setText(ft.more, more);
+      show(ft.more, !!more);
+    }
+    fitFoot();
+  }
+  // 사람이 많아 줄이 길어지면 덜 중요한 말부터 뺀다: 단어 수, 그다음 '응답'. 도구 모음 밑으로 들어가지 않는다
+  function fitFoot() {
+    if (!ft || ft.meter.classList.contains('hidden')) return;
+    const room = parseFloat(getComputedStyle(status).maxWidth) || Infinity;
+    const line = document.createRange();
+    line.selectNodeContents(ft.text);
+    for (const n of [0, 1, 2]) {
+      ft.meter.dataset.tight = n;
+      if (line.getBoundingClientRect().width <= room) return;
     }
   }
 
@@ -1573,8 +1592,8 @@
     const live = v.started;
     const go = nextLabel(v);
     const over = answerShown(v);
-    const done = over || voteOver(v);
-    const sig = [live, v.index, v.atEnd, go, s.id, v.hidden, v.closed, v.votable, v.voting, v.shown, !!v.deadline, lobbyOpen, qpanelOpen, testMode, v.qnaCount, v.pending, joinBar].join('|');
+    const shut = isShut(v);
+    const sig = [live, v.index, v.atEnd, go, s.id, v.hidden, v.closed, v.votable, v.voting, v.canVote, v.shown, !!v.deadline, lobbyOpen, qpanelOpen, testMode, v.qnaCount, v.pending, joinBar].join('|');
     if (memo.tools === sig || menuEl) return; // 메뉴가 열려 있으면 닫힌 뒤에 고친다(누르려던 항목이 사라지지 않게)
     memo.tools = sig;
     const goBtn = el('button', { class: 'st-go', type: 'button', id: live ? 'next-btn' : 'start-btn', title: v.atEnd ? '발표를 마치고 마무리 화면을 보여 줘요' : live ? '다음 (Space 또는 →)' : '시작하기 (Enter)', disabled: live && v.phase === 'ready' && s.type === 'quiz', onclick: (e) => { e.currentTarget.blur(); if (v.atEnd) endSession(); else next(); } }, go, icon(v.atEnd ? 'check' : 'arrowRight', 20));
@@ -1606,14 +1625,14 @@
       tool('tContent', '슬라이드', slideList, { title: '슬라이드 목록에서 골라 이동', minor: true }),
       sep(),
       tool(v.hidden ? 'eye' : 'eyeOff', v.hidden ? '결과 보기' : '결과 가리기', toggleHide, { disabled: !isPoll, on: v.hidden, title: (v.hidden ? '결과 보기' : '결과 가리기') + ' (H)' }),
-      tool(v.closed && !done ? 'unlock' : 'lock', done ? '마감됨' : v.closed ? '다시 받기' : '응답 마감', toggleClose, { disabled: !(isPoll || s.type === 'qna') || !!v.voting || done, on: v.closed || done, title: over ? '정답을 보여 주는 동안에는 응답을 받지 않아요' : done ? '공감 투표까지 끝나서 응답을 받지 않아요' : (v.closed ? '응답 다시 받기' : '응답 마감') + ' (C)' }),
-      v.votable ? tool('thumb', v.voting === 1 ? '투표 마감' : v.voting === 2 ? '투표 다시 열기' : '공감 투표 시작', reveal, { on: v.voting === 1, title: '공감 투표 (Enter)' }) : null,
+      tool(shut && !over ? 'unlock' : 'lock', over ? '마감됨' : shut ? '다시 받기' : '응답 마감', toggleClose, { disabled: !(isPoll || s.type === 'qna') || v.voting === 1 || over, on: shut || over, title: over ? '정답을 보여 주는 동안에는 응답을 받지 않아요' : (voteOver(v) ? '투표를 물리고 응답 다시 받기' : shut ? '응답 다시 받기' : '응답 마감') + ' (C)' }),
+      v.votable ? tool('thumb', v.voting === 1 ? '투표 마감' : v.voting === 2 ? '투표 다시 열기' : '공감 투표 시작', reveal, { on: v.voting === 1, disabled: noVote(v), title: noVote(v) ? '응답이 들어오면 시작할 수 있어요' : '공감 투표 (Enter)' }) : null,
       s.config.hasCorrect && s.type !== 'quiz' ? tool('check', v.shown ? '정답 가리기' : '정답 보기', reveal, { on: v.shown, title: v.shown ? '정답을 가리고 응답을 다시 받아요 (Enter)' : '정답을 보여 주고 응답을 마감해요 (Enter)' }) : null,
       tool('timer', '타이머', (e) => popMenu(e.currentTarget, [
         ...[[10, '10초'], [30, '30초'], [60, '1분'], [120, '2분'], [180, '3분'], [300, '5분']].map(([sec, label]) => ({ label: `${label} 더하기`, icon: 'timer', onclick: () => setTimer(sec) })),
         '-',
         { label: '타이머 끄기', icon: 'x', onclick: () => setTimer(0) },
-      ]), { disabled: !isPoll || done, on: !!v.deadline && isPoll, title: '타이머 (1~5: 분, 8: 30초, 9: 10초, 0: 끄기)' }),
+      ]), { disabled: !isPoll || over || voteOver(v), on: !!v.deadline && isPoll, title: '타이머 (1~5: 분, 8: 30초, 9: 10초, 0: 끄기)' }),
       sep(),
       tool('qr', '참여 안내', () => toggleLobby(), { on: lobbyOpen, title: '참여 안내 (I)' }),
       tool('chat', '질문', () => toggleQ(), { on: qpanelOpen, title: '질문 목록 (Q)', badge: v.pending ? '!' : v.qnaCount ? String(v.qnaCount) : '' }),
@@ -1624,6 +1643,7 @@
   // 아랫줄의 왼쪽·오른쪽 묶음이 도구 모음 밑으로 들어가지 않게, 도구가 차지하는 폭을 슬라이드에 알린다
   function syncLane() {
     slideEl.style.setProperty('--tools-w', tools.offsetWidth + 'px');
+    fitFoot();
   }
   // 슬라이드 목록에서 골라 바로 이동한다.
   async function slideList(e) {
@@ -1650,6 +1670,8 @@
     }
   }
   async function pairRemote() {
+    // 새 QR을 만드는 순간 앞서 연결한 휴대폰은 끊긴다: 쓰고 있던 리모컨이 창을 열어 본 것만으로 끊기지 않게 먼저 묻는다
+    if (view.remote === 'paired' && !(await confirmBox('다른 휴대폰을 연결할까요?', '지금 리모컨으로 쓰는 휴대폰이 있어요. 새 QR을 만들면 그 휴대폰은 바로 끊겨요.', '새 QR 만들기'))) return undefined;
     let r;
     try {
       r = await api('POST', `/api/host/sessions/${sid}/remote-key`, {});

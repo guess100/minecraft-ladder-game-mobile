@@ -645,6 +645,8 @@ const PARTS = {
     t.step = '주관식';
     await key('Space');
     await slideIs('주관식');
+    await host.keyboard.press('Enter'); // 아직 아무도 답하지 않았다: 고를 의견이 없으면 공감 투표를 시작하지 않는다(응답만 막힌다)
+    await host.waitForSelector('.toast:has-text("응답이 들어오면 공감 투표를 시작할 수 있어요")');
     for (const [p, t] of [[a, '회의 시간을 절반으로 줄이면 좋겠습니다'], [b, '<img src=x onerror=alert(1)> 문서화를 더 잘하고 싶어요'], [c, '재택 근무일을 유연하게']]) {
       await p.fill('textarea', t);
       await submit(p);
@@ -655,6 +657,21 @@ const PARTS = {
     const cardFont = () => host.evaluate(() => parseFloat(getComputedStyle(document.querySelector('.st-viz .vz-card > span')).fontSize) / (innerWidth / 177.78));
     const fontOpen = await cardFont();
     assert.ok(fontOpen > 5, `응답이 셋뿐이면 글자가 크다 (${fontOpen.toFixed(1)}u)`);
+    // 아랫줄의 글은 도구 모음 밑으로 들어가지 않는다: 창이 좁고 도구가 가장 많은 이 슬라이드에서 잰다
+    const laneOk = async (when) => {
+      const was = host.viewportSize();
+      await host.setViewportSize({ width: 1280, height: 720 });
+      await host.waitForTimeout(450);
+      const gap = await host.evaluate(() => {
+        const box = (n) => { const r = document.createRange(); r.selectNodeContents(n); return r.getBoundingClientRect(); };
+        const bar = document.querySelector('.st-tools').getBoundingClientRect();
+        return [bar.left - box(document.querySelector('.st-prog')).right, box(document.querySelector('.st-status')).left - bar.right];
+      });
+      assert.ok(Math.min(...gap) >= 8, `${when}: 도구 모음과 떨어져 있다 ${gap.map(Math.round)}`);
+      await host.setViewportSize(was);
+      await host.waitForTimeout(450);
+    };
+    await laneOk('응답을 모을 때');
     // 공감 투표: Enter로 시작 → 서로의 응답에 공감 → Enter로 마감
     await a.waitForSelector('text=공감 투표가 시작돼요');
     await key('Enter');
@@ -676,6 +693,7 @@ const PARTS = {
       return cards.length === 3 && /재택/.test(cards[0].textContent) && cards[0].querySelector('.vz-cvotes').lastChild.textContent === '2';
     });
     await host.waitForSelector('.chip:has-text("3명 투표")');
+    await laneOk('투표 중');
     await shot(host, '19c-open-voting', 700);
     assert.ok(Math.abs(await cardFont() - fontOpen) < 0.1, '공감 투표를 시작해도 응답 글자가 작아지지 않는다');
     await key('Enter'); // 투표 마감
@@ -683,6 +701,18 @@ const PARTS = {
     await a.waitForSelector('.vote-item.top');
     assert.match(await a.textContent('.vote-item.top'), /재택 근무일/);
     await shot(a, '19d-player-vote-result');
+    // 너무 일찍 시작한 투표: 마감을 풀면 응답을 받던 때로 돌아가고, 받은 공감은 남는다
+    await waitHost(() => /다시 받기/.test(document.querySelector('.st-tools').textContent));
+    await host.waitForTimeout(700); // 방금 바뀐 단추를 모르고 누른 것은 흘려보낸다
+    await key('c');
+    await a.waitForSelector('text=응답 고치기');
+    assert.equal(await a.locator('.vote-item').count(), 0);
+    await host.waitForTimeout(700);
+    await key('Enter');
+    await a.waitForFunction(() => document.querySelectorAll('.vote-item.on').length === 2);
+    await host.waitForTimeout(700);
+    await key('Enter');
+    await a.waitForSelector('text=투표가 끝났어요');
 
     // ================= 척도 =================
     t.step = '척도';
@@ -1292,6 +1322,15 @@ const PARTS = {
     await thief.goto(pairUrl);
     await thief.waitForSelector('text=리모컨을 연결하지 못했어요');
     await thiefCtx.close();
+    // 연결된 뒤에 이 창을 다시 열어 본 것만으로 쓰던 리모컨이 끊기지 않는다: 먼저 묻는다
+    await host.mouse.move(320, 780);
+    await host.click('.tool:has-text("더 보기")');
+    await host.click('.menu-item:has-text("휴대폰 리모컨 연결")');
+    await host.waitForSelector('.modal-body:has-text("다른 휴대폰을 연결할까요?"), .modal:has-text("다른 휴대폰을 연결할까요?")');
+    await shot(host, '56e-remote-again', 200);
+    await host.click('.modal-foot .btn:has-text("취소")');
+    await rm2.waitForTimeout(1500);
+    await rm2.waitForSelector('text=리모컨 연결됨');
     assert.equal(await rm2.locator('.btn.primary:visible').count(), 1, '리모컨의 으뜸 버튼은 다음 하나뿐이다');
     await rm2.click('.mod-row .mod-ok'); // 리모컨에서 승인
     await host.waitForSelector('.qpanel .vz-qrow');
@@ -1508,7 +1547,7 @@ const PARTS = {
     await rm.route('**/view?*', async (r) => { await new Promise((ok) => setTimeout(ok, 1500)); await r.continue().catch(() => {}); }); // 리모컨은 아직 모른다
     await rm.waitForTimeout(1100);
     await host.keyboard.press('Enter');
-    await host.waitForSelector('text=공감 투표를 하고 있어요');
+    await host.waitForSelector('text=공감 투표 중 ·');
     assert.equal(await host.locator('.vz-note:visible, .vz-card:visible, .vz-open :text("의견 1")').first().isVisible(), true, '고르고 있는 의견이 큰 화면에도 보인다');
     await rm.click('.rm-step .btn');
     await rm.waitForTimeout(400);

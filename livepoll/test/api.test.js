@@ -983,6 +983,43 @@ test('주관식 응답에 공감 투표: 모으기 → 투표 → 마감', async
   closeAll(a, b, c);
 });
 
+test('공감 투표: 고를 의견이 있어야 시작하고, 너무 일찍 시작했으면 응답을 다시 받을 수 있다', async () => {
+  const s = await makeSession([{ type: 'open', question: '아이디어를 적어 주세요', config: { vote: true, votes: 2 } }]);
+  const a = await player(s.code, 841, '하나');
+  const b = await player(s.code, 842, '두리');
+  const c = await player(s.code, 843, '세찌');
+  // 아직 아무도 답하지 않았다: Enter를 눌러도 응답을 막지 않는다
+  let v = (await cmd(s.id, { type: 'reveal', on: true })).json;
+  assert.deepEqual([v.voting, v.canVote, v.accepting], [0, false, true]);
+  await a.answer('회의 줄이기');
+  await b.answer('문서 정리');
+  v = (await view(s.id)).json;
+  assert.equal(v.canVote, true);
+  const ids = Object.fromEntries(v.tally.items.map((x) => [x.text, x.id]));
+  // 들어온 것을 모두 가렸을 때도 고를 것이 없다
+  for (const id of Object.values(ids)) await cmd(s.id, { type: 'hideResponse', id });
+  assert.equal((await cmd(s.id, { type: 'reveal', on: true })).json.voting, 0, '보이는 의견이 없으면 시작하지 않는다');
+  for (const id of Object.values(ids)) await cmd(s.id, { type: 'hideResponse', id, hidden: false });
+  assert.equal((await cmd(s.id, { type: 'reveal', on: true })).json.voting, 1);
+  await b.next((m) => m.type === 'state' && m.slide.voting === 1);
+  b.send({ t: 'vote', slideId: b.state.slide.id, id: ids['회의 줄이기'] });
+  await b.next((m) => m.type === 'state' && m.slide.entries && m.slide.entries.some((e) => e.voted));
+  // 투표 중에 늦게 닿은 "다시 받기"는 흘려보낸다
+  assert.equal((await cmd(s.id, { type: 'close', on: false })).json.voting, 1);
+  v = (await cmd(s.id, { type: 'close', on: true })).json;
+  assert.deepEqual([v.voting, v.accepting], [2, false]);
+  assert.equal((await cmd(s.id, { type: 'close', on: true })).json.voting, 2, '두 번 눌러도 그대로다');
+  // 마감을 풀면 응답을 받던 때로 돌아간다: 들어온 응답도, 받은 공감도 그대로다
+  v = (await cmd(s.id, { type: 'close', on: false })).json;
+  assert.deepEqual([v.voting, v.accepting, v.closed, v.answered], [0, true, false, 2]);
+  assert.equal((await c.next((m) => m.type === 'state' && m.slide.open && m.slide.voting === 0)).slide.mine, null);
+  assert.equal((await c.answer('자동화')).type, 'ack', '늦은 사람도 답할 수 있다');
+  v = (await cmd(s.id, { type: 'reveal', on: true })).json;
+  assert.deepEqual(v.tally.items.map((x) => [x.text, x.votes]), [['회의 줄이기', 1], ['문서 정리', 0], ['자동화', 0]]);
+  await cmd(s.id, { type: 'end' });
+  closeAll(a, b, c);
+});
+
 test('휴대폰 리모컨: QR 연결 코드는 한 번만 쓸 수 있고, 연결된 기기만 조작한다', async () => {
   const s = await makeSession([{ type: 'choice', question: '리모컨', config: { options: ['가', '나'] } }, { type: 'content', question: '끝', config: {} }]);
   const anon = { cookie: false };
@@ -1619,6 +1656,8 @@ test('가려 둔 결과는 정답을 공개하거나 공감 투표를 시작하�
   v = (await cmd(s.id, { type: 'reveal', on: true })).json;
   assert.equal(v.shown, true, '정답 공개를 두 기기에서 함께 눌러도 도로 가려지지 않는다');
   await next(s.id);
+  await a.next((m) => m.type === 'state' && m.slide && m.slide.question === '의견');
+  await a.answer('회의를 줄여요');
   await cmd(s.id, { type: 'hide', on: true });
   v = (await cmd(s.id, { type: 'reveal', on: true })).json;
   assert.deepEqual([v.voting, v.hidden], [1, false], '휴대폰에서 고르는 의견을 큰 화면에서도 읽을 수 있다');

@@ -1255,7 +1255,7 @@
       }
     };
 
-    setEmpty(grid, !all.length, '응답이 들어오면 여기에 나타나요'); // 글자 크기를 고르기 전에 치운다(남아 있으면 그 높이만큼 글자가 작아진다)
+    setEmpty(grid, !all.length, o.empty || '응답이 들어오면 여기에 나타나요'); // 글자 크기를 고르기 전에 치운다(남아 있으면 그 높이만큼 글자가 작아진다)
     flip([...v.map.values()], () => {
       if (!cx.fit) {
         paint(ids);
@@ -1386,7 +1386,7 @@
       const it = v.items[v.at];
       const changed = v.shownId !== (it ? it.id : null);
       v.shownId = it ? it.id : null;
-      setText(v.text, it ? it.text : '응답이 들어오면 여기에 나타나요');
+      setText(v.text, it ? it.text : o.empty || '응답이 들어오면 여기에 나타나요');
       v.text.className = 'vz-spot-text' + (it ? '' : ' vz-empty-text');
       // 글이 들어가는 가장 큰 단계
       for (const s of ['a', 'b', 'c', 'd']) {

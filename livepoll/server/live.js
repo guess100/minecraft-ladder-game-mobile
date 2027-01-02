@@ -155,6 +155,11 @@ class LiveSession {
   votingOf(slide) {
     return this.votable(slide) ? (this.state.voting || {})[slide.id] || 0 : 0;
   }
+  // 공감을 줄 의견이 하나라도 있는가(가린 것은 세지 않는다)
+  canVote(slide) {
+    for (const r of this.bucket(slide.id).values()) for (const e of r.value) if (!e.h) return true;
+    return false;
+  }
   // 투표형 슬라이드의 정답이 지금 화면에 공개돼 있는가
   answerShown(slide) {
     return this.isPoll(slide) && !!this.state.shown[slide.id] && T.hasCorrect(slide);
@@ -365,7 +370,7 @@ class LiveSession {
           st.voting = st.voting || {};
           const going = st.voting[slide.id] === 1;
           const on = typeof cmd.on === 'boolean' ? cmd.on : !going;
-          if (on === going) break;
+          if (on === going || (on && !this.canVote(slide))) break; // 고를 의견이 하나도 없으면 시작하지 않는다: 응답도 투표도 못 하는 화면이 된다
           st.voting[slide.id] = on ? 1 : 2;
           if (on) delete st.hidden[slide.id]; // 휴대폰에서 고르고 있는 의견을 큰 화면에서도 읽을 수 있게 가린 것을 푼다
           st.deadline = 0;
@@ -381,10 +386,15 @@ class LiveSession {
       case 'close': // 응답 닫기/다시 열기
         if (!st.started) break;
         if (this.votingOf(slide) === 1) {
+          if (cmd.on === false) break; // "다시 받기"는 투표가 끝난 모습에서 누른다: 그새 다른 기기에서 투표를 다시 열었다
           st.voting[slide.id] = 2; // 투표 중에 닫으면 투표가 마감된다
           st.deadline = 0;
           st.timerMs = 0;
           this.armTimer();
+        } else if (this.votingOf(slide) === 2) {
+          if (cmd.on === true) break;
+          delete st.voting[slide.id]; // 너무 일찍 시작한 투표를 물리고 응답을 다시 받는다. 그때까지 받은 공감은 남는다
+          delete st.closed[slide.id];
         } else if (slide.type === 'qna' && this.settings.qna === 'all') {
           st.qnaClosed = typeof cmd.on === 'boolean' ? cmd.on : !st.qnaClosed;
         } else if (this.isPoll(slide) || slide.type === 'qna') {
@@ -1061,6 +1071,7 @@ class LiveSession {
     if (this.votable(slide)) {
       out.votable = true;
       out.voting = this.votingOf(slide);
+      out.canVote = this.canVote(slide);
       if (out.voting) {
         const voters = new Set();
         for (const r of b.values()) for (const e of r.value) for (const x of e.v || []) voters.add(x);

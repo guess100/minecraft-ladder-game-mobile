@@ -74,11 +74,12 @@ body.present { --pu: min(1vh, .5625vw); --tb-h: max(48px, calc(var(--pu) * 6)); 
 .st-qcount b { font-weight: 400; }
 .st-qcount.is-new { animation: st-pop 420ms var(--ease-spring); }
 .st-status { display: flex; align-items: center; justify-content: flex-end; gap: calc(var(--u) * 2); min-width: 0; text-align: right; }
-.st .st-note { display: block; white-space: normal; text-wrap: balance; line-height: 1.25; }
-.st-note.hidden { display: none; }
+.st .chip.st-note { display: block; white-space: normal; text-wrap: balance; line-height: 1.25; } /* 아래의 .st .chip보다 세야 한다: 칸보다 긴 말은 도구 모음 밑으로 들어가지 않고 줄을 바꾼다 */
+.st .chip.st-note.hidden { display: none; }
 .st-meter { display: flex; flex-direction: column; align-items: stretch; gap: calc(var(--u) * .8); min-width: calc(var(--u) * 26); }
 .st-meter .st-track { width: 100%; height: calc(var(--u) * 1.3); }
 .st-meter .chip { justify-content: flex-end; line-height: 1.1; }
+.st-meter[data-tight="1"] .st-more, .st-meter[data-tight="2"] :is(.st-more, .st-word) { display: none; }
 .st-track { flex: none; width: calc(var(--u) * 26); height: calc(var(--u) * 2); border-radius: 99px; background: var(--st-sunken); overflow: hidden; }
 .st-track > i { display: block; height: 100%; min-width: 0; border-radius: 99px; background: var(--st-ink); transition: width var(--t-data) var(--ease-out); }
 .st-track.big { width: calc(var(--u) * 40); height: calc(var(--u) * 2.6); }
