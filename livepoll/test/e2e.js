@@ -1360,6 +1360,7 @@ const PARTS = {
     const vote = (question, more) => ({ type: 'choice', question, config: { options: ['가', '나'], ...more } });
     const pres = await hostApi('POST', '/api/presentations', { title: '섞어 쓰기', settings: { theme: 'paper', qna: 'all' }, slides: [
       vote('하나'), vote('둘'), { type: 'quiz', question: '셋', config: { mode: 'select', options: ['가', '나', '다'], correct: [0], seconds: 30 } }, vote('넷'), vote('다섯'),
+      vote('여섯', { correct: [0], hideStart: true }), { type: 'open', question: '일곱', config: { vote: true, votes: 1, hideStart: true } },
     ] });
     const run = await hostApi('POST', `/api/presentations/${pres.id}/sessions`, {});
     const order = (type, extra) => hostApi('POST', `/api/host/sessions/${run.id}/command`, { type, ...extra });
@@ -1429,6 +1430,15 @@ const PARTS = {
     await host.waitForSelector('.st-spot', { state: 'detached' });
     assert.notEqual((await now()).phase, 'wait');
 
+    t.step = '보기가 막 열린 줄 모르고 한 번 더 누른 Enter';
+    await host.waitForSelector('.st-main[data-phase=open]');
+    await host.keyboard.press('Enter');
+    await host.waitForTimeout(500);
+    assert.equal((await now()).phase, 'open', '아무도 답하기 전에 정답이 나오지 않는다');
+    await host.waitForTimeout(600);
+    await host.keyboard.press('Enter');
+    await host.waitForSelector('.st-main[data-phase=result]');
+
     t.step = '느린 회선에서 리모컨을 이어 누르기';
     await order('goto', { index: 3 });
     await rm.waitForSelector('.rm-meta:has-text("넷")');
@@ -1444,7 +1454,66 @@ const PARTS = {
     assert.deepEqual([v.index, v.hidden], [4, true]);
     await rm.unroute('**/command?*');
 
+    t.step = '켜고 끄는 단추를 두 번 누르기';
+    await host.waitForSelector('.st-q:has-text("다섯")');
+    await host.waitForSelector('text=결과는 잠시 뒤에 함께 봐요'); // 리모컨에서 가린 것이 큰 화면에 닿았다
+    await host.waitForTimeout(400);
+    await host.keyboard.press('h');
+    await host.keyboard.press('h');
+    await rm.waitForSelector('.rm-tool:has-text("결과 보는 중")');
+    await host.waitForTimeout(400);
+    assert.equal((await now()).hidden, false, '큰 화면: 두 번 눌려도 한 번만 바뀐다');
+    await rm.dblclick('.rm-tool >> nth=0');
+    await rm.waitForTimeout(600);
+    assert.equal((await now()).hidden, true, '리모컨: 두 번 눌려도 한 번만 바뀐다');
+
+    t.step = '가려 둔 결과: 정답을 공개하거나 공감 투표를 시작하면 함께 보인다';
+    await order('goto', { index: 5 });
+    await host.waitForSelector('.st-q:has-text("여섯")');
+    for (let i = 0; i < 3; i++) await answer(i, [0]);
+    await host.waitForSelector('.st-bubble:has-text("하나를 골라 주세요")');
+    await host.keyboard.press('t'); // 예시 응답을 켜 둔 채
+    await host.waitForSelector('text=예시 응답 · 저장되지 않아요');
+    await rm.waitForSelector('.rm-meta:has-text("여섯")');
+    await rm.click('.rm-step .btn');
+    await host.waitForSelector('.vz-badge:visible');
+    assert.equal(await host.locator('text=예시 응답 · 저장되지 않아요').count(), 0, '진짜 정답을 보여 줄 때는 지어낸 응답이 남지 않는다');
+    await order('goto', { index: 6 });
+    await host.waitForSelector('.st-q:has-text("일곱")');
+    for (let i = 0; i < 3; i++) await answer(i, `의견 ${i + 1}`);
+    await rm.waitForSelector('.rm-step .btn:has-text("투표 시작")');
+    await rm.waitForTimeout(500);
+    await rm.route('**/view?*', async (r) => { await new Promise((ok) => setTimeout(ok, 1500)); await r.continue().catch(() => {}); }); // 리모컨은 아직 모른다
+    await rm.waitForTimeout(1100);
+    await host.keyboard.press('Enter');
+    await host.waitForSelector('text=공감 투표를 하고 있어요');
+    assert.equal(await host.locator('.vz-note:visible, .vz-card:visible, .vz-open :text("의견 1")').first().isVisible(), true, '고르고 있는 의견이 큰 화면에도 보인다');
+    await rm.click('.rm-step .btn');
+    await rm.waitForTimeout(400);
+    assert.equal((await now()).voting, 1, '둘이 함께 시작해도 투표가 바로 끝나지 않는다');
+    await rm.unroute('**/view?*');
+
+    t.step = '덮개 위로 크게 띄운 질문, 번갈아 열리는 참여 안내와 질문 목록';
+    await host.keyboard.press('i');
+    await host.waitForSelector('.st-joinover');
+    await order('qna', { id: q, action: 'highlight', on: true });
+    await host.waitForSelector('.st-spot');
+    await host.waitForSelector('.st-joinover', { state: 'hidden' });
+    await host.keyboard.press('i');
+    await host.waitForSelector('.st-joinover');
+    await host.keyboard.press('q');
+    await host.waitForSelector('.qpanel');
+    await host.waitForSelector('.st-joinover', { state: 'hidden' });
+    await host.keyboard.press('q');
+    await host.keyboard.press('k');
+    await host.waitForSelector('.keys');
+    await host.keyboard.press('ArrowLeft');
+    await host.waitForSelector('.keys', { state: 'detached' });
+    await host.waitForTimeout(400);
+    assert.equal((await now()).index, 6, '단축키 목록만 닫히고 슬라이드는 그대로다');
+
     t.step = '창을 띄워 둔 사이 리모컨에서 마치기';
+    await order('goto', { index: 4 });
     await host.waitForSelector('.st-q:has-text("다섯")');
     await host.keyboard.press('q');
     await more();

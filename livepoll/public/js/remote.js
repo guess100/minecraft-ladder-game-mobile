@@ -149,9 +149,27 @@
   const stepLabel = el('span');
   const stepBtn = el('button', { class: 'btn block', type: 'button' }, el('span', { class: 'ic' }), stepLabel);
   const step = el('div', { class: 'rm-step hidden' }, stepBtn);
-  // 켜고 끄는 일은 "켜라/꺼라"로 보낸다: 두 번 가도 같다. 슬라이드 번호(slide)를 함께 보내 그새 넘어간 다른 슬라이드에는 닿지 않게 한다
-  const tResult = makeTool(() => command('hide', (v) => ({ on: !v.hidden, slide: v.slide.id })));
-  const tClose = makeTool(() => command('close', (v) => ({ on: v.voting === 1 || !v.closed, slide: v.slide.id })));
+  // 켜고 끄는 일은 누를 때 보이던 글대로 "켜라/꺼라"로 보낸다: 두 번 눌리거나 반응이 늦어 한 번 더 눌러도 제자리로 돌아오지 않는다.
+  // 방금 글이 바뀐 줄 모르고 누른 것(큰 화면에서 막 바꿨다)도 흘려보낸다.
+  // 누른 것은 보던 슬라이드(slide)의 것이다: 그새 큰 화면에서 넘어갔으면 서버가 흘려보낸다. 앞서 내가 누른 '다음'이 가는 중이었을 때만 넘어간 슬라이드의 것으로 본다
+  const aim = () => {
+    const seen = view;
+    const moving = moves > 0;
+    return (v) => (moving && v.slide.id !== seen.slide.id ? v : seen);
+  };
+  const FLIPS = { hide: (v) => v.hidden, close: (v) => v.closed, reveal: (v) => v.shown + '|' + v.voting };
+  const flipped = {}; // 저마다 마지막으로 바뀐 때
+  const flip = (kind, want) => () => {
+    if (!view || Date.now() - (flipped[kind] || 0) < TWICE_MS) return undefined;
+    const at = aim();
+    return command(kind, (v) => ({ on: want(at(v)), slide: at(v).slide.id }));
+  };
+  const addTime = (seconds) => { // 0이면 끈다
+    const at = aim();
+    return command('timer', (v) => ({ seconds, slide: at(v).slide.id }));
+  };
+  const tResult = makeTool(flip('hide', (v) => !v.hidden));
+  const tClose = makeTool(flip('close', (v) => v.voting === 1 || !v.closed));
   const tTimer = makeTool(() => openTimer(), { sheet: true });
   const tQna = makeTool(() => openQna(), { sheet: true });
   const tools = el('div', { class: 'rm-tools' }, tResult, tClose, tTimer, tQna);
@@ -204,6 +222,7 @@
         }
       }
     }
+    if (view && r.slide && view.slide.id === r.slide.id) for (const k of Object.keys(FLIPS)) if (FLIPS[k](view) !== FLIPS[k](r)) flipped[k] = Date.now();
     view = r;
     version = r.v;
     if (r.readyMs !== undefined) r.readyAt = Date.now() + r.readyMs;
@@ -268,12 +287,15 @@
   const STEPS = ['next', 'prev', 'reveal'];
   let line = Promise.resolve();
   let waiting = 0;
+  let moves = 0; // 그 가운데 슬라이드를 옮기는 것
   let lostAt = 0; // 못 보낸 것이 있으면 그 뒤에 줄 서 있던 것도 함께 버린다
   function command(type, extra) {
     if (ended || !view || waiting >= 6) return Promise.resolve(false);
     const seen = spot(view);
     const mine = lostAt;
+    const moving = ['next', 'prev', 'goto'].includes(type) ? 1 : 0;
     waiting++;
+    moves += moving;
     line = line.then(async () => {
       try {
         // 넘기는 조작은 누른 장면의 것이다: 앞의 것으로 퀴즈가 나왔으면 보내지 않는다(아직 못 본 문제가 시작되지 않게).
@@ -281,7 +303,10 @@
         const step = STEPS.includes(type);
         if (ended || mine !== lostAt || (step && spot(view) !== seen && view.slide.type === 'quiz')) return false;
         const more = typeof extra === 'function' ? extra(view) : extra;
-        apply(await call('POST', `/api/host/sessions/${SID}/command?peek=1&pk=${encodeURIComponent(pk)}`, Object.assign({ type, from: step ? spot(view) : undefined }, more)));
+        const cmd = Object.assign({ type, from: step ? spot(view) : undefined }, more);
+        const r = await call('POST', `/api/host/sessions/${SID}/command?peek=1&pk=${encodeURIComponent(pk)}`, cmd);
+        apply(r);
+        LP.passedBy(cmd, r);
         return true;
       } catch (e) {
         lostAt++;
@@ -289,6 +314,7 @@
         return false;
       } finally {
         waiting--;
+        moves -= moving;
       }
     });
     return line;
@@ -400,8 +426,8 @@
   function openTimer() {
     if (open.timer) return;
     const now = el('p', { class: 'rm-timer-now' });
-    const grid = el('div', { class: 'rm-times' }, TIMES.map(([sec, label]) => el('button', { class: 'btn', type: 'button', onclick: () => command('timer', (v) => ({ seconds: sec, slide: v.slide.id })) }, label)));
-    const stop = el('button', { class: 'btn quiet block', type: 'button', onclick: async () => { if (await command('timer', (v) => ({ seconds: 0, slide: v.slide.id }))) s.close(); } }, icon('x', 18), '타이머 끄기');
+    const grid = el('div', { class: 'rm-times' }, TIMES.map(([sec, label]) => el('button', { class: 'btn', type: 'button', onclick: () => addTime(sec) }, label)));
+    const stop = el('button', { class: 'btn quiet block', type: 'button', onclick: async () => { if (await addTime(0)) s.close(); } }, icon('x', 18), '타이머 끄기');
     const s = openSheet('타이머', [now, grid, stop], { onClose: () => (open.timer = null) });
     s.update = () => {
       if (!canTime(view)) return s.close(); // 시트를 연 채 큰 화면에서 퀴즈로 넘겼다: 여기 있는 단추는 아무 일도 하지 않는다
@@ -660,7 +686,7 @@
       hint = remain() > 0 ? `${fmtNum(v.answered)}명이 답했어요` : '시간이 끝났어요';
     } else if (v.boardNext) {
       label = v.finalNext ? '최종 순위 보기' : '순위 보기';
-      hint = v.finalNext ? '1등부터 시상대에 세워요' : '지금까지의 점수를 보여 줘요';
+      hint = v.finalNext ? '1위는 맨 마지막에 나와요' : '지금까지의 점수를 보여 줘요';
     } else if (v.atEnd) {
       label = '발표 마치기';
       hint = '마지막 슬라이드예요';
@@ -691,7 +717,7 @@
     if (ok) buzz();
     return undefined;
   };
-  stepBtn.onclick = () => command('reveal', (v) => (v.votable ? null : { on: !v.shown }));
+  stepBtn.onclick = flip('reveal', (v) => (v.votable ? v.voting !== 1 : !v.shown));
   btnList.onclick = openSlides;
   btnMore.onclick = openMore;
   cover.onclick = openPeek;

@@ -519,7 +519,7 @@
 .vz-board.has-long .vz-brow.is-first .vz-bname { font-size: var(--st-label); }
 .vz-brow::before { content: ""; position: absolute; left: 0; right: 0; top: calc(var(--u) * -.7 - var(--st-key-w)); height: var(--st-key-w); background: var(--st-line); transition: opacity var(--t-base); }
 .vz-brow.is-top::before, .vz-brow.is-first::before, .vz-brow.is-second::before { opacity: 0; }
-.vz-brank { flex: none; width: calc(var(--u) * 6); text-align: center; font-size: var(--st-h); line-height: 1; }
+.vz-brank { flex: none; display: flex; justify-content: center; width: calc(var(--u) * 6); font-size: calc(var(--st-h) * min(1, 1.7 / var(--d, 1))); line-height: 1; white-space: nowrap; }
 .vz-bava { width: calc(var(--u) * 8 * var(--k, 1)); height: calc(var(--u) * 8 * var(--k, 1)); transition: width var(--t-base) var(--ease-out), height var(--t-base) var(--ease-out), box-shadow var(--t-base); }
 .vz-bname { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .vz-bmove { flex: none; display: flex; align-items: center; gap: calc(var(--u) * .6); min-width: calc(var(--u) * 8); font-size: var(--st-body); color: var(--st-ink-2); transition: opacity var(--t-base); }

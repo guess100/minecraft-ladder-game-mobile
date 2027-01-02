@@ -334,7 +334,7 @@ body.present:has(.st.with-q) .toast-wrap { right: var(--qw); }
 .qpanel-list .vz-qrow { flex-wrap: wrap; gap: 10px 8px; padding: max(14px, calc(var(--pu) * 1.8)) 0; cursor: default; }
 .qpanel-list .vz-qrow:first-child { border-top: 0; }
 .qpanel-list .vz-qtext { order: -1; flex: 1 0 100%; line-height: 1.4; }
-.qpanel-list .vz-qextra { margin-left: auto; }
+.qpanel-list .vz-qextra { flex: 0 1 auto; margin-left: auto; }   /* 좁은 창에서는 단추를 두 줄로 놓는다 */
 .qpanel-list .vz-qextra .btn { padding: 0 10px; }
 
 /* 크게 보기(Q&A가 아닌 슬라이드): 질문 한 장이 슬라이드 위에 뜬다 */

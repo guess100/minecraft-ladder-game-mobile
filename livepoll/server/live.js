@@ -159,6 +159,10 @@ class LiveSession {
   answerShown(slide) {
     return this.isPoll(slide) && !!this.state.shown[slide.id] && T.hasCorrect(slide);
   }
+  // 휴대폰에 결과를 보내지 않아야 하는 슬라이드인지. "결과를 가린 채 시작"은 발표자가 아직 들르지 않은 슬라이드에도 통한다(각자 속도로 먼저 온 사람)
+  isHidden(slide) {
+    return !!this.state.hidden[slide.id] || (!!slide.config.hideStart && !(this.state.seen || {})[slide.id]);
+  }
   isRevealed(slide) {
     return slide.type === 'quiz' ? this.state.revealed.includes(slide.id) : !!this.state.shown[slide.id];
   }
@@ -298,6 +302,7 @@ class LiveSession {
       if (st.phase === 'open') return this.revealQuiz();
       if (st.phase === 'result' && this.boardAfter(slide)) {
         st.phase = 'board';
+        st.boardAt = Date.now();
         st.highlight = null;
         return undefined;
       }
@@ -336,7 +341,12 @@ class LiveSession {
         if (st.started && st.index > 0) this.gotoSlide(st.index - 1);
         break;
       case 'goto':
-        this.gotoSlide(cmd.index);
+        // 이미 떠 있는 슬라이드를 목록에서 다시 골랐다("지금" 줄): 받던 답도 남은 시간도 그대로 둔다.
+        // 순위표에서만 정답 장면으로 돌아간다
+        if (st.started && cmd.index === st.index) {
+          st.highlight = null;
+          if (st.phase === 'board') st.phase = 'result';
+        } else this.gotoSlide(cmd.index);
         break;
       case 'reveal': // Enter: 퀴즈 시작·정답 공개, 투표형은 정답 표시 켜고 끄기
         st.highlight = null; // 정답이나 투표가 크게 띄운 질문 뒤에서 나오지 않게
@@ -346,12 +356,18 @@ class LiveSession {
           else if (st.phase === 'open') this.revealQuiz();
         } else if (this.votable(slide)) {
           // 주관식: Enter로 공감 투표를 시작하고, 다시 누르면 마감한다.
+          // on이 있으면 켜라/꺼라: PC와 리모컨이 거의 함께 눌렀을 때 막 시작한 투표가 바로 끝나지 않는다
           st.voting = st.voting || {};
-          st.voting[slide.id] = st.voting[slide.id] === 1 ? 2 : 1;
+          const going = st.voting[slide.id] === 1;
+          const on = typeof cmd.on === 'boolean' ? cmd.on : !going;
+          if (on === going) break;
+          st.voting[slide.id] = on ? 1 : 2;
+          if (on) delete st.hidden[slide.id]; // 휴대폰에서 고르고 있는 의견을 큰 화면에서도 읽을 수 있게 가린 것을 푼다
           st.deadline = 0;
           st.timerMs = 0;
           this.armTimer();
         } else if (T.hasCorrect(slide) && toggle(st.shown, cmd.on)) {
+          delete st.hidden[slide.id]; // 휴대폰이 맞았는지 틀렸는지 말하는데 큰 화면만 가려져 있으면 안 된다
           st.deadline = 0;
           st.timerMs = 0;
           this.armTimer();
@@ -739,40 +755,45 @@ class LiveSession {
   }
 
   // ---------- 점수 ----------
+  // was = 가장 최근에 공개한 문제를 빼고 줄 세운 순위. 화면에 보이는 몇 줄이 아니라 모든 참가자를 놓고 세워야 "몇 계단 올랐다"가 맞는다
   leaderboard() {
     if (this.boardCache) return this.boardCache;
-    const total = new Map();
-    const time = new Map(); // 정답을 맞히는 데 쓴 시간의 합. 동점일 때 빠른 사람이 위로 간다
-    const last = new Map(); // 가장 최근에 공개한 문제에서 얻은 점수
+    const sum = new Map(); // pid -> {score, ms, score0, ms0}. ms는 정답을 맞히는 데 쓴 시간의 합, 0이 붙은 것은 가장 최근 문제를 뺀 값
     const lastId = this.state.revealed[this.state.revealed.length - 1];
     for (const id of this.state.revealed) {
       const slide = this.slides.find((s) => s.id === id);
       if (!slide) continue;
       for (const r of this.bucket(id).values()) {
         const sc = T.quizScore(slide, r.value);
-        total.set(r.pid, (total.get(r.pid) || 0) + sc);
-        if (sc > 0) time.set(r.pid, (time.get(r.pid) || 0) + (Number(r.value.ms) || 0));
-        if (id === lastId) last.set(r.pid, sc);
+        if (!(sc > 0)) continue;
+        const ms = Number(r.value.ms) || 0;
+        const t = sum.get(r.pid) || { score: 0, ms: 0, score0: 0, ms0: 0 };
+        t.score += sc;
+        t.ms += ms;
+        if (id !== lastId) {
+          t.score0 += sc;
+          t.ms0 += ms;
+        }
+        sum.set(r.pid, t);
       }
     }
     const rows = [...this.participants.values()]
       .filter((p) => p.nickname)
-      .map((p) => ({ pid: p.id, name: p.nickname, avatar: p.avatar, score: total.get(p.id) || 0, gain: last.get(p.id) || 0, ms: time.get(p.id) || 0 }))
-      .sort((a, b) => b.score - a.score || a.ms - b.ms || a.name.localeCompare(b.name));
-    let rank = 0;
-    let prev = null;
-    rows.forEach((r, i) => {
-      const key = r.score + ':' + r.ms; // 점수와 걸린 시간이 모두 같을 때만 같은 순위
-      if (key !== prev) {
-        rank = i + 1;
-        prev = key;
-      }
-      r.rank = rank;
-    });
+      .map((p) => Object.assign({ pid: p.id, name: p.nickname, avatar: p.avatar }, sum.get(p.id) || { score: 0, ms: 0, score0: 0, ms0: 0 }));
+    // 점수가 높은 사람부터, 점수가 같으면 빨리 맞힌 사람부터. 둘 다 같을 때만 같은 순위다
+    const stand = (score, ms, put) => {
+      rows.sort((a, b) => b[score] - a[score] || a[ms] - b[ms] || a.name.localeCompare(b.name));
+      rows.forEach((r, i) => {
+        const up = rows[i - 1];
+        r[put] = up && up[score] === r[score] && up[ms] === r[ms] ? up[put] : i + 1;
+      });
+    };
+    stand('score0', 'ms0', 'was');
+    stand('score', 'ms', 'rank');
     // 점수가 같은데 시간으로 순위가 갈린 줄. 화면이 "같은 점수는 빨리 맞힌 순"이라고 알려 준다
     const split = (a, b) => !!a && !!b && a.score > 0 && a.score === b.score && a.rank !== b.rank;
     rows.forEach((r, i) => (r.tie = split(r, rows[i - 1]) || split(r, rows[i + 1])));
-    this.boardCache = { rows, byPid: new Map(rows.map((r) => [r.pid, r])) };
+    this.boardCache = { rows, byPid: new Map(rows.map((r) => [r.pid, r])), moved: rows.some((r) => r.score0 > 0) };
     return this.boardCache;
   }
 
@@ -819,7 +840,7 @@ class LiveSession {
       const mine = this.bucket(slide.id).get(pid);
       o.right = mine ? T.pollRight(slide, mine.value) : null;
     }
-    if (this.settings.deviceResults && this.isPoll(slide) && !st.hidden[slide.id] && (o.mine !== null || !o.open)) o.tally = this.tallyFor(slide);
+    if (this.settings.deviceResults && this.isPoll(slide) && !this.isHidden(slide) && (o.mine !== null || !o.open)) o.tally = this.tallyFor(slide);
     if (this.votable(slide)) {
       const phase = this.votingOf(slide);
       o.voting = phase;
@@ -853,6 +874,11 @@ class LiveSession {
     };
     if (this.status !== 'live') {
       out.rated = this.ratings.get(pid) || 0;
+      if (this.quizzesDone()) {
+        const { rows, byPid } = this.leaderboard();
+        const me = byPid.get(pid);
+        out.score = { total: me ? me.score : 0, rank: me && me.score > 0 ? me.rank : 0, players: rows.length }; // 점수가 없는 순위는 뜻이 없다
+      }
       return out;
     }
     if (!st.started) {
@@ -878,6 +904,7 @@ class LiveSession {
         answered: !!r, right: r ? T.quizRight(slide, r.value) : false, got: r ? T.quizScore(slide, r.value) : 0,
         total: me ? me.score : 0, rank: me ? me.rank : null, tie: !!me && me.tie, players: this.leaderboard().rows.length,
         final: st.phase === 'board' && st.index === this.lastQuiz,
+        age: st.phase === 'board' ? out.now - (st.boardAt || 0) : 0, // 순위표가 나온 지 얼마나 됐나
         last: st.index === this.lastQuiz, // 이 발표의 마지막 퀴즈: "다음 문제에서 만회" 같은 말을 하지 않는다
         late: !r && !!p && p.named > ((st.revealedAt || {})[slide.id] || Infinity), // 정답이 나온 뒤에 들어온 사람: 시간 초과가 아니다
         ms: r ? Number(r.value.ms) || 0 : 0, // 이 문제에 답하기까지 걸린 시간
@@ -923,12 +950,16 @@ class LiveSession {
     }
     return this._faces.list.filter((x) => x[0] !== pid).slice(0, 5).map((x) => x[1]);
   }
+  // 정답까지 공개한 퀴즈의 수. 하다 말고 건너뛴 문제는 점수에도, 요약에도 들어가지 않는다
+  quizzesDone() {
+    return this.slides.filter((s) => s.type === 'quiz' && this.state.revealed.includes(s.id)).length;
+  }
   // 마지막 순위 화면에 붙이는 내 퀴즈 요약: 맞힌 문제 수 / 문제 수, 맞힌 문제의 평균 시간, 한 문제에서 얻은 가장 높은 점수
   quizRecap(pid) {
-    let quizzes = 0, rights = 0, ms = 0, best = 0;
+    const quizzes = this.quizzesDone();
+    let rights = 0, ms = 0, best = 0;
     for (const sl of this.slides) {
-      if (sl.type !== 'quiz') continue;
-      quizzes++;
+      if (sl.type !== 'quiz' || !this.state.revealed.includes(sl.id)) continue;
       const r = this.bucket(sl.id).get(pid);
       if (!r || !T.quizRight(sl, r.value)) continue;
       rights++;
@@ -987,9 +1018,14 @@ class LiveSession {
     if (st.started && !showTally && (this.isPoll(slide) || (isQuiz && st.phase === 'open'))) out.recent = this.recentFaces(b);
     if (isQuiz && st.phase === 'result') out.winners = this.quizWinners(slide, b);
     if (isQuiz && st.phase === 'board') {
-      out.board = this.leaderboard().rows.slice(0, 10).map((r) => ({ name: r.name, avatar: r.avatar, score: r.score, rank: r.rank, gain: r.gain }));
-      out.tie = this.leaderboard().rows.slice(0, 10).some((r) => r.tie);
+      const { rows, moved } = this.leaderboard();
+      const got = (pid) => (b.has(pid) ? T.quizScore(slide, b.get(pid).value) : 0); // 지난 문제로 돌아왔으면 그 문제에서 얻은 점수(휴대폰의 "이번 문제"와 같다)
+      const fresh = moved && st.revealed[st.revealed.length - 1] === slide.id; // 오르내림은 방금 푼 문제의 순위표에서만, 앞선 점수가 있을 때만 말한다
+      const top = rows.slice(0, 10);
+      out.board = top.map((r) => ({ name: r.name, avatar: r.avatar, score: r.score, rank: r.rank, gain: got(r.pid), was: fresh ? r.was : undefined }));
+      out.tie = top.some((r) => r.tie);
       out.final = st.index === this.lastQuiz;
+      out.quizzes = this.quizzesDone(); // 점수에 들어간 문제 수: 건너뛴 문제는 세지 않는다
     }
     const all = this.qnaList(null, true);
     out.qnaCount = all.filter((q) => q.status === 'visible').length;

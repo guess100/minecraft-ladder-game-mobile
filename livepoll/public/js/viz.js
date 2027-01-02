@@ -2324,8 +2324,9 @@
     begin(root, o);
     remember(root, () => board(root, rowsIn, key, opts), opts);
     root._spotStep = null;
-    const list = rowsIn || [];
-    if (o.final) return podium(root, list, key + ':final');
+    const all = rowsIn || [];
+    if (o.final) return podium(root, all, key + ':final');
+    const list = all.length && all[0].score > 0 ? all : []; // 아무도 점수를 얻지 못했으면 순위가 없다(다섯 사람을 나란히 1위로 세우지 않는다)
     const v = ensure(root, key + ':board', () => ({ wrap: root.appendChild(el('div', { class: 'vz-board' })), map: new Map(), timers: [], busy: false, live: [] }));
     const wrap = v.wrap;
     // 무대에서는 다섯 줄을 보여 주고, 높은 칸(4:3)에서만 더 보여 준다. 칸이 조금 낮으면(시간 줄이 접히는 중이면) 사람을 빼지 않고 줄 높이를 줄인다
@@ -2363,10 +2364,11 @@
       }
     }
     v.live = shown.map((r) => v.map.get(r.name));
-    // 직전 순위: 이번에 얻은 점수를 빼고 다시 줄 세운 것. 지난번에도 점수가 있었을 때만 뜻이 있다
-    v.hadPrev = shown.some((r) => r.gain !== undefined && r.score - (r.gain || 0) > 0);
-    v.prevRank = new Map(shown.map((r, i) => ({ r, i, was: r.score - (r.gain || 0) })).sort((a, b) => b.was - a.was || a.i - b.i).map((p, k) => [p.r.name, k + 1]));
-    setEmpty(wrap, !list.length, '아직 점수가 없어요');
+    // 직전 순위(was)는 서버가 모든 사람을 놓고 매겨 준다. 여기 보이는 몇 줄만으로는 알 수 없다(29위였던 사람이 1위로 올라온다)
+    v.hadPrev = shown.some((r) => r.was !== undefined);
+    const before = v.hadPrev ? shown.map((r, i) => ({ r, i })).sort((a, b) => a.r.was - b.r.was || a.i - b.i) : [];
+    v.startAt = new Map(before.map((p, k) => [p.r.name, k])); // 보이는 줄끼리의 처음 자리
+    setEmpty(wrap, !list.length, all.length ? '아직 점수를 얻은 사람이 없어요' : '아직 점수가 없어요');
     if (v.busy) return undefined; // 등장하는 중이면 그 연출이 끝날 때 최신 자료로 마무리된다
     if (v.fresh && !cx.still && v.live.length) {
       // 1) 직전 순위와 직전 점수로 선다  2) 아래 줄부터 새 자리로 옮겨 가며 점수가 구른다  3) 마지막에 1위가 금빛이 된다
@@ -2375,9 +2377,9 @@
       const n = v.live.length;
       v.live.forEach((row, i) => {
         const r = row.r;
-        const at = v.hadPrev ? v.prevRank.get(r.name) - 1 : i;
+        const at = v.hadPrev ? v.startAt.get(r.name) : i;
         row.node.style.order = at;
-        setText(row.rank, String(v.hadPrev ? at + 1 : r.rank));
+        setRank(row.rank, v.hadPrev ? r.was : r.rank);
         row.node.classList.toggle('is-top', at === 0);
         row.score._num = v.hadPrev ? r.score - (r.gain || 0) : 0;
         row.score.textContent = boardScore(row.score._num);
@@ -2412,16 +2414,20 @@
     return undefined;
   }
   const boardScore = (x) => num(x) + '점';
+  const setRank = (node, n) => {
+    setText(node, String(n));
+    node.style.setProperty('--d', String(n).length); // 자릿수: 두세 자리도 같은 칸에 한 줄로 들어간다
+  };
   function boardSettle(v, withFirst) {
     v.live.forEach((row, i) => {
       const r = row.r;
       row.node.style.order = i;
-      setText(row.rank, String(r.rank));
+      setRank(row.rank, r.rank);
       const first = (x) => !!x && x.r.rank === 1 && x.r.score > 0; // 점수도 시간도 같으면 1위가 둘일 수 있다: 둘 다 금빛이다
       row.node.classList.toggle('is-first', withFirst && first(row));
       row.node.classList.toggle('is-second', withFirst && !first(row) && first(v.live[i - 1])); // 금빛 줄 바로 아래에는 가는 줄을 긋지 않는다
       row.node.classList.toggle('is-top', i === 0);
-      const moved = v.hadPrev ? v.prevRank.get(r.name) - (i + 1) : 0;
+      const moved = v.hadPrev ? r.was - r.rank : 0;
       row.move.className = 'vz-bmove' + (moved > 0 ? ' is-up' : '');
       clear(row.move);
       if (moved) row.move.append(ic(moved > 0 ? 'arrowUp' : 'arrowDown'), String(Math.abs(moved)));
@@ -2472,7 +2478,7 @@
       const pod = el('div', { class: 'vz-podium' + (top[1] && top[1].rank === 1 ? ' is-tied' : '') }, seat(2, 900), seat(1, 1800), seat(3, 0));
       const rest = list.slice(3, 5).filter((r) => r.score > 0);
       const runners = el('div', { class: 'vz-runners' }, rest.map((r) => el('div', { class: 'vz-runner' }, el('em', { text: `${r.rank}위` }), avatar(r.avatar), el('span', { text: r.name }), el('b', { text: num(r.score) + '점' }))));
-      const wrap = el('div', { class: 'vz-final' }, anyone ? null : el('div', { class: 'vz-podium-note', text: '아직 점수를 얻은 사람이 없어요' }), pod, runners);
+      const wrap = el('div', { class: 'vz-final' }, anyone ? null : el('div', { class: 'vz-podium-note', text: '이번에는 점수를 얻은 사람이 없어요' }), pod, runners);
       root.appendChild(wrap);
       const st = { wrap, pod, anyone };
       if (anyone && !reduced()) {

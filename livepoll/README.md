@@ -176,7 +176,7 @@ sudo systemctl start livepoll
 ## 시험
 
 ```bash
-npm test                    # 서버 기능 시험 (50개, 약 15초)
+npm test                    # 서버 기능 시험 (53개, 약 15초)
 npm run e2e                 # 실제 브라우저로 처음부터 끝까지 진행 (Playwright 필요, 약 1분)
                             #   여섯 부분이 서버와 브라우저를 따로 띄워 동시에 돕니다
                             #   studio(로그인·편집·목록·관리)  polls(대기실~척도)  more(순위~숫자)

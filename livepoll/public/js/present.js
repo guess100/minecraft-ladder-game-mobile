@@ -196,10 +196,15 @@
     window.__lpVersion = r.v;
     const was = view;
     view = r;
+    if (was && was.slide.id === r.slide.id) for (const k of Object.keys(FLIPS)) if (FLIPS[k](was) !== FLIPS[k](r)) flipped[k] = Date.now();
     if (was && spot(was) !== spot(r)) {
       sceneAt = Date.now();
       calmMs = r.slide.type === 'quiz' && r.phase !== 'board' ? QUIZ_MS : TWICE_MS;
       uncover(byItself(was, r));
+    } else if (was && r.highlight && r.highlight !== was.highlight) uncover(true); // 리모컨으로 크게 띄운 질문이 참여 안내에 가려지지 않게
+    if (testMode && realOnly(r)) {
+      testMode = false;
+      forget('main', 'foot', 'collect', 'tools');
     }
     const first = !was;
     if (r.now) skew = r.now - Date.now();
@@ -346,7 +351,9 @@
         break;
       }
       if (queue[0] === job) queue.shift();
-      if (r) take(r);
+      if (!r) continue;
+      take(r);
+      LP.passedBy(job.cmd, r);
     }
     busy = false;
   }
@@ -375,14 +382,33 @@
     }, kind);
   }
   const prev = () => step('prev');
-  // 켜고 끄는 조작은 지금 상태를 보고 "켜라" 또는 "꺼라"로 보낸다. 보던 슬라이드(slide)를 함께 보내면, 그새 리모컨으로 넘어간 다른 슬라이드에는 닿지 않는다
+  // 켜고 끄는 조작은 누를 때 보이던 모습을 뒤집어 "켜라" 또는 "꺼라"로 보낸다: 두 번 눌리거나 반응이 늦어 한 번 더 눌러도 제자리로 돌아오지 않는다.
+  // 방금 바뀐 줄 모르고 누른 것(리모컨으로 막 바꿨다)도 흘려보낸다.
+  // 누른 것은 보던 슬라이드(slide)의 것이다: 그새 리모컨으로 넘어갔으면 서버가 흘려보낸다. 앞서 내가 누른 '다음'이 가는 중이었을 때만 넘어간 슬라이드의 것으로 본다
+  const MOVES = ['next', 'prev', 'goto'];
+  const aim = () => { // 지금 누른 것이 가리키는 모습. 보내는 순간에 부른다
+    const seen = view;
+    const moving = queue.some((j) => MOVES.includes(j.kind));
+    return () => (moving && view.slide.id !== seen.slide.id ? view : seen);
+  };
+  const FLIPS = { hide: (v) => v.hidden, close: (v) => v.closed, reveal: (v) => v.shown + '|' + v.voting };
+  const flipped = {}; // 저마다 마지막으로 바뀐 때
+  function flip(kind, make, send) {
+    if (!view || Date.now() - (flipped[kind] || 0) < TWICE_MS) return;
+    const at = aim();
+    (send || enqueue)(() => make(at()), kind);
+  }
   const hasAnswer = (v) => !!v.slide.config.hasCorrect && v.slide.type !== 'quiz' && !v.votable;
   const answerShown = (v) => hasAnswer(v) && v.shown; // 정답을 보여 주는 동안에는 답을 받지 않는다
-  const toggleHide = () => enqueue(() => (POLL.includes(view.slide.type) ? ['hide', { on: !view.hidden, slide: view.slide.id }] : null), 'hide');
+  const toggleHide = () => flip('hide', (v) => (POLL.includes(v.slide.type) ? ['hide', { on: !v.hidden, slide: v.slide.id }] : null));
   const voteOver = (v) => v.voting === 2; // 공감 투표까지 끝난 주관식: 응답도 투표도 더 받지 않는다
-  const toggleClose = () => enqueue(() => (answerShown(view) || voteOver(view) ? null : ['close', { on: !view.closed, slide: view.slide.id }]), 'close');
-  const reveal = () => step('reveal', () => (hasAnswer(view) ? ['reveal', { on: !view.shown }] : ['reveal']));
-  const setTimer = (seconds) => enqueue(() => (answerShown(view) || (seconds && voteOver(view)) ? null : ['timer', { seconds, slide: view.slide.id }]), 'timer');
+  const toggleClose = () => flip('close', (v) => (answerShown(v) || voteOver(v) ? null : ['close', { on: !v.closed, slide: v.slide.id }]));
+  const reveal = () => flip('reveal', (v) => ['reveal', hasAnswer(v) ? { on: !v.shown } : v.votable ? { on: v.voting !== 1 } : {}], (make, kind) => step(kind, make));
+  const setTimer = (seconds) => {
+    if (!view) return;
+    const at = aim();
+    enqueue(() => (answerShown(at()) || (seconds && voteOver(at())) ? null : ['timer', { seconds, slide: at().slide.id }]), 'timer');
+  };
 
   async function loadTitles() {
     if (!titles) titles = (await call('GET', `/api/host/sessions/${sid}/view?peek=1&pk=${pk}`)).slideTitles || [];
@@ -437,8 +463,7 @@
       question.className = 'st-q disp' + (board ? '' : LP.questionTier(text)) + (!text || own ? ' hidden' : '');
     }
     // 최종 순위의 작은 머리말
-    const seat = board && v.final ? quizSeat(v) : null;
-    const subText = board && v.final ? `${seat ? `퀴즈 ${seat.of}문제 · ` : ''}${people_(v.joined)} 참여` : '';
+    const subText = board && v.final ? `${v.quizzes ? `퀴즈 ${v.quizzes}문제 · ` : ''}${people_(v.joined)} 참여` : '';
     if (changed('sub', subText + v.tie)) {
       put(clear(sub), subText, el('br'), v.tie ? TIE : '함께해 주셔서 고마워요');
       show(sub, !!subText);
@@ -560,7 +585,9 @@
   let chartTimer = 0;
   function askText(v) {
     const s = v.slide;
-    if (v.closed) return '응답이 마감됐어요';
+    if (v.voting === 1) return '휴대폰에서 마음에 드는 의견에 공감해 주세요';
+    if (v.voting === 2) return '공감 투표가 끝났어요';
+    if (v.closed || answerShown(v)) return '응답이 마감됐어요';
     if (s.type === 'choice' && s.config.multi) return '휴대폰에서 여러 개를 골라 주세요';
     return ASK[s.type] || '휴대폰으로 답해 주세요';
   }
@@ -583,7 +610,7 @@
     else if (!firstAt.get(s.id)) firstAt.set(s.id, Date.now());
     if (!tally) {
       if (v.answered) gone.add(s.id); // 가린 결과를 보이게 하면 바로 차트다
-      return v.closed && !v.answered && side ? null : plan; // 결과를 가려 둔 동안에는 끝까지 남아 수만 센다
+      return (v.closed || answerShown(v)) && !v.answered && side ? null : plan; // 결과를 가려 둔 동안에는 끝까지 남아 수만 센다
     }
     if (v.shown || v.voting) return null;
     if (!v.answered) return v.closed && side ? null : plan;
@@ -897,14 +924,15 @@
         return { note: `${people_(v.answered)}이 답했어요${ans}` };
       }
       if (v.final) return { note: '' };
-      const rows = Math.min((v.board || []).length, viz.querySelectorAll('.vz-brow').length || 5);
-      const top = !rows ? '' : v.joined > rows ? `${people_(v.joined)} 중 상위 ${people_(rows)}` : `${people_(v.joined)} 참여`;
+      const scored = (v.board || []).some((r) => r.score > 0); // 아무도 점수를 얻지 못했으면 줄이 없다
+      const rows = scored ? Math.min(v.board.length, viz.querySelectorAll('.vz-brow').length || 5) : 0;
+      const top = !v.joined ? '' : rows && v.joined > rows ? `${people_(v.joined)} 중 상위 ${people_(rows)}` : `${people_(v.joined)} 참여`;
       return { note: [top, v.tie ? TIE : ''].filter(Boolean).join(' · ') };
     }
     if (testMode) return { test: true, note: '' };
     if (v.voting === 1) return { note: `공감 투표를 하고 있어요 · ${people_(v.voters || 0)} 투표` };
     if (v.voting === 2) return { note: `투표가 끝났어요 · ${people_(v.voters || 0)} 투표` };
-    if (!v.tally) return { note: v.closed ? '응답이 마감됐어요 · 결과는 곧 함께 봐요' : '결과는 잠시 뒤에 함께 봐요' };
+    if (!v.tally) return { note: v.closed || answerShown(v) ? '응답이 마감됐어요 · 결과는 곧 함께 봐요' : '결과는 잠시 뒤에 함께 봐요' };
     if (memo.collect && memo.collect !== 'off') return { note: v.closed ? '응답이 마감됐어요' : '응답을 받고 있어요' };
     const over = v.closed || answerShown(v);
     let label = over ? '응답 · 마감' : '응답';
@@ -1393,7 +1421,8 @@
   }
   function toggleQ(on) {
     if (ended || !view || !view.started) return;
-    qpanelOpen = on === undefined ? !qpanelOpen : on;
+    qpanelOpen = on === undefined ? !qpanelOpen || lobbyOpen : on; // 참여 안내에 가려져 있었으면 닫는 대신 앞으로 꺼낸다
+    if (qpanelOpen) lobbyOpen = false;
     forget('tools');
     if (view) render();
   }
@@ -1434,8 +1463,9 @@
     if (blankEl) blankEl.remove();
     blankEl = blank ? layer.appendChild(el('div', { class: 'blank', onclick: () => toggleBlank(false) })) : null;
   }
+  const realOnly = (v) => v.answered > 0 && (!!v.voting || answerShown(v)); // 진짜 응답에 투표하거나 채점한 장면에서는 지어낸 응답을 보여 주지 않는다(답이 없을 때의 연습은 그대로 둔다)
   function toggleTest() {
-    if (!view || !view.started || ended || !POLL.includes(view.slide.type)) return;
+    if (!view || !view.started || ended || !POLL.includes(view.slide.type) || realOnly(view)) return;
     testMode = !testMode;
     forget('main', 'foot', 'collect', 'tools');
     render();
@@ -1549,7 +1579,7 @@
     memo.tools = sig;
     const goBtn = el('button', { class: 'st-go', type: 'button', id: live ? 'next-btn' : 'start-btn', title: v.atEnd ? '발표를 마치고 마무리 화면을 보여 줘요' : live ? '다음 (Space 또는 →)' : '시작하기 (Enter)', disabled: live && v.phase === 'ready' && s.type === 'quiz', onclick: (e) => { e.currentTarget.blur(); if (v.atEnd) endSession(); else next(); } }, go, icon(v.atEnd ? 'check' : 'arrowRight', 20));
     const more = (e) => popMenu(e.currentTarget, [
-      live && isPoll ? { label: testMode ? '예시 응답 끄기' : '예시 응답으로 미리 보기', icon: 'flask', onclick: toggleTest } : null,
+      live && isPoll && !realOnly(v) ? { label: testMode ? '예시 응답 끄기' : '예시 응답으로 미리 보기', icon: 'flask', onclick: toggleTest } : null,
       live && isPoll ? { label: '이 슬라이드 응답 지우기', icon: 'reset', onclick: resetSlide } : null,
       { label: '빈 화면', icon: 'blank', onclick: () => toggleBlank() },
       live ? { label: joinBar ? '슬라이드의 참여 안내 숨기기' : '슬라이드의 참여 안내 보이기', icon: 'qr', onclick: () => {
@@ -1717,13 +1747,16 @@
   // ===================================================================
   // 조작
   // ===================================================================
+  // 무대를 덮어 둔 것(단축키, 참여 안내)이 있으면 그것부터 걷는다: 가려진 채로 장면이 넘어가지 않는다
+  function lift() {
+    if (keysOpen) toggleKeys(false);
+    else if (view.started && lobbyOpen) toggleLobby(false);
+    else return false;
+    return true;
+  }
   let nextAt = 0;
   function next() {
-    if (!view || ended) return;
-    if (view.started && lobbyOpen) {
-      toggleLobby(false);
-      return;
-    }
+    if (!view || ended || lift()) return;
     const now = Date.now();
     const skipping = view.slide.type !== 'quiz' && now - nextAt < SKIP_MS;
     if (now - nextAt < TWICE_MS || (now - sceneAt < calmMs && !skipping)) return;
@@ -1738,7 +1771,7 @@
     });
   }
   const lastKey = {};
-  const once = (k) => { // 켜고 끄는 키가 두 번 튀면 제자리로 돌아와 버린다: 바로 이어진 두 번째는 흘려보낸다
+  const once = (k) => { // 시간을 더하는 키가 두 번 튀면 두 배가 된다: 바로 이어진 두 번째는 흘려보낸다
     const now = Date.now();
     const twice = now - (lastKey[k] || 0) < 250;
     lastKey[k] = now;
@@ -1767,9 +1800,8 @@
     }
     if (!view) return;
     if (k === 'Escape') {
-      if (keysOpen) toggleKeys(false);
-      else if (qpanelOpen) toggleQ(false);
-      else if (lobbyOpen) toggleLobby(false);
+      if (lift()) return;
+      if (qpanelOpen) toggleQ(false);
       else unspot();
       return;
     }
@@ -1779,19 +1811,20 @@
       next();
     } else if (kor === 'ArrowLeft' || kor === 'PageUp') {
       e.preventDefault();
-      if (lobbyOpen) toggleLobby(false);
-      else prev();
+      if (!lift()) prev();
     } else if (kor === 'Enter') {
       e.preventDefault();
       if (!view.started) next();
-      else if (once('Enter')) reveal();
+      else if (lift()) return;
+      else if (view.slide.type === 'quiz' && Date.now() - sceneAt < calmMs) return; // 퀴즈의 한 걸음은 되돌릴 수 없다: 보기가 막 열린 줄 모르고 한 번 더 누른 것은 흘려보낸다('다음'과 같다)
+      else reveal();
     } else if (kor === 'ArrowUp' || kor === 'ArrowDown') {
       if (viz._spotStep) {
         e.preventDefault();
         viz._spotStep(kor === 'ArrowDown' ? 1 : -1); // 새 응답이 앞에 온다: 아래로 갈수록 먼저 온 것
       }
-    } else if (kor === 'h') once('h') && toggleHide();
-    else if (kor === 'c') once('c') && toggleClose();
+    } else if (kor === 'h') toggleHide();
+    else if (kor === 'c') toggleClose();
     else if (kor === 'i') toggleLobby();
     else if (kor === 'q') toggleQ();
     else if (kor === 'k') toggleKeys();

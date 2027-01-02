@@ -1523,6 +1523,106 @@ test('크게 띄운 질문은 퀴즈가 시작되거나 정답·순위가 나오
   closeAll(a);
 });
 
+test('퀴즈: 순위표의 오르내림은 보이는 몇 줄이 아니라 모든 사람을 놓고 매기고, 지난 문제로 돌아오면 그 문제의 점수를 보여 준다', async () => {
+  const quiz = (question) => ({ type: 'quiz', question, config: { options: ['a', 'b'], correct: [0], seconds: 20, scoring: 'flat' } });
+  const s = await makeSession([quiz('하나'), quiz('둘'), quiz('셋')]);
+  const names = Array.from({ length: 12 }, (_, i) => `사람${String(i + 1).padStart(2, '0')}`);
+  const ps = await Promise.all(names.map((n, i) => player(s.code, 840 + i, n)));
+  const live = app.mgr.live.get(s.id);
+  const pidOf = new Map([...live.participants.values()].map((p) => [p.nickname, p.id]));
+  // right에 적힌 사람이 그 순서대로 빨리 맞히고 나머지는 틀린다. 순위표까지 넘긴 화면을 돌려준다
+  const play = async (index, right) => {
+    await cmd(s.id, { type: 'reveal' });
+    await Promise.all(ps.map((p) => p.next((m) => m.type === 'state' && m.phase === 'open' && m.index === index)));
+    const acks = await Promise.all(ps.map((p, i) => p.answer(right.includes(i) ? 0 : 1)));
+    assert.ok(acks.every((a) => a.type === 'ack'));
+    await ps[0].next((m) => m.type === 'state' && m.phase === 'result' && m.index === index);
+    right.forEach((who, k) => (live.bucket(live.slide.id).get(pidOf.get(names[who])).value.ms = 1000 + k * 100)); // 걸린 시간을 정해 둔다
+    live.boardCache = null;
+    return next(s.id);
+  };
+  let v = await play(0, [0, 1, 2, 3, 4, 5, 6, 7]);
+  assert.equal(v.phase, 'board');
+  assert.ok(v.board.every((r) => r.was === undefined), '첫 문제에서는 오르내림이 없다');
+  await next(s.id); // 둘째 문제
+  v = await play(1, [8, 7, 6]); // 9위였던 사람(8)과 8위(7), 7위(6)만 맞힌다
+  // 7과 6은 걸린 시간의 합이 같아서(1700+1100, 1600+1200) 공동 1위, 8은 한 문제를 가장 빨리 맞혀서 1000점 가운데 첫째와 같다(1000ms)
+  assert.deepEqual(v.board.slice(0, 5).map((r) => [r.name, r.rank, r.was, r.gain]), [
+    ['사람07', 1, 7, 1000], ['사람08', 1, 8, 1000], ['사람01', 3, 1, 0], ['사람09', 3, 9, 1000], ['사람02', 5, 2, 0],
+  ]);
+  v = (await cmd(s.id, { type: 'prev' })).json; // 첫 문제로 돌아왔다
+  assert.deepEqual([v.index, v.phase], [0, 'result']);
+  v = await next(s.id);
+  assert.equal(v.phase, 'board');
+  const row = (name) => v.board.find((r) => r.name === name);
+  assert.deepEqual([row('사람01').gain, row('사람09').gain], [1000, 0], '화면에 뜬 문제에서 얻은 점수다');
+  assert.equal(row('사람01').was, undefined, '지난 문제의 순위표에서는 오르내림을 말하지 않는다');
+  const me = ps[8].state;
+  assert.equal(me.quiz.got, 0, '휴대폰의 "이번 문제"와 같다');
+  await cmd(s.id, { type: 'end' });
+  closeAll(...ps);
+});
+
+test('퀴즈: 하다 말고 건너뛴 문제는 요약에도 세지 않고, 끝난 뒤의 순위는 서버가 알려 준다', async () => {
+  const quiz = (question) => ({ type: 'quiz', question, config: { options: ['a', 'b'], correct: [0], seconds: 20, scoring: 'flat' } });
+  const s = await makeSession([quiz('하나'), quiz('둘'), quiz('셋')]);
+  const [a, b, c] = await Promise.all([[871, '가나'], [872, '다라'], [873, '마바']].map(([n, name]) => player(s.code, n, name)));
+  const open = async (index) => {
+    await cmd(s.id, { type: 'reveal' });
+    await a.next((m) => m.type === 'state' && m.phase === 'open' && m.index === index);
+  };
+  await open(0);
+  assert.equal((await a.answer(0)).type, 'ack'); // 혼자 맞혔다
+  await next(s.id); // 정답 공개
+  await cmd(s.id, { type: 'goto', index: 1 });
+  await open(1);
+  assert.equal((await a.answer(0)).type, 'ack'); // 이 문제도 맞혔지만 정답을 공개하지 않고 건너뛴다
+  await cmd(s.id, { type: 'goto', index: 2 });
+  b.ws.close(); // 마지막 문제 때 자리를 비웠다
+  await open(2);
+  assert.equal((await c.answer(0)).type, 'ack');
+  await next(s.id);
+  let v = (await view(s.id)).json;
+  assert.equal(v.phase, 'result');
+  v = await next(s.id);
+  assert.deepEqual([v.final, v.quizzes], [true, 2], '점수에 들어간 문제만 센다');
+  const st = await a.next((m) => m.type === 'state' && m.quiz && m.quiz.final);
+  assert.deepEqual([st.quiz.quizzes, st.quiz.rights, st.quiz.best, st.quiz.total], [2, 1, 1000, 1000]);
+  assert.ok(st.quiz.age >= 0 && st.quiz.age < 2000, '순위표가 막 나왔다: 큰 화면이 1위를 부를 때까지 휴대폰이 기다린다');
+  await cmd(s.id, { type: 'end' });
+  const done = await a.next((m) => m.type === 'state' && m.status === 'ended');
+  assert.deepEqual([done.score.total, done.score.players, done.score.rank > 0], [1000, 3, true]);
+  const back = await player(s.code, 872, '다라'); // 끝난 뒤에 다시 연 휴대폰
+  assert.deepEqual(back.state.score, { total: 0, rank: 0, players: 3 }, '점수가 없으면 순위도 없다');
+  closeAll(a, b, c, back);
+});
+
+test('목록에서 지금 슬라이드를 다시 골라도 받던 답과 남은 시간은 그대로다', async () => {
+  const s = await makeSession([
+    { type: 'choice', question: '하나', config: { options: ['a', 'b'], seconds: 60 } },
+    { type: 'quiz', question: '둘', config: { options: ['a', 'b'], correct: [0], seconds: 20 } },
+  ]);
+  const go = async (index) => (await cmd(s.id, { type: 'goto', index })).json;
+  let v = (await view(s.id)).json;
+  const until = v.deadline;
+  assert.ok(until > Date.now());
+  assert.equal((await go(0)).deadline, until, '제한 시간이 있는 투표');
+  await next(s.id);
+  v = await next(s.id);
+  assert.equal(v.phase, 'open');
+  const again = await go(1);
+  assert.deepEqual([again.phase, again.deadline], ['open', v.deadline], '답을 받고 있는 퀴즈');
+  await next(s.id);
+  v = await next(s.id);
+  assert.equal(v.phase, 'board');
+  assert.equal((await go(1)).phase, 'result', '순위표에서는 정답 장면으로 돌아간다');
+  assert.equal((await cmd(s.id, { type: 'goto', index: 9 })).status, 400);
+  await cmd(s.id, { type: 'end' });
+  const fresh = await makeSession([{ type: 'choice', question: '하나', config: { options: ['a', 'b'] } }], {}, false);
+  assert.equal((await cmd(fresh.id, { type: 'goto', index: 0 })).json.started, true, '대기실에서는 첫 슬라이드를 골라 시작한다');
+  await cmd(fresh.id, { type: 'end' });
+});
+
 test('퀴즈: 마지막 문제인지, 정답이 나온 뒤에 들어온 사람인지 휴대폰이 안다', async () => {
   const quiz = (question) => ({ type: 'quiz', question, config: { options: ['a', 'b'], correct: [0], seconds: 60 } });
   const s = await makeSession([quiz('하나'), quiz('둘')], {}, false);

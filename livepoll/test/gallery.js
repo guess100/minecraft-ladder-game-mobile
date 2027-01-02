@@ -54,7 +54,7 @@ const PIN_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="500
     const ADJ = ['용감한', '졸린', '신난', '수줍은', '배고픈', '씩씩한', '느긋한', '엉뚱한', '반짝이는', '포근한', '날쌘', '똑똑한'];
     const person = (i) => [i < NAMES.length ? NAMES[i] : `${ADJ[i % ADJ.length]} ${Avatars.kindName(`${i % 32}-0-0`)} ${Math.floor(i / 12)}`, `${(i * 5 + 3) % 32}-${i % 8}-${i % 4}`];
     const people = (n) => Array.from({ length: n }, (_, i) => person(i));
-    const boardRows = (n, scored) => people(n).map((p, i) => ({ name: p[0], avatar: p[1], score: i < (scored === undefined ? n : scored) ? 2840 - i * 310 + (i % 2) * 40 : 0, rank: i + 1, gain: i < (scored === undefined ? n : scored) ? [942, 0, 890, 0, 610, 400, 0, 300, 0, 120][i % 10] : 0 }));
+    const boardRows = (n, scored) => people(n).map((p, i) => ({ name: p[0], avatar: p[1], score: i < (scored === undefined ? n : scored) ? 2840 - i * 310 + (i % 2) * 40 : 0, rank: i + 1, gain: i < (scored === undefined ? n : scored) ? [942, 0, 890, 0, 610, 400, 0, 300, 0, 120][i % 10] : 0, was: [29, 1, 9, 2, 128, 7, 3, 12, 4, 31][i % 10] })); // was: 직전 순위. 보이는 줄 밖에서 올라온 사람이 섞인다
     const QNA = [['오늘 발표 자료는 나중에 공유되나요?', 14], ['올해 채용 계획이 궁금해요', 9], ['사내 교육 예산을 늘릴 수 있을까요?', 6], ['다음 워크숍은 언제 하나요?', 4], ['재택근무 제도는 내년에 어떻게 바뀌나요?', 3], ['점심 메뉴는 누가 정하나요?', 2], ['회의실 예약 시스템을 바꿀 계획이 있나요?', 2], ['신규 입사자 멘토링은 어떻게 신청하나요?', 1], ['주차 지원이 가능한가요?', 1], ['복지 포인트 사용처를 늘려 주세요', 1], ['분기 목표는 어디에서 볼 수 있나요?', 0], ['다음 타운홀은 언제인가요?', 0]]
       .map(([text, votes], i) => ({ id: 'q' + i, text, votes, status: i === 5 ? 'answered' : 'visible', at: i }));
     const OPEN = ['신규 고객사 온보딩을 2주 만에 끝냈을 때', '팀원이 제 리뷰 덕분에 많이 배웠다고 말해 줬을 때', '장애 없이 연말 트래픽을 넘겼을 때', '후배가 혼자서 배포에 성공한 날', '첫 발표를 떨지 않고 마쳤어요', '오래 미뤄 둔 문서를 드디어 정리했어요', '분기 목표를 한 달 일찍 달성했어요!', '고객에게 고맙다는 메일을 받았을 때', '점심시간에 다 같이 웃었던 날들이 제일 좋았어요'];
@@ -162,10 +162,11 @@ const PIN_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="500
       slideCell('입력 퀴즈 · 답 12개', S('quiz', '우리 회사 창립자의 이름은?', { mode: 'type', answers: ['홍길동'], seconds: 20 }), { n: 40, right: 17, answers: [{ text: '홍길동', count: 17, ok: true }].concat(['김철수', '이영희', '박민수', '최지우', '정하늘', '강바다', '조은별', '윤서준', '장도윤', '임하윤', '한지호'].map((text, i) => ({ text, count: Math.max(1, 6 - i), ok: false }))) });
       slideCell('입력 퀴즈 · 답 0', S('quiz', '대한민국의 수도는?', { mode: 'type', answers: ['서울'], seconds: 20 }), { n: 0, right: 0, answers: [] });
       cell('순위표 10명 · 긴 이름', 'rank', '지금 순위', (box) => Viz.board(box, boardRows(10).map((r, i) => (i === 1 ? Object.assign(r, { name: '아주아주 긴 이름을 가진 참가자 김수한무' }) : r)), 'b10', { fit: true, mini: true }));
-      cell('순위표 · 첫 문제 (모두 처음)', 'rank', '지금 순위', (box) => Viz.board(box, boardRows(5).map((r) => Object.assign(r, { gain: r.score })), 'b1', { fit: true, mini: true }));
+      cell('순위표 · 첫 문제 (모두 처음)', 'rank', '지금 순위', (box) => Viz.board(box, boardRows(5).map((r) => Object.assign(r, { gain: r.score, was: undefined })), 'b1', { fit: true, mini: true }));
       cell('시상대 · 한 명만 득점', 'rank', '최종 순위', (box) => Viz.board(box, boardRows(4, 1), 'bf1', { fit: true, mini: true, final: true }));
       cell('시상대 · 아무도 득점 못 함', 'rank', '최종 순위', (box) => Viz.board(box, boardRows(3, 0), 'bf0', { fit: true, mini: true, final: true }));
       cell('순위표 · 점수 없음', 'rank', '지금 순위', (box) => Viz.board(box, [], 'b0', { fit: true, mini: true }));
+      cell('순위표 · 아무도 득점 못 함', 'rank', '지금 순위', (box) => Viz.board(box, boardRows(6, 0).map((r) => Object.assign(r, { rank: 1, was: undefined })), 'b00', { fit: true, mini: true }));
       cell('Q&A 12개', 'qna', '무엇이든 물어보세요', (box) => Viz.qna(box, QNA, 'q12', { fit: true, mini: true }));
       cell('Q&A 1개', 'qna', '무엇이든 물어보세요', (box) => Viz.qna(box, QNA.slice(0, 1), 'q1', { fit: true, mini: true }));
       cell('Q&A · 질문 0', 'qna', '무엇이든 물어보세요', (box) => Viz.qna(box, [], 'q0', { fit: true, mini: true }));

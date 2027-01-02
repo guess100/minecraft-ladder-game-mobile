@@ -76,7 +76,7 @@
       if (!v || !v.t || Date.now() - v.t > 864e5) localStorage.removeItem(k);
     }
   } catch (e) { /* 무시 */ }
-  const journal = Object.assign({ a: {}, q: {}, rx: 0, rank: 0, total: 0 }, store.get(K_JOUR));
+  const journal = Object.assign({ a: {}, q: {}, rx: 0 }, store.get(K_JOUR));
   const saveJournal = () => store.set(K_JOUR, Object.assign(journal, { t: Date.now() }));
 
   // ----- 연결 -----
@@ -534,12 +534,13 @@
         at = state.deck.some(isDone) ? (i < 0 ? state.deck.length - 1 : i) : 0;
       }
       const nowSlide = here();
-      if (live && msg.quiz && msg.quiz.final && was && was.slide && was.slide.id === msg.slide.id && was.phase !== 'board') {
-        // 최종 순위가 지금 막 올라오기 시작했다. 물어보는 방식은 평균 1초 늦게 안다.
-        const ms = HUSH_MS - delay - (mode === 'poll' ? POLL_MS / 2 : 0);
-        hushTill = Date.now() + ms;
-        setTimeout(() => render(), ms + 30);
-      } else if (!msg.quiz || !msg.quiz.final) hushTill = 0;
+      // 최종 순위가 막 올라오기 시작했으면(age = 순위표가 나온 지 얼마나 됐나) 큰 화면이 1위를 부를 때까지 기다린다. 그사이 새로 연 휴대폰도 같다
+      const hush = msg.quiz && msg.quiz.final ? HUSH_MS - msg.quiz.age - delay : 0;
+      if (hush <= 0) hushTill = 0;
+      else if (!hushTill) {
+        hushTill = Date.now() + hush;
+        setTimeout(() => render(), hush + 30);
+      }
       if (!prevSlide || !nowSlide || prevSlide.id !== nowSlide.id) {
         // 쓰던 글은 기기에 남아 있어서, 같은 질문으로 돌아오면 다시 나타난다. 보내진 것으로 읽히지 않게 말하고, 퀴즈가 시작될 때는 가리지 않는다.
         const wrote = typeof draft === 'string' || (prevSlide && prevSlide.type === 'wordcloud');
@@ -631,12 +632,6 @@
       const old = journal.q[s.slide.id];
       if (!old || old.g !== z.got || old.r !== z.right) {
         journal.q[s.slide.id] = { r: !!z.right, g: z.got };
-        changed = true;
-      }
-      if (journal.rank !== (z.rank || 0) || journal.total !== z.total) {
-        journal.rank = z.rank || 0;
-        journal.total = z.total;
-        journal.players = z.players;
         changed = true;
       }
     }
@@ -2057,7 +2052,8 @@
     if (!starDraft) starDraft = s.rated || 0;
     scene({ id: 'ended', h: 36, hero: 164, mood: 1, bubble: '고마워요!' });
     const answered = Object.keys(journal.a).length;
-    const quizzes = Object.keys(journal.q).length;
+    const z = s.score || { total: 0, rank: 0 }; // 마지막 점수와 순위는 서버가 알려 준다: 이 기기는 마지막 문제를 못 봤을 수 있다
+    const quizzes = Object.keys(journal.q).length || z.total;
     const stars = el('div', { class: 'stars', role: 'radiogroup', 'aria-label': '별점' }, [1, 2, 3, 4, 5].map((n) => el('button', { class: n <= starDraft ? 'on' : '', type: 'button', role: 'radio', 'aria-checked': n === starDraft ? 'true' : 'false', 'aria-label': `별 ${n}개`, onclick: () => {
       starDraft = n;
       [...stars.children].forEach((b, k) => {
@@ -2098,8 +2094,8 @@
       stars,
       answered || quizzes || journal.rx ? statsRow([
         answered ? [`${answered}개`, '답한 질문'] : null,
-        quizzes && journal.rank && journal.total ? [`${journal.rank}위`, '퀴즈 순위'] : null,
-        quizzes ? [`${fmtNum(journal.total || 0)}점`, '퀴즈 점수'] : null,
+        quizzes && z.rank ? [`${z.rank}위`, '퀴즈 순위'] : null,
+        quizzes ? [`${fmtNum(z.total)}점`, '퀴즈 점수'] : null,
         journal.rx ? [`${fmtNum(journal.rx)}번`, '보낸 반응'] : null,
       ].filter(Boolean).slice(0, 3)) : null),
     el('footer', { class: 'pl-foot p-foot' }, footErr, sendBtn, away));
@@ -2347,7 +2343,9 @@
       const mineText = answered ? quizText(sl) : '';
       // 점수가 하나도 없으면 순위를 매기지 않는다(0점 1위는 뜻이 없다).
       const rank = z.rank && z.total > 0 ? z.rank : 0;
-      const rankStat = rank ? [`${rank}위`, '지금 순위'] : ['–', '지금 순위'];
+      const peopleStat = [`${fmtNum(z.players)}명`, '참가자'];
+      // 마지막 문제의 정답 장면에서는 순위를 말하지 않는다: 그것이 곧 최종 순위라서 시상대보다 먼저 알게 된다
+      const rankStat = z.last && sl.phase === 'result' ? null : rank ? [`${rank}위`, '지금 순위'] : ['–', '지금 순위'];
       const answerCard = correctText ? el('div', { class: 'recap', style: { '--c': 'var(--good-fill)' } }, el('span', { class: 'n' }, icon('check', 18)), el('div', { class: 'tx' }, el('small', { text: '정답' }), correctText)) : null;
       if (z.late && !z.final) {
         // 정답이 나온 뒤에 들어온 사람: 답할 틈이 없었으니 시간이 다 됐다고 하지 않는다.
@@ -2380,7 +2378,7 @@
           heading(rank ? `지금 ${rank}위예요` : '아직 점수가 없어요', true),
           para(rank ? (z.tie ? '점수가 같으면 더 빨리 맞힌 사람이 앞서요.' : '큰 화면에서 순위표를 함께 봐요.') : '다음 문제부터 점수를 모을 수 있어요.'),
           el('div', { class: 'score plain' }, el('span', { text: `${fmtNum(z.total)}점` })),
-          statsRow([rankStat, [`+${fmtNum(z.got)}점`, '이번 문제'], [`${fmtNum(z.players)}명`, '참가자']])), footWait());
+          statsRow([rankStat, [`+${fmtNum(z.got)}점`, '이번 문제'], peopleStat])), footWait());
       }
       if (z.right) {
         const first = !celebrated.has('right:' + sl.id);
@@ -2388,7 +2386,7 @@
         const num = el('span', { text: first ? '+0점' : `+${fmtNum(z.got)}점` });
         mount(copy(where(), el('span', { class: 'chip good' }, icon('check', 18), el('span', { class: 't', text: `정답 · ${c.mode === 'type' && mineText ? mineText : correctText}` })),
           heading('맞혔어요!', true), el('div', { class: 'score' + (first ? ' stamp' : '') }, num),
-          statsRow([rankStat, [`${fmtNum(z.total)}점`, '내 점수'], z.ms ? [`${secText(z.ms)}초`, '걸린 시간'] : [`${fmtNum(z.players)}명`, '참가자']])), footWait());
+          statsRow([rankStat || peopleStat, [`${fmtNum(z.total)}점`, '내 점수'], z.ms ? [`${secText(z.ms)}초`, '걸린 시간'] : rankStat ? peopleStat : null])), footWait());
         if (first) setTimeout(() => rollNumber(num, z.got, { from: 0, format: (n) => `+${fmtNum(n)}점` }), 320);
         return undefined;
       }
@@ -2396,7 +2394,7 @@
       return mount(copy(where(), z.answered ? el('span', { class: 'chip bad' }, icon('x', 18), el('span', { class: 't', text: `내 답 · ${mineText}` })) : el('span', { class: 'chip ink' }, icon('clock', 18), '답하지 못했어요'),
         heading(z.answered ? '아쉬워요' : '답할 시간이 끝났어요', true), para(z.last ? '곧 최종 순위가 나와요.' : '다음 문제에서 만회할 수 있어요.'),
         answerCard,
-        statsRow([rankStat, [`${fmtNum(z.total)}점`, '내 점수'], ['+0점', '이번 문제']])), footWait());
+        statsRow([rankStat || peopleStat, [`${fmtNum(z.total)}점`, '내 점수'], ['+0점', '이번 문제']])), footWait());
     }
 
     if (sl.type === 'open' && sl.voting) {

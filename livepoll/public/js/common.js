@@ -255,6 +255,12 @@
     return t;
   }
 
+  // 발표 조작 하나(cmd)가 서버에 닿기 전에 다른 기기에서 슬라이드가 넘어갔다: 서버는 하지 않았다. 한 것으로 알지 않게 말해 준다. r은 돌려받은 지금 장면
+  function passedBy(cmd, r) {
+    if (!cmd.slide || !r.slide || r.slide.id === cmd.slide) return;
+    toast(cmd.type === 'reset' ? '그사이 슬라이드가 넘어가서 응답은 지우지 않았어요' : '그사이 슬라이드가 넘어가서 누른 것은 하지 않았어요', { bad: true });
+  }
+
   // ---------- 떠 있는 층(대화창·시트) 공통: 맨 위 층만 키를 받고, Tab은 그 안에서만 돌고, 닫으면 초점이 열기 전 자리로 돌아간다 ----------
   const FOCUSABLE = 'a[href], button, input:not([type=hidden]), textarea, select, [tabindex], [contenteditable]';
   const layers = [];
@@ -772,6 +778,6 @@
     return el('div', { class: 'loading', role: 'status' }, faceOf(HOST), el('div', { class: 'loading-dots', 'aria-hidden': 'true' }, el('i'), el('i'), el('i')), el('p', { text: text || '불러오는 중이에요' }));
   }
 
-  g.LP = { $, $$, el, put, clear, api, icon, logo, crown, HOST, reactionIcon, REACTIONS, toast, modal, confirmBox, sheet, menu, qs, fmtDate, fmtAgo, fmtCode, fmtNum, copyText,
+  g.LP = { $, $$, el, put, clear, api, icon, logo, crown, HOST, reactionIcon, REACTIONS, toast, passedBy, modal, confirmBox, sheet, menu, qs, fmtDate, fmtAgo, fmtCode, fmtNum, copyText,
     num, rollNumber, TYPES, TYPE_NAMES, THEMES, themeOf, roomOf, typeTile, mini, fitMini, questionTier, qrSvg, brand, userAvatar, topbar, requireUser, startPresentation, askFix, emptyState, loading, reducedMotion, onFonts };
 })(window);
