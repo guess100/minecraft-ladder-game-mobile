@@ -340,10 +340,11 @@ table.simple tr:last-child td { border-bottom: 0; }
 .deck-actions { display: flex; align-items: center; gap: 4px; margin-top: 12px; }
 
 /* 슬라이드 축소판 (LP.mini): 실제 무대 마크업을 작은 --u 로 그린다. 부모는 position: relative + 16:9.
-   기본은 u=5px(889×500)로 짠 뒤 통째로 줄이고, data-mini="direct"는 --u 를 실제 크기로 준다(편집 캔버스처럼 큰 자리). */
+   기본은 u=5px(889×500)로 짠 뒤 통째로 줄이고, data-mini="direct"는 --u 를 실제 크기로 준다(편집 캔버스처럼 큰 자리).
+   큰 화면에서만 쓰는 글자 크기의 하한(tokens.css의 vh)은 모두 끈다: 창 높이로 정한 하한이 남으면 작은 그림에서 그 글자만 커진다. */
 .mini-wrap { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
 .mini-wrap > .stage.mini { position: absolute; left: 0; top: 0; width: calc(var(--u) * 177.78); height: calc(var(--u) * 100); min-height: 0; transform-origin: 0 0; overflow: hidden; display: flex; flex-direction: column; background: var(--st-bg); color: var(--st-ink); font-family: var(--font-text); font-size: var(--st-body); line-height: 1.4; padding: var(--st-pad-top) var(--st-pad-x) var(--st-pad-bottom);
-  --st-label: calc(var(--u) * 4.3); --st-body: calc(var(--u) * 3.2); --st-small: calc(var(--u) * 2.4); --st-key-w: 2px; --st-lift: 3px; }
+  --st-h: calc(var(--u) * 5.8); --st-label: calc(var(--u) * 4.3); --st-body: calc(var(--u) * 3.2); --st-small: calc(var(--u) * 2.4); --st-key-w: 2px; --st-lift: 3px; }
 .mini-q { flex: none; margin-top: calc(var(--u) * 3); font-family: var(--font-display); font-weight: 700; font-size: var(--st-q); line-height: var(--lh-display); letter-spacing: var(--track-display); text-wrap: balance; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .mini-q.m { font-size: var(--st-q-m); }
 .mini-q.l { font-size: var(--st-q-l); }

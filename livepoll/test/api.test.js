@@ -1248,6 +1248,47 @@ test('퀴즈: 준비 3·2·1이 끝나야 보기와 타이머가 열리고, 준�
   closeAll(p);
 }));
 
+test('퀴즈: 하다 만 문제로 돌아오면 이미 답한 사람은 보기와 내 답을 그대로 보고, 모두 답했으면 바로 공개한다', () => other({ quizReadyMs: 300 }, async () => {
+  const s = await makeSession([{ type: 'content', question: '앞', config: {} }, { type: 'quiz', question: '되돌아온 문제', config: { options: ['a', 'b', 'c'], correct: [1], seconds: 20 } }, { type: 'content', question: '끝', config: {} }]);
+  const [did, not] = await Promise.all([player(s.code, 905, '답한 사람'), player(s.code, 906, '아직인 사람')]);
+  const phase = (p, name) => p.next((m) => m.type === 'state' && m.phase === name);
+  const clear = () => { for (const p of [did, not]) p.msgs = []; };
+  await cmd(s.id, { type: 'next' });
+  await cmd(s.id, { type: 'next' });
+  await Promise.all([phase(did, 'open'), phase(not, 'open')]);
+  assert.equal((await did.answer(2)).type, 'ack');
+  // 발표자가 앞 슬라이드에 다녀온다
+  await cmd(s.id, { type: 'prev' });
+  clear();
+  await cmd(s.id, { type: 'next' });
+  for (const name of ['wait', 'ready']) {
+    const [a, b] = await Promise.all([phase(did, name), phase(not, name)]);
+    assert.deepEqual([a.slide.mine, a.slide.config.options], [2, ['a', 'b', 'c']], name + ': 답한 휴대폰은 내 답을 보여 줄 수 있다');
+    assert.deepEqual([b.slide.mine, b.slide.config.options, b.slide.config.optionCount], [null, [], 3], name + ': 답하지 않은 휴대폰에는 보기가 먼저 가지 않는다');
+    assert.equal(a.slide.config.correct, undefined, '정답은 아직 아무에게도 보내지 않는다');
+    if (name === 'wait') await cmd(s.id, { type: 'next' });
+  }
+  await Promise.all([phase(did, 'open'), phase(not, 'open')]);
+  assert.equal((await did.answer(1)).type, 'error', '한 번 낸 답은 다시 열려도 바꿀 수 없다');
+  assert.equal((await not.answer(1)).type, 'ack');
+  const end = await phase(did, 'result'); // 둘 다 답했으니 20초를 기다리지 않는다
+  assert.deepEqual([end.quiz.answered, end.quiz.right, end.slide.mine], [true, false, 2]);
+  closeAll(did, not);
+  // 모두 답한 문제를 하다 말고 다녀왔으면, 다시 열자마자 정답이 나온다
+  const s2 = await makeSession([{ type: 'quiz', question: '모두 답한 문제', config: { options: ['a', 'b'], correct: [0], seconds: 20 } }, { type: 'content', question: '끝', config: {} }]);
+  const only = await player(s2.code, 907, '혼자');
+  await cmd(s2.id, { type: 'next' });
+  await phase(only, 'open');
+  await only.answer(0);
+  await cmd(s2.id, { type: 'goto', index: 1 }); // 정답이 저절로 공개되기 전에
+  await cmd(s2.id, { type: 'prev' });
+  only.msgs = [];
+  assert.equal((await cmd(s2.id, { type: 'next' })).json.phase, 'ready');
+  const back = await phase(only, 'result');
+  assert.deepEqual([back.quiz.right, back.slide.mine], [true, 0]);
+  closeAll(only);
+}));
+
 test('정답이 있는 투표형: 핀과 숫자도 공개하면 마감되고 맞고 틀림을 알려 준다', async () => {
   const img = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
   const im = await api('POST', '/api/images', img, { raw: true, headers: { 'content-type': 'image/png' } });

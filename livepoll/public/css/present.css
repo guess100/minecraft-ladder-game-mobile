@@ -403,7 +403,7 @@ body.present:has(.st.with-q) .toast-wrap { right: var(--qw); }
 /* 세로로 긴 창(휴대폰으로 연 발표 화면): 무대는 16:9 그대로 가운데에 작게 두고, 발표자 도구는 창에 붙인다.
    글자 크기의 vh 하한은 끈다(축소판과 같은 규칙). 큰 화면용이라 여기서는 비례만 지킨다. */
 @media (max-aspect-ratio: 1/1) {
-  .st { position: absolute; left: 0; top: 50%; height: 56.25vw; margin-top: -28.125vw; --st-label: calc(var(--u) * 4.3); --st-body: calc(var(--u) * 3.2); --st-small: calc(var(--u) * 2.4); --st-key-w: 1px; --st-lift: 1px; }
+  .st { position: absolute; left: 0; top: 50%; height: 56.25vw; margin-top: -28.125vw; --st-h: calc(var(--u) * 5.8); --st-label: calc(var(--u) * 4.3); --st-body: calc(var(--u) * 3.2); --st-small: calc(var(--u) * 2.4); --st-key-w: 1px; --st-lift: 1px; }
   .st-viz { padding-top: calc(var(--u) * 2.5); }
   .st-tools, .st-handle, .qpanel, .keys-back, .blank, .st-lost { position: fixed; }
   .st-tools { bottom: 14px; }

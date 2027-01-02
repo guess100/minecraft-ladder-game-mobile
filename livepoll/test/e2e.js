@@ -114,6 +114,13 @@ async function boot() {
     await p.waitForSelector('text=환영해요');
     return p;
   };
+  // 화면 없이 API로만 참가하는 사람들: 사람이 많은 장면을 빠르게 만든다
+  t.guests = async (code, n) => {
+    const play = (i, path, body) => fetch(`${base}/api/play/${code}${path}`, { method: body ? 'POST' : 'GET', headers: { 'x-device-token': `guest-${code}-${i}-0000000000`, 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) }).then((r) => r.json());
+    for (let i = 0; i < n; i++) { await play(i, '/state'); await play(i, '/profile', { nickname: `참가자 ${i + 1}`, avatar: `${i % 32}-0-0` }); }
+    return async (i, value) => play(i, '/answer', { slideId: (await play(i, '/state')).slide.id, value });
+  };
+  t.signIn = () => t.hostCtx.request.post(base + '/api/login', { data: { login: 'admin', password: 'admin-pass-1234' } }); // 다른 창에서 로그인한 것과 같다
   // 시험용 전체 자료로 발표를 시작해 세 명을 들이고, 앞의 장은 답을 채워 넘긴 뒤 `to`번째 장(0부터)을 띄운다
   t.startAt = async (to) => {
     const DECK = deck(await uploadPlan(t));
@@ -165,8 +172,15 @@ const PARTS = {
     await host.click('#new-deck');
     await host.waitForURL(/\/edit\?id=/);
     const presId = new URL(host.url()).searchParams.get('id');
+    await host.waitForFunction(() => document.activeElement && document.activeElement.id === 'q-input'); // 새 자료를 열면 바로 질문을 칠 수 있다
+    await host.keyboard.type('편집 화면에서 쓴 질문');
+    assert.equal(await host.textContent('#q-input'), '편집 화면에서 쓴 질문');
+    await host.waitForFunction(() => /^1번 슬라이드, 객관식, 편집 화면에서 쓴 질문/.test(document.querySelector('.ed-thumb').getAttribute('aria-label')));
+    assert.deepEqual(await host.evaluate(() => {
+      const st = getComputedStyle(document.querySelector('.mini-wrap > .stage.mini'));
+      return ['--st-h', '--st-label', '--st-body', '--st-small'].filter((k) => /vh/.test(st.getPropertyValue(k)));
+    }), [], '작은 슬라이드의 글자 크기에는 창 높이로 정한 하한이 남지 않는다: 남으면 편집 화면이 무대와 다르게 보인다');
     await host.fill('.title-input', '분기 워크숍');
-    await host.fill('#q-input', '편집 화면에서 쓴 질문');
     // 보기는 캔버스의 막대에서 바로 고친다
     await host.locator('.opt-text').nth(0).fill('첫째');
     await host.locator('.opt-text').nth(1).fill('둘째');
@@ -250,7 +264,7 @@ const PARTS = {
     await host.fill('.title-input', '로그인이 풀린 뒤에 쓴 제목');
     await host.waitForSelector('.ed-note.is-warn:has-text("로그인이 풀렸어요")');
     assert.equal(await host.inputValue('.title-input'), '로그인이 풀린 뒤에 쓴 제목');
-    await t.hostCtx.request.post(base + '/api/login', { data: { login: 'admin', password: 'admin-pass-1234' } });
+    await t.signIn();
     await host.evaluate(() => window.dispatchEvent(new Event('focus'))); // 새 창에서 로그인하고 돌아왔다
     await saved();
     assert.equal((await hostApi('GET', '/api/presentations/' + presId)).title, '로그인이 풀린 뒤에 쓴 제목');
@@ -666,10 +680,9 @@ const PARTS = {
     const wallDeck = await t.hostApi('POST', '/api/presentations', { title: '쪽지 벽', settings: { theme: 'paper' }, slides: [...['grid', 'bubbles'].map((layout) => ({ type: 'open', question: '회사에 바라는 점을 적어 주세요', config: { layout } })),
       { type: 'quiz', question: '우리나라에서 가장 높은 산은?', config: { mode: 'type', answers: ['한라산'], seconds: 60 } }] });
     const wallRun = await t.hostApi('POST', `/api/presentations/${wallDeck.id}/sessions`, {});
-    const playAs = (i, path, body) => fetch(`${t.base}/api/play/${wallRun.code}${path}`, { method: body ? 'POST' : 'GET', headers: { 'x-device-token': `wall-guest-${i}-0000000000`, 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) }).then((r) => r.json());
-    for (let i = 0; i < 24; i++) { await playAs(i, '/state'); await playAs(i, '/profile', { nickname: `참가자 ${i + 1}`, avatar: `${i}-0-0` }); }
+    const wallGuest = await t.guests(wallRun.code, 24);
     const note = (i) => `${i + 1}번 ` + ['신규 고객에게 보여 줄 짧은 소개 영상이 있으면 좋겠습니다. 지금은 종이 자료뿐이라 첫인상을 남기기 어려워요.', '칭찬 게시판', '회의는 30분 안에 끝내면 좋겠어요'][i % 3];
-    const answerAs = async (i) => playAs(i, '/answer', { slideId: (await playAs(i, '/state')).slide.id, value: note(i) });
+    const answerAs = (i) => wallGuest(i, note(i));
     const wallNow = () => host.evaluate(() => {
       const box = document.querySelector('.st-viz').getBoundingClientRect();
       const cards = [...document.querySelectorAll('.st-viz .vz-card')];
@@ -715,8 +728,7 @@ const PARTS = {
     await wallCmd('next');
     await wallCmd('reveal');
     await waitHost(() => document.querySelector('.st-main').dataset.phase === 'open');
-    const quizId = (await playAs(0, '/state')).slide.id;
-    for (let i = 0; i < 16; i++) await playAs(i, '/answer', { slideId: quizId, value: i < 2 ? '한라산' : `${['설악', '지리', '백두', '북한', '태백', '덕유', '소백', '관악', '오대', '치악', '계룡', '가야', '무등', '팔공'][i - 2]}산` });
+    for (let i = 0; i < 16; i++) await wallGuest(i, i < 2 ? '한라산' : `${['설악', '지리', '백두', '북한', '태백', '덕유', '소백', '관악', '오대', '치악', '계룡', '가야', '무등', '팔공'][i - 2]}산`);
     await wallCmd('reveal');
     await host.waitForSelector('.vz-rows-note');
     assert.equal(await host.textContent('.vz-rows-note'), '그 밖의 답 8가지 · 8명', '16명: 정답 2명, 한 명씩 여섯 줄, 나머지 8명');
@@ -806,6 +818,69 @@ const PARTS = {
     await shot(host, '30-number', 900);
     for (const p of [a, b]) await p.waitForSelector('text=맞혔어요');
     await c.waitForSelector('text=아쉬워요');
+
+    // ================= 도넛과 파이: 긴 이름과 정답 표시 =================
+    t.step = '도넛과 파이';
+    const days = ['월요일 오전에 간단히 모이기', '수요일 점심을 함께 먹으면서', '금요일 오후에 한 주를 마치며', '격주로 번갈아 정하기', '필요할 때만', '온라인으로'];
+    const ringDeck = await t.hostApi('POST', '/api/presentations', { title: '도넛과 파이', settings: { theme: 'paper' }, slides: ['donut', 'pie'].map((layout) => ({ type: 'choice', question: '어느 요일에 모이면 좋을까요?', config: { options: days, layout, correct: [1] } })) });
+    const ringRun = await t.hostApi('POST', `/api/presentations/${ringDeck.id}/sessions`, {});
+    const ringGuest = await t.guests(ringRun.code, 12);
+    await host.goto(`${t.base}/present?s=${ringRun.id}`);
+    await host.waitForSelector('.lobby');
+    // 이름이 값에, 줄이 고리에 닿지 않는가
+    const ringOk = () => host.evaluate(() => {
+      const box = document.querySelector('.st-viz').getBoundingClientRect();
+      const ring = document.querySelector('.st-viz .vz-donut-chart').getBoundingClientRect();
+      const bad = [];
+      for (const [i, row] of [...document.querySelectorAll('.st-viz .vz-legend-row')].entries()) {
+        const text = document.createRange();
+        text.selectNodeContents(row.querySelector('.vz-legend-label'));
+        const name = Math.max(...[...text.getClientRects()].map((r) => r.right));
+        const value = row.querySelector('.vz-row-val').getBoundingClientRect();
+        const badge = row.querySelector('.vz-badge');
+        const end = Math.max(...[...row.children].filter((x) => x.getBoundingClientRect().width).map((x) => x.getBoundingClientRect().right), badge ? badge.getBoundingClientRect().right : 0);
+        if (name > value.left) bad.push(`${i + 1}번 이름이 값에 ${Math.round(name - value.left)}px 겹친다`);
+        if (end > ring.left && row.getBoundingClientRect().left < ring.left) bad.push(`${i + 1}번 줄이 고리에 ${Math.round(end - ring.left)}px 겹친다`);
+      }
+      if (ring.right > box.right + 1 || ring.bottom > box.bottom + 1 || ring.top < box.top - 1) bad.push('고리가 칸을 벗어난다');
+      return bad;
+    });
+    for (const layout of ['donut', 'pie']) {
+      await key('Space');
+      await host.waitForSelector('.st-viz .vz-donut-chart' + (layout === 'pie' ? '.is-pie' : ':not(.is-pie)'), { state: 'attached' });
+      for (let i = 0; i < 12; i++) await ringGuest(i, [[0, 0, 0, 1, 1, 2, 3, 4, 0, 5, 0, 0][i]]);
+      await waitHost(() => !document.querySelector('.st-main.has-side') && [...document.querySelectorAll('.st-viz .vz-legend-row .vz-row-val')].map((x) => x.textContent).join() === '6명,2명,1명,1명,1명,1명');
+      await host.waitForTimeout(900);
+      assert.deepEqual(await ringOk(), [], layout + ': 정답 공개 전');
+      await key('Enter'); // 정답 공개
+      await host.waitForSelector('.st-viz .vz-badge');
+      await host.waitForTimeout(700);
+      assert.deepEqual(await ringOk(), [], layout + ': 정답 공개 후');
+      if (layout === 'pie') await shot(host, '30b-pie-answer', 200);
+      await host.setViewportSize({ width: 1024, height: 768 }); // 4:3 프로젝터
+      await host.waitForTimeout(700);
+      assert.deepEqual(await ringOk(), [], layout + ': 4:3 화면');
+      await host.setViewportSize({ width: 1440, height: 810 });
+    }
+
+    // ================= 발표 중에 로그인이 풀릴 때 =================
+    t.step = '발표 중에 로그인이 풀릴 때';
+    await key('ArrowLeft'); // 도넛으로
+    await waitHost(() => /6명/.test((document.querySelector('.st-viz .vz-legend-row .vz-row-val') || {}).textContent));
+    await host.waitForTimeout(700);
+    const picture = () => host.evaluate(() => [location.pathname, document.querySelector('.st-q').textContent, document.querySelector('.st-viz').textContent].join(' | '));
+    const kept = await picture();
+    await t.hostCtx.clearCookies();
+    await host.waitForSelector('.st-conn:not(.hidden):has-text("로그인이 풀렸어요")');
+    await host.keyboard.press('Space'); // 그동안 누른 키로 화면이 바뀌거나 비지 않는다
+    await host.waitForTimeout(1200);
+    assert.equal(await picture(), kept, '청중이 보던 그림은 그대로 남는다');
+    await shot(host, '30c-signed-out', 0);
+    await t.signIn();
+    await host.waitForFunction(() => document.querySelector('.st-conn').classList.contains('hidden'), null, { timeout: 8000 });
+    assert.equal(await picture(), kept, '다시 로그인하면 보던 자리에서 이어진다');
+    await key('Space');
+    await host.waitForSelector('.st-viz .vz-donut-chart');
   },
   // 퀴즈, 순위표와 시상대, Q&A, 리모컨, 종료와 결과
   async quiz(t) {
@@ -832,7 +907,21 @@ const PARTS = {
     await shot(a, '32-player-quiz');
     assert.ok(await host.evaluate(() => document.querySelectorAll('.st-viz .vz-tile').length === 4 && [...document.querySelectorAll('.st-viz .vz-tile .vz-n')].every((x) => !x.textContent.trim() || x.textContent === '0') && !document.querySelector('.st-viz .vz-tile.is-ok, .st-viz .vz-tile.is-dim')), '응답 중에는 분포와 정답을 보여 주지 않는다');
     await a.locator('.opt').nth(1).click();
-    await b.waitForTimeout(600);
+    // 답을 받다 말고 앞 슬라이드에 다녀와도 이미 답한 휴대폰은 내 답을 쥐고 기다린다. 새로 고쳐도 같다
+    await a.waitForSelector('text=잘 받았어요');
+    await key('ArrowLeft');
+    await slideIs('숫자 맞히기');
+    await key('ArrowRight');
+    await a.waitForSelector('text=내 답은 받아 뒀어요');
+    for (const p of [b, c]) await p.waitForSelector('text=곧 문제가 시작돼요');
+    await a.reload();
+    await a.waitForSelector('text=내 답은 받아 뒀어요');
+    await host.waitForTimeout(1000); // 문제가 막 나온 순간의 다음 키는 흘려보낸다
+    await key('Space'); // 다시 3 · 2 · 1
+    for (const p of [b, c]) await p.waitForSelector('text=곧 보기가 나타나요');
+    assert.equal(await a.locator('text=내 답은 받아 뒀어요').count(), 1, '이미 답한 휴대폰은 다시 세지 않는다');
+    for (const p of [b, c]) await p.waitForSelector('.opt');
+    await b.waitForTimeout(2200); // 처음 열렸을 때 답한 a보다 늦게
     await b.locator('.opt').nth(1).click();
     const tileType = () => host.evaluate(() => [...new Set([...document.querySelectorAll('.st-viz .vz-tile-t')].map((x) => getComputedStyle(x).fontSize + ' ' + getComputedStyle(x).fontWeight))].join(' | '));
     const typeOpen = await tileType();
@@ -1202,6 +1291,53 @@ const PARTS = {
     assert.match(raw2, /김하나/, '이름 기록을 켠 발표는 응답 목록에 이름이 나온다');
     assert.match(raw2, /점심이 정말 맛있었어요/);
     for (const p of crew) await p.context().close();
+
+    // ================= 각자 넘기는 발표: 하다 만 퀴즈와 답하지 않은 척도 =================
+    t.step = '각자 넘기는 발표의 퀴즈';
+    const mixed = await hostApi('POST', '/api/presentations', { title: '퀴즈가 든 설문', settings: { theme: 'paper', pace: 'audience' }, slides: [
+      { type: 'quiz', question: '가장 오래된 부서는?', config: { mode: 'select', options: ['개발', '영업', '디자인'], correct: [1], seconds: 30 } },
+      { type: 'scale', question: '오늘 교육은 어땠나요?', config: { items: ['내용', '진행', '장소'], max: 5 } },
+    ] });
+    const mixedRun = await hostApi('POST', `/api/presentations/${mixed.id}/sessions`, {});
+    const order = (type, extra) => hostApi('POST', `/api/host/sessions/${mixedRun.id}/command`, { type, ...extra });
+    const [m1, m2] = await Promise.all([t.join(mixedRun.code, '정하늘'), t.join(mixedRun.code, '오바다', { poll: true })]);
+    await order('next');
+    for (const p of [m1, m2]) await p.waitForSelector('text=곧 문제가 시작돼요');
+    await order('next');
+    for (const p of [m1, m2]) await p.waitForSelector('.opt');
+    await m1.locator('.opt').nth(1).click();
+    await m1.waitForSelector('text=잘 받았어요');
+    await order('goto', { index: 1 }); // 발표자가 다른 슬라이드에 다녀온다
+    await order('goto', { index: 0 });
+    await m1.waitForSelector('text=내 답은 받아 뒀어요');
+    await m2.waitForSelector('text=곧 문제가 시작돼요');
+    await m1.reload(); // 다시 들어오면 아직 답하지 않은 질문부터 본다. 앞으로 돌아가도 내 답은 그대로다
+    await m1.waitForSelector('.rate');
+    await m1.click('.pl-foot .btn:has-text("이전")');
+    await m1.waitForSelector('text=내 답은 받아 뒀어요');
+    await order('next');
+    await m2.waitForSelector('.opt');
+    await m2.locator('.opt').nth(0).click(); // 둘 다 답했다: 정답이 저절로 공개된다
+    await m1.waitForSelector('text=맞혔어요');
+    await m2.waitForSelector('text=아쉬워요');
+
+    t.step = '답하지 않은 척도에서 끝난 발표';
+    await order('goto', { index: 1 });
+    for (const p of [m1, m2]) {
+      if (await p.locator('.rate').count()) continue;
+      await p.click('.pace-go');
+      await p.waitForSelector('.rate');
+    }
+    await m1.locator('.rate').nth(0).locator('.rate-btns button').nth(3).click(); // 한 사람은 하나만 고르고, 한 사람은 손대지 않았다
+    await order('end');
+    for (const p of [m1, m2]) {
+      await p.waitForSelector('text=발표가 끝났어요', { timeout: 8000 });
+      await p.locator('.stars button').nth(3).click();
+      await p.click('.pl-foot .btn.primary');
+      await p.waitForSelector('text=소중한 의견 고마워요');
+      assert.equal(await p.locator('.error-text:visible, .toast.bad:visible').count(), 0, '별점을 보내는데 답하지 않은 척도의 안내가 나오지 않는다');
+      await p.context().close();
+    }
   },
 };
 
