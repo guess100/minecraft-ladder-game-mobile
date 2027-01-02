@@ -542,6 +542,7 @@
       return on;
     }
     clockWrap.classList.remove('is-closing');
+    clockWrap.classList.toggle('is-slim', v.slide.type !== 'quiz' && (v.slide.config.options || v.slide.config.items || []).length > 7);
     show(clockWrap, true);
     if (!clock) {
       clock = { fill: el('i'), num: el('b'), end: el('span', { class: 't-end' }) };
@@ -1644,6 +1645,7 @@
   function syncLane() {
     slideEl.style.setProperty('--tools-w', tools.offsetWidth + 'px');
     fitFoot();
+    clearLane();
   }
   // 슬라이드 목록에서 골라 바로 이동한다.
   async function slideList(e) {
@@ -1880,7 +1882,16 @@
     }
     toolsShown = false;
     root.classList.remove('tools-on', 'tools-peek');
+    clearLane();
   };
+  // 4위와 5위는 아랫줄 오른쪽에 선다. 도구 모음이 떠 있는 동안 그 밑에 걸리는 사람은 잠시 비운다: 이름이 반쯤 잘려 보이지 않게
+  function clearLane() {
+    const mid = window.innerWidth / 2;
+    for (const n of viz.querySelectorAll('.vz-runner')) {
+      const r = n.getBoundingClientRect();
+      n.classList.toggle('is-under', toolsShown && r.bottom > tools.offsetTop && r.left < mid + tools.offsetWidth / 2 + 8 && r.right > mid - tools.offsetWidth / 2 - 8);
+    }
+  }
   function wake(how, hold) { // how: 'full' 도구 모음, 'peek' 손잡이, 없으면 마우스 화살표만
     root.classList.remove('idle');
     clearTimeout(idleTimer);
@@ -1890,6 +1901,7 @@
     toolsShown = how === 'full';
     root.classList.toggle('tools-on', toolsShown);
     root.classList.toggle('tools-peek', !toolsShown);
+    clearLane();
     clearTimeout(toolsTimer);
     toolsTimer = setTimeout(hideTools, hold || 2500);
   }

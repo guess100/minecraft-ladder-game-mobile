@@ -916,6 +916,71 @@ const PARTS = {
       await host.setViewportSize({ width: 1440, height: 810 });
     }
 
+    // ================= 가장 빽빽한 화면: 보기 10개 + 세 줄 질문 + 타이머, 그리고 시상대의 4위 =================
+    t.step = '가장 빽빽한 화면';
+    const many = ['고객에게 먼저 묻고 빠르게 고치기', '반복되는 일을 자동으로 바꾸기', '새로 온 동료가 빨리 자리 잡게 돕기', '회의를 줄이고 글로 남기기', '자리를 바꿔 앉아 보기', '점심시간 산책 모임 만들기', '보고서 양식을 하나로 맞추기', '칭찬을 나누는 시간 갖기', '신규 입사자 안내 영상 만들기', '부서끼리 서로의 일을 소개하는 날'];
+    const longQ = '다음 분기에 우리 팀이 가장 먼저 힘을 모아야 할 일은 무엇이라고 생각하시나요? 지난 분기에 나온 이야기와 올해 목표를 함께 떠올리며 골라 주세요';
+    const fullDeck = await t.hostApi('POST', '/api/presentations', { title: '빽빽한 화면', settings: { theme: 'paper', quizBoard: 'final' }, slides: [
+      { type: 'choice', question: '찬성하시나요?', config: { options: ['네', '아니요'] } },
+      { type: 'choice', question: longQ, config: { options: many } },
+      { type: 'scale', question: longQ, config: { items: many.slice(0, 8), max: 5 } },
+      { type: 'quiz', question: '첫 제품은?', config: { mode: 'select', options: ['한빛', '새벽'], correct: [0], seconds: 30 } },
+    ] });
+    const fullRun = await t.hostApi('POST', `/api/presentations/${fullDeck.id}/sessions`, {});
+    const fullGuest = await t.guests(fullRun.code, 12);
+    const order = (type, more) => t.hostApi('POST', `/api/host/sessions/${fullRun.id}/command`, { type, ...more });
+    await host.goto(`${t.base}/present?s=${fullRun.id}`);
+    await host.waitForSelector('.lobby');
+    // 가장 낮은 글이 아랫줄에 닿지 않고, 가장 작은 글도 본문 크기(3.2u)보다 작지 않다
+    const roomy = async (when) => {
+      await host.waitForTimeout(900);
+      const [gap, size] = await host.evaluate(() => {
+        const u = Math.min(innerHeight, innerWidth * .5625) / 100;
+        const wrap = document.querySelector('.st-viz > *');
+        const leaves = [...wrap.querySelectorAll('*')].filter((n) => !n.childElementCount && n.textContent.trim() && n.getBoundingClientRect().width && getComputedStyle(n).visibility === 'visible');
+        const names = [...wrap.querySelectorAll('.vz-row-label, .vz-slabel')];
+        return [(document.querySelector('.st-prog').getBoundingClientRect().top - Math.max(...leaves.map((n) => n.getBoundingClientRect().bottom))) / u, Math.min(...names.map((n) => parseFloat(getComputedStyle(n).fontSize))) * (Number(wrap.style.zoom) || 1) / u];
+      });
+      assert.ok(gap > 0 && size > 3.15, `${when}: 아랫줄까지 ${gap.toFixed(1)}u, 글자 ${size.toFixed(2)}u`);
+    };
+    await order('goto', { index: 0 });
+    await order('timer', { seconds: 300 });
+    await host.waitForSelector('.st-clockwrap:not(.hidden):not(.is-slim)');
+    for (const [index, what, value] of [[1, '보기 10개', (i) => [i % 10]], [2, '문항 8개', (i) => many.slice(0, 8).map((_, k) => 1 + ((i + k) % 5))]]) {
+      await order('goto', { index });
+      await order('timer', { seconds: 300 }); // 타이머가 얇아지는 바로 그때 차트가 칸을 재도 다 자란 칸에 맞춘다
+      await host.waitForSelector('.st-clockwrap.is-slim:not(.hidden)');
+      await host.waitForSelector(index === 1 ? '.st-viz .vz-rows.is-wait' : '.st-viz .vz-scale.is-wait');
+      await roomy(what + ', 기다리는 동안');
+      for (let i = 0; i < 12; i++) await fullGuest(i, value(i));
+      await waitHost(() => document.querySelector('.st-viz > .vz-rows:not(.is-wait), .st-viz > .vz-scale:not(.is-wait)'));
+      await roomy(what + ', 결과');
+      if (index === 1) await shot(host, '30d-ten-rows-timer', 300);
+    }
+    await order('goto', { index: 3 });
+    await order('reveal');
+    await host.waitForSelector('.st-viz .vz-tile');
+    for (let i = 0; i < 12; i++) await fullGuest(i, 0);
+    await waitHost(() => /12명이 (답|맞)/.test(document.querySelector('.st-slide').textContent));
+    await host.waitForTimeout(700);
+    await order('next');
+    await host.waitForSelector('.vz-runner', { timeout: 8000 });
+    // 도구 모음이 떠 있는 동안 그 밑에 걸리는 4위·5위는 비켜 있다가, 도구가 사라지면 돌아온다
+    const runners = () => host.evaluate(() => {
+      const bar = document.querySelector('.st-tools').getBoundingClientRect();
+      const on = [...document.querySelectorAll('.vz-runner')].filter((n) => getComputedStyle(n).visibility === 'visible').map((n) => n.getBoundingClientRect());
+      return [on.length, document.querySelector('.st.tools-on') ? on.filter((r) => r.left < bar.right && r.right > bar.left && r.bottom > bar.top).length : 0];
+    });
+    await host.mouse.move(700, 790);
+    await host.waitForSelector('.st.tools-on');
+    await host.waitForTimeout(400);
+    assert.deepEqual(await runners(), [1, 0], '도구에 걸리는 4위만 비킨다');
+    await host.mouse.move(700, 60);
+    await host.waitForFunction(() => !document.querySelector('.st.tools-on'), null, { timeout: 9000 });
+    assert.deepEqual(await runners(), [2, 0]);
+    await host.goto(`${t.base}/present?s=${ringRun.id}`);
+    await host.waitForSelector('.st-viz .vz-donut-chart');
+
     // ================= 발표 중에 로그인이 풀릴 때 =================
     t.step = '발표 중에 로그인이 풀릴 때';
     await key('ArrowLeft'); // 도넛으로

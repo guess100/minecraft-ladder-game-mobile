@@ -137,14 +137,20 @@ body.present { --pu: min(1vh, .5625vw); --tb-h: max(48px, calc(var(--pu) * 6)); 
 @keyframes rd-beat { from { transform: scale(.82); } }
 
 /* ---------- 타이머 줄: 남은 시간만큼 찬 띠, 그 끝을 타고 가는 잉크 원판 ---------- */
-.st-clockwrap { flex: none; --p: 1; display: flex; align-items: center; gap: calc(var(--u) * 2.4); height: calc(var(--u) * 14); margin-top: calc(var(--u) * .6); transition: height var(--t-base) var(--ease-out), margin-top var(--t-base) var(--ease-out), opacity var(--t-fast); }
-.st-clockwrap.is-closing { height: 0; margin-top: 0; opacity: 0; }
+.st-clockwrap { flex: none; --p: 1; --d: 13; display: flex; align-items: center; gap: calc(var(--u) * 2.4); height: calc(var(--u) * (var(--d) + 1)); margin-top: calc(var(--u) * .6); }
+/* 접힐 때만 움직인다: 나타나거나 얇아질 때도 움직이면, 그 사이에 칸을 잰 차트가 다 자라지 않은 칸에 맞춰 작아진 채로 남는다 */
+.st-clockwrap.is-closing { height: 0; margin-top: 0; opacity: 0; transition: height var(--t-base) var(--ease-out), margin-top var(--t-base) var(--ease-out), opacity var(--t-fast); }
 .t-rail { flex: 1 1 0; min-width: 0; position: relative; height: 100%; display: flex; align-items: center; }
 .t-track { flex: 1 1 0; height: calc(var(--u) * 3.2); border-radius: 99px; background: var(--st-sunken); overflow: hidden; }
-.t-track i { display: block; height: 100%; width: calc(var(--u) * 6.5 + (100% - var(--u) * 13) * var(--p)); border-radius: 99px; background: var(--st-primary); }
-.st-clock { position: absolute; top: 50%; left: calc(var(--u) * 6.5 + (100% - var(--u) * 13) * var(--p)); width: calc(var(--u) * 13); height: calc(var(--u) * 13); margin: calc(var(--u) * -6.5) 0 0 calc(var(--u) * -6.5); border-radius: 50%; background: var(--st-ink); color: var(--st-bg); display: grid; place-items: center; font-family: var(--font-display); font-size: var(--st-q); line-height: 1; transition: background-color var(--t-base); }
+.t-track i { display: block; height: 100%; width: calc(var(--u) * var(--d) / 2 + (100% - var(--u) * var(--d)) * var(--p)); border-radius: 99px; background: var(--st-primary); }
+.st-clock { position: absolute; top: 50%; left: calc(var(--u) * var(--d) / 2 + (100% - var(--u) * var(--d)) * var(--p)); width: calc(var(--u) * var(--d)); height: calc(var(--u) * var(--d)); margin: calc(var(--u) * var(--d) / -2) 0 0 calc(var(--u) * var(--d) / -2); border-radius: 50%; background: var(--st-ink); color: var(--st-bg); display: grid; place-items: center; font-family: var(--font-display); font-size: var(--st-q); line-height: 1; transition: background-color var(--t-base); }
 .st-clock b { font-weight: 700; letter-spacing: 0; }
 .st-clock.is-long { font-size: var(--st-label); }
+/* 보기나 문항이 여덟 개 이상이면 얇은 줄이 된다: 막대에 자리를 내준다 */
+.st-clockwrap.is-slim { --d: 9; margin-top: calc(var(--u) * .2); }
+.is-slim .t-track { height: calc(var(--u) * 2.4); }
+.is-slim .st-clock { font-size: var(--st-q-l); }
+.is-slim .st-clock.is-long { font-size: var(--st-body); }
 .st-clock.is-beat { animation: st-beat 200ms var(--ease-out); }
 .st-clock.is-over { background: var(--st-bad); color: var(--st-on-fill); }
 .t-end { flex: none; min-width: calc(var(--u) * 7.1); text-align: right; font-size: var(--st-body); color: var(--st-ink-2); white-space: nowrap; }

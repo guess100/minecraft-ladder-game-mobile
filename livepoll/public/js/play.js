@@ -1010,9 +1010,10 @@
     if (full) field.dataset.full = '1';
     else delete field.dataset.full;
     const q = titleOf(sl);
+    // 여러 개를 골라도 되는 것은 질문 위에서 말한다: 보기가 많으면 그 아래에 쓴 말은 화면 밖으로 밀린다
     put(clear(field), headEl(),
       el('div', { class: 'p-qwrap' },
-        el('div', { class: 'p-qtop' }, el('p', { class: 'pl-kicker p-eyebrow', text: `${index + 1} / ${total} · ${kindOf(sl)}` }), moreBtn(sl.id)),
+        el('div', { class: 'p-qtop' }, el('p', { class: 'pl-kicker p-eyebrow', text: `${index + 1} / ${total} · ${kindOf(sl)}${sl.type === 'choice' && sl.config.multi ? ' · 여러 개 고를 수 있어요' : ''}` }), moreBtn(sl.id)),
         q ? el('h1', { class: 'p-q disp' + (q.length > 90 ? ' xl' : q.length > 40 ? ' l' : ''), text: q }) : null),
       timerBar);
     root.classList.remove('is-scene');
@@ -1380,7 +1381,7 @@
       } }, el('span', { class: 'n', text: String(i + 1) }), el('span', { class: 't', text: o }), el('span', { class: 'chk' }, icon('check', 15))));
       setSubmit({ valid: () => draft.length > 0, value: () => draft });
       return { body: bodyOf('', el('div', { class: 'opts' + (btns.length > 5 ? ' many' : ''), style: { '--n': String(btns.length) }, role: c.multi ? 'group' : 'radiogroup', 'aria-label': '보기' }, btns),
-        el('p', { class: 'p-hint', text: c.multi ? '여러 개 고를 수 있어요' : '하나만 고를 수 있어요' })), pick: btns };
+        c.multi ? null : el('p', { class: 'p-hint', text: '하나만 고를 수 있어요' })), pick: btns };
     },
     quiz(sl) {
       const c = sl.config;

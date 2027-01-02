@@ -52,9 +52,9 @@
 .vz-fit > [data-step="lw"] { --labw: calc(var(--u) * 80); --lines: 4; --airy: calc(var(--u) * 1); }
 .vz-fit > :is([data-step="ml"], [data-step="mm"]) { --pct: var(--st-body); --lines: 1; --barh: calc(var(--u) * 7.4); --pad: calc(var(--u) * .6); --rowh: 11; --airy: 0px; }
 .vz-fit > [data-step="mm"] { --val: var(--st-label); --pad: calc(var(--u) * .5); }
-.vz-fit > [data-step="md"], .vz-fit > [data-step="sm"], .vz-fit > [data-step="xs"] { --lab: var(--st-body); --val: var(--st-label); --pct: var(--st-body); --labw: calc(var(--u) * 62); --lines: 2; --lh: 1.15; --barh: calc(var(--u) * 7.4); --pad: calc(var(--u) * .7); --rowh: 11; --airy: calc(var(--u) * .7); }
+.vz-fit > :is([data-step="md"], [data-step="sm"], [data-step="xs"], [data-step="xx"]) { --lab: var(--st-body); --val: var(--st-label); --pct: var(--st-body); --labw: calc(var(--u) * 62); --lines: 2; --lh: 1.15; --barh: calc(var(--u) * 7.4); --pad: calc(var(--u) * .7); --rowh: 11; --airy: calc(var(--u) * .7); }
 .vz-fit > [data-step="sm"] { --labw: calc(var(--u) * 82); --pad: calc(var(--u) * .5); --airy: calc(var(--u) * .5); }
-.vz-fit > [data-step="xs"] { --labw: calc(var(--u) * 82); --lines: 1; --pad: calc(var(--u) * .4); --airy: 0px; }
+.vz-fit > :is([data-step="xs"], [data-step="xx"]) { --labw: calc(var(--u) * 82); --lines: 1; --pad: calc(var(--u) * .4); --airy: 0px; }
 
 /* 줄은 적은데 글이 길어 본문 크기가 된 경우: 표식까지 작아지지는 않는다 */
 .vz-fit > .vz-roomy:is([data-step="md"], [data-step="sm"]) { --barh: calc(var(--u) * 11); --rowh: 18; --lines: 4; --val: var(--st-h); --pct: var(--st-label); }
@@ -67,11 +67,14 @@
   display: grid; grid-template-columns: max-content minmax(0, 1fr); grid-template-rows: repeat(var(--n, 4), minmax(min-content, 1fr)); font-size: var(--st-body); flex: 1 1 auto; min-height: 0; width: 100%; max-height: calc(var(--u) * (var(--rowh) * var(--n, 4) + var(--noteh, 0))); }
 .vz-rows:has(> .vz-rows-note:not(:empty)) { --noteh: 7; }
 .vz-rows[data-rows="few"] { --key: 8; --no: 5; --blkw: 22; --blkh: 13.5; --blkno: 8; }
-.vz-rows[data-rows="many"] { --key: 4.8; --no: 3.2; --blkw: 10; --blkh: 6.6; --blkno: 3.8; --blkgap: 1.6; }
+.vz-rows[data-rows="many"] { --key: 4.8; --no: 3.2; --blkw: 10; --blkh: 6.6; --blkno: 3.8; --blkgap: 1.6; --blkmin: 3.5; }
 /* 줄의 높이는 글 단계가 아니라 줄 수로 정한다: 기다릴 때와 결과가 열렸을 때 이름이 같은 높이에 있게 */
 .vz-fit > .vz-rows { --rowh: 19; --barh: calc(var(--u) * 10.4); --pad: calc(var(--u) * 1.6); }
 .vz-fit > .vz-rows[data-rows="few"] { --rowh: 20; --barh: calc(var(--u) * 12); --pad: calc(var(--u) * 2); }
 .vz-fit > .vz-rows[data-rows="many"] { --rowh: 11; --barh: calc(var(--u) * 6); --pad: calc(var(--u) * .9); --val: var(--st-label); }
+/* 보기가 열 개인데 질문이 길거나 타이머까지 있을 때: 글은 본문 크기 그대로 두고 값과 번호표, 줄 사이를 조인다 */
+.vz-fit > .vz-rows[data-rows="many"][data-step="xx"] { --val: var(--st-body); --key: 4.2; --no: 2.9; --pad: calc(var(--u) * .25); --barh: calc(var(--u) * 3.7); }
+.vz-rows[data-step="xx"] .vz-row-head { padding-block: calc(var(--u) * .12); }
 .vz-row { display: contents; }
 .vz-row-head { display: flex; align-items: center; min-width: 0; padding-right: calc(var(--u) * 3); }
 .vz-row-tag { flex: none; display: grid; grid-template: 100% / 100%; place-items: center; width: calc(var(--u) * var(--key)); height: calc(var(--u) * var(--key)); margin-right: calc(var(--u) * 1.8); }
@@ -98,7 +101,7 @@
 .vz-val .vz-badge { position: static; align-self: center; margin: calc(var(--u) * -2) 0 calc(var(--u) * -2) calc(var(--u) * .8); transform: rotate(-2deg); } /* 위아래를 음수로: 표시가 값보다 높아도 값이 막대 한가운데에서 밀리지 않게 */
 .vz-val .vz-badge.is-in { animation-name: vz-stamp-in; }
 @keyframes vz-stamp-in { from { transform: scale(1.4); opacity: 0; } to { transform: rotate(-2deg); opacity: 1; } }
-.vz-fit > :is([data-step="md"], [data-step="sm"], [data-step="xs"]) .vz-badge { padding: calc(var(--u) * .2) calc(var(--u) * 1.6) calc(var(--u) * .2) calc(var(--u) * 1); }
+.vz-fit > :is([data-step="md"], [data-step="sm"], [data-step="xs"], [data-step="xx"]) .vz-badge { padding: calc(var(--u) * .2) calc(var(--u) * 1.6) calc(var(--u) * .2) calc(var(--u) * 1); }
 .vz-row.is-dim .vz-row-bar { background: var(--st-sunken); border-color: var(--st-dim-line); box-shadow: none; }
 .vz-row.is-dim .vz-row-n { background: var(--st-sunken); border-color: var(--st-dim-line); color: var(--st-ink-2); }
 .vz-row.is-dim .vz-row-label, .vz-row.is-dim .vz-row-val { color: var(--st-ink-2); }
@@ -110,11 +113,12 @@
 .vz-rows.is-wait { grid-template-columns: minmax(0, 1fr) 0; }
 .vz-rows.is-wait.is-collect { width: auto; margin-right: calc(var(--u) * var(--side, 57)); }
 .is-wait .vz-row-head { padding-right: 0; }
-.is-wait .vz-row-tag { width: calc(var(--u) * var(--blkw)); height: calc(100% - var(--u) * var(--blkgap)); min-height: calc(var(--u) * 4.2); max-height: calc(var(--u) * var(--blkh)); margin-right: calc(var(--u) * 3); }
+.is-wait .vz-row-tag { width: calc(var(--u) * var(--blkw)); height: calc(100% - var(--u) * var(--blkgap)); min-height: calc(var(--u) * var(--blkmin, 4.2)); max-height: calc(var(--u) * var(--blkh)); margin-right: calc(var(--u) * 3); }
 .is-wait .vz-row-n { border-radius: min(var(--st-r-mark), var(--u) * var(--blkh) * .22); font-size: calc(var(--u) * var(--blkno)); box-shadow: 0 var(--st-lift) 0 var(--st-key); }
 .is-wait .vz-row-label { max-width: none; margin: 0; }
 .is-wait .vz-row-cell { visibility: hidden; padding-inline: 0; }
 .is-wait .vz-row-cell::before { opacity: 0; }
+.vz-fit > .vz-rows.is-wait:not(.is-vert) .vz-row-cell { height: 0; padding-block: 0; overflow: hidden; } /* 보이지 않는 값이 줄의 높이를 차지하지 않게: 보기가 열 개여도 이름이 작아지지 않는다 */
 .vz-rows.is-wait[data-step^="wh"] { --lab: var(--st-h); }
 .vz-rows.is-wait[data-step^="wb"] { --lab: var(--st-body); }
 .vz-rows.is-wait[data-step$="4"] { --lines: 4; }
@@ -302,7 +306,9 @@
    ===================================================================== */
 .vz-scale { --labw: calc(var(--u) * 54); flex: 1 1 auto; min-height: 0; width: 100%; display: grid; grid-template-columns: max-content minmax(0, 1fr) max-content; grid-template-rows: repeat(var(--n, 3), minmax(min-content, 1fr)) auto; column-gap: calc(var(--u) * 4); max-height: calc(var(--u) * (var(--rowh) * var(--n, 3) + 9)); }
 .vz-fit > .vz-scale[data-step="xl"] { --labw: calc(var(--u) * 58); }
-.vz-fit > .vz-scale:is([data-step="lw"], [data-step="sm"], [data-step="xs"]) { --labw: calc(var(--u) * 72); }
+.vz-fit > .vz-scale:is([data-step="lw"], [data-step="sm"], [data-step="xs"], [data-step="xx"]) { --labw: calc(var(--u) * 72); }
+.vz-fit > .vz-scale[data-step="xx"] { --val: var(--st-body); --lh: 1.1; --pad: calc(var(--u) * .25); } /* 문항이 여덟 개인데 질문이 길고 타이머까지 있을 때 */
+.vz-scale[data-step="xx"] .vz-sfill { min-height: calc(var(--u) * 3.2); }
 .vz-srow { display: contents; }
 .vz-slabel { align-self: center; max-width: var(--labfit, var(--labw)); margin: var(--airy) 0; font-size: var(--lab); line-height: var(--lh); overflow: hidden; display: -webkit-box; -webkit-line-clamp: var(--lines); -webkit-box-orient: vertical; }
 .vz-srail { position: relative; min-width: 0; display: flex; align-items: center; padding: var(--pad) 0 var(--pad) calc(var(--st-key-w) / 2); background-image: linear-gradient(to right, var(--st-ink-2) var(--st-key-w), transparent 0), linear-gradient(to right, var(--st-line) var(--st-key-w), transparent var(--st-key-w)); background-size: 100% 100%, calc((100% - var(--st-key-w)) / (var(--max, 5) - 1)) 100%; }
@@ -313,9 +319,9 @@
 .vz-avg { min-width: 1.75em; font-size: var(--val); line-height: 1; letter-spacing: var(--track-display); text-align: right; }
 .vz-sval span:not(.dg) { font-size: var(--st-body); color: var(--st-ink-2); }
 /* 줄이 많을 때의 가는 줄(막대와 같다). 눈금 칸의 가상 요소는 레일이 쓰므로 값 칸에서 왼쪽으로 긋는다 */
-.vz-fit > .vz-scale:is([data-step="md"], [data-step="sm"], [data-step="xs"]) { clip-path: inset(calc(var(--u) * -4) calc(var(--u) * -4) calc(var(--u) * -4) 0); }
-.vz-fit > .vz-scale:is([data-step="md"], [data-step="sm"], [data-step="xs"]) .vz-sval { position: relative; align-self: stretch; align-items: center; }
-.vz-fit > .vz-scale:is([data-step="md"], [data-step="sm"], [data-step="xs"]) .vz-srow:not(.is-lead) .vz-sval::before { content: ""; position: absolute; top: 0; right: 0; width: calc(var(--u) * 200); height: 1px; background: var(--st-line); }
+.vz-fit > .vz-scale:is([data-step="md"], [data-step="sm"], [data-step="xs"], [data-step="xx"]) { clip-path: inset(calc(var(--u) * -4) calc(var(--u) * -4) calc(var(--u) * -4) 0); }
+.vz-fit > .vz-scale:is([data-step="md"], [data-step="sm"], [data-step="xs"], [data-step="xx"]) .vz-sval { position: relative; align-self: stretch; align-items: center; }
+.vz-fit > .vz-scale:is([data-step="md"], [data-step="sm"], [data-step="xs"], [data-step="xx"]) .vz-srow:not(.is-lead) .vz-sval::before { content: ""; position: absolute; top: 0; right: 0; width: calc(var(--u) * 200); height: 1px; background: var(--st-line); }
 .vz-saxis { grid-column: 2; min-width: 0; padding-top: calc(var(--u) * .8); font-size: var(--st-body); line-height: 1.2; }
 .vz-sticks { display: flex; justify-content: space-between; font-weight: 700; }
 .vz-sticks span { width: 0; display: flex; justify-content: center; white-space: nowrap; }
@@ -333,6 +339,7 @@
 .vz-scale.is-wait .vz-srail::after { content: ""; position: absolute; top: 50%; left: calc(-50% / (var(--max, 5) - 1)); right: calc(-50% / (var(--max, 5) - 1)); height: calc(var(--u) * 4); transform: translateY(-50%);
   background: radial-gradient(circle closest-side, var(--st-card) 0 72%, var(--st-key-hi, var(--st-key)) 75% 87%, transparent 90%) 0 0 / calc(100% / var(--max, 5)) 100%; }
 .vz-fit > .vz-scale.is-wait:is([data-step="xl"], [data-step="lg"], [data-step="lw"]) .vz-srail::after { height: calc(var(--u) * 5); }
+.vz-fit > .vz-scale.is-wait[data-step="xx"] .vz-srail::after { height: calc(var(--u) * 3.2); }
 .vz-scale.is-wait .vz-sends { margin: 0 calc(var(--u) * -2); }
 
 /* ---------- 거미줄: 항목이 5개 이상일 때만 ---------- */
@@ -574,6 +581,7 @@
 .vz-runner em { font-style: normal; color: var(--st-ink-2); }
 .vz-runner b { font-weight: 400; color: var(--st-ink-2); }
 .vz-runner .ava { width: calc(var(--u) * 6); height: calc(var(--u) * 6); }
+.vz-runner.is-under { visibility: hidden; } /* 도구 모음이 떠 있는 동안 그 밑에 걸리는 사람(present.js clearLane) */
 
 /* 색종이: 납작한 조각. 하늘(빈 곳)에만 */
 .vz-confetti { position: absolute; left: calc(var(--u) * -8); right: calc(var(--u) * -8); bottom: 0; top: calc(var(--u) * -36); pointer-events: none; overflow: hidden; z-index: 0; }

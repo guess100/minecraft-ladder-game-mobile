@@ -497,8 +497,10 @@
       // 줄 수에 맞는 단계: 1~3줄은 크게, 4~6줄은 이름 크기, 그보다 많으면 한 줄일 때만 이름 크기, 아니면 본문 크기(이름 칸을 넓히고, 그래도 넘치면 한 줄로)
       // 기다리는 동안(w…)은 이름이 주인공이라 한 단계 크게 시작한다
       const steps = wait ? (n <= 3 ? ['wh2', 'wl3', 'wb4', 'wb2', 'wb1'] : n <= 6 ? ['wh1', 'wl2', 'wb3', 'wb2', 'wb1'] : ['wl1', 'wb2', 'wb1'])
-        : n <= 3 ? ['xl', 'lg', 'lw', 'md', 'sm', 'xs'] : n <= 6 ? ['lg', 'lw', 'md', 'sm', 'xs'] : ['ml', 'mm', 'md', 'sm', 'xs'];
+        : n <= 3 ? ['xl', 'lg', 'lw', 'md', 'sm', 'xs'] : n <= 6 ? ['lg', 'lw', 'md', 'sm', 'xs'] : ['ml', 'mm', 'md', 'sm', 'xs', 'xx'];
+      if (wrap.style.zoom) wrap.style.zoom = ''; // 통째로 줄여 둔 채로 재면 단계를 잘못 고른다
       pickStep(v, wrap, steps, items.map((it) => it.label).join('\u0001') + '|' + wait + side + (o.size || ''), () => live.map((r) => r.lab), o.tune && (() => o.tune(v, live)));
+      if (!vert && wrap.dataset.step === steps[steps.length - 1]) fitScale(root, wrap); // 가장 작은 단계로도 넘치면(보기 10개 + 세 줄 질문 + 타이머) 통째로 조금 줄인다: 아랫줄을 덮지 않는다
     }
     if (!cx.fit && o.tune && n) o.tune(v, live);
     if (n && !wait && !o.pile) {
@@ -1464,7 +1466,7 @@
       v.stepSig = '';
       v.wrap.style.removeProperty('--labfit');
     }
-    pickStep(v, v.wrap, items.length <= 3 ? ['xl', 'lg', 'lw', 'md', 'sm', 'xs'] : items.length <= 6 ? ['lg', 'lw', 'md', 'sm', 'xs'] : ['ml', 'mm', 'md', 'sm', 'xs'], items.join('\u0001'), () => v.list.map((r) => r.lab));
+    pickStep(v, v.wrap, items.length <= 3 ? ['xl', 'lg', 'lw', 'md', 'sm', 'xs'] : items.length <= 6 ? ['lg', 'lw', 'md', 'sm', 'xs'] : ['ml', 'mm', 'md', 'sm', 'xs', 'xx'], items.join('\u0001'), () => v.list.map((r) => r.lab));
     // 눈금 사이가 좁으면 숫자는 양 끝만 쓴다
     const rail = v.axis.clientWidth / cx.u;
     v.wrap.classList.toggle('is-ends', rail / Math.max(1, max - 1) < (max > 9 ? 5 : 3.6));
