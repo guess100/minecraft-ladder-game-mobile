@@ -394,7 +394,7 @@ function createApp(opts = {}) {
   });
   route('POST', '/api/play/:code/answer', {}, ({ req, params, body, ip }) => {
     const { s, pid } = playJoin(req, params, ip);
-    return { ok: true, mine: s.answer(pid, body.slideId, body.value) };
+    return { ok: true, mine: s.answer(pid, body.slideId, body.value, body.once) };
   });
   route('POST', '/api/play/:code/profile', {}, ({ req, params, body, ip }) => {
     const { s, pid } = playJoin(req, params, ip);
@@ -415,12 +415,12 @@ function createApp(opts = {}) {
   });
   route('POST', '/api/play/:code/vote', {}, ({ req, params, body, ip }) => {
     const { s, pid } = playJoin(req, params, ip);
-    s.vote(pid, String(body.slideId || ''), String(body.id || ''));
+    s.vote(pid, String(body.slideId || ''), String(body.id || ''), body.on);
     return s.stateFor(pid);
   });
   route('POST', '/api/play/:code/qna', {}, ({ req, params, body, ip }) => {
     const { s, pid } = playJoin(req, params, ip);
-    s.qnaAction(pid, body.action, body.action === 'ask' ? body.text : body.id);
+    s.qnaAction(pid, body.action, body.action === 'ask' ? body.text : body.id, body);
     return s.stateFor(pid);
   });
 
@@ -662,23 +662,24 @@ function createApp(opts = {}) {
         }
         if (!session) return send({ type: 'error', message: '먼저 입장해 주세요.' });
         if (session.status !== 'live') return send(session.stateFor(pid));
-        if (m.t === 'answer') return send({ type: 'ack', slideId: m.slideId, mine: session.answer(pid, m.slideId, m.value) });
+        if (m.t === 'answer') return send({ type: 'ack', slideId: m.slideId, mine: session.answer(pid, m.slideId, m.value, m.once) });
         if (m.t === 'profile') {
           session.setProfile(pid, m.nickname, m.avatar);
           return send(session.stateFor(pid));
         }
         if (m.t === 'react') return session.react(pid, String(m.k));
         if (m.t === 'qna') {
-          session.qnaAction(pid, m.action, m.action === 'ask' ? m.text : m.id);
+          session.qnaAction(pid, m.action, m.action === 'ask' ? m.text : m.id, m);
+          if (m.action === 'ask') send({ type: 'ack', for: 'qna', once: m.once });
           return send(session.stateFor(pid));
         }
         if (m.t === 'vote') {
-          session.vote(pid, String(m.slideId || ''), String(m.id || ''));
+          session.vote(pid, String(m.slideId || ''), String(m.id || ''), m.on);
           return send(session.stateFor(pid));
         }
       } catch (e) {
         if (!e.status) log('WebSocket 처리 오류: ' + (e.stack || e));
-        send({ type: 'error', for: m.t, message: e.status ? e.message : '처리하다가 문제가 생겼어요. 다시 해 주세요.' });
+        send({ type: 'error', for: m.t, slideId: m.slideId, once: m.once, status: e.status, message: e.status ? e.message : '처리하다가 문제가 생겼어요. 다시 해 주세요.' }); // 무엇의 대답인지 함께 적는다
         // 단계가 바뀌어 거절된 경우 최신 상태를 다시 보낸다.
         if (e.status === 409 && session) send(session.stateFor(pid));
       }

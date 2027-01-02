@@ -176,11 +176,12 @@ sudo systemctl start livepoll
 ## 시험
 
 ```bash
-npm test                    # 서버 기능 시험 (53개, 약 15초)
+npm test                    # 서버 기능 시험 (56개, 약 15초)
 npm run e2e                 # 실제 브라우저로 처음부터 끝까지 진행 (Playwright 필요, 약 1분)
-                            #   여섯 부분이 서버와 브라우저를 따로 띄워 동시에 돕니다
+                            #   일곱 부분이 서버와 브라우저를 따로 띄워 동시에 돕니다
                             #   studio(로그인·편집·목록·관리)  polls(대기실~척도)  more(순위~숫자)
                             #   quiz(퀴즈·Q&A·리모컨·마무리·결과)  survey(각자 넘기기·나이트·이름 기록·승인제·리모컨 QR)
+                            #   together(큰 화면·리모컨·휴대폰 섞어 쓰기)  phones(신호가 끊기거나 쓰는 중에 넘어간 휴대폰)
 npm run e2e -- quiz survey  # 고른 부분만
 npm run load -- 500 50      # 부하 시험: WebSocket 참가자 500명 + 폴링 참가자 50명이 3초 안에 입장·응답·퀴즈
 LOAD_DISK=1 npm run load    # 같은 시험을 디스크 저장 조건으로

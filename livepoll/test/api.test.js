@@ -1500,6 +1500,143 @@ test('답이 오는 길에 끊겨 다시 보낸 조작은 두 번 하지 않는�
   closeAll(a);
 });
 
+test('휴대폰이 다시 보낸 답·질문·공감은 한 번만 담고, 그사이 닫혔어도 이미 받은 것은 받았다고 답한다', async () => {
+  const s = await makeSession([
+    { type: 'open', question: '의견', config: { multi: true, vote: true, votes: 2 } },
+    { type: 'quiz', question: '수도는?', config: { mode: 'select', options: ['서울', '부산'], correct: [0], seconds: 20 } },
+    { type: 'wordcloud', question: '단어', config: { maxWords: 5, multi: true } },
+    { type: 'content', question: '끝', config: {} },
+  ], { qna: 'all' });
+  const a = await player(s.code, 64, '다시보냄');
+  const b = await player(s.code, 65, '옆사람');
+  const say = async (p, value, once, slideId) => { p.send({ t: 'answer', slideId: slideId || p.state.slide.id, value, once }); return p.next((m) => m.type === 'ack' || m.type === 'error'); };
+  const first = a.state.slide.id;
+  await say(a, '회의가 너무 길어요', 'k1');
+  assert.deepEqual((await say(a, '회의가 너무 길어요', 'k1')).mine, ['회의가 너무 길어요'], '같은 번호가 또 와도 하나다');
+  assert.equal((await say(a, '회의가 너무 길어요', 'k2')).mine.length, 2, '번호가 다르면 사람이 한 번 더 보낸 것이다');
+  // 같은 것을 HTTPS로 다시 보내도 같다(소켓이 끊겨 길을 바꾼 휴대폰)
+  const h = { headers: { 'x-device-token': tok(64) }, cookie: false };
+  const post = (path, body) => api('POST', `/api/play/${s.code}${path}`, body, h);
+  assert.equal((await post('/answer', { slideId: first, value: '회의가 너무 길어요', once: 'k2' })).json.mine.length, 2);
+
+  // 의견에 준 공감: 켜라는 말이 두 번 와도 도로 꺼지지 않는다
+  await cmd(s.id, { type: 'reveal', on: true });
+  await a.next((m) => m.type === 'state' && m.slide.voting === 1);
+  const entry = a.state.slide.entries.find((e) => !e.mine) || a.state.slide.entries[0];
+  const heart = async (p, on) => { p.send({ t: 'vote', slideId: first, id: entry.id, on }); await p.next((m) => m.type === 'state'); return p.state.slide.entries.find((e) => e.id === entry.id).voted; };
+  await b.next((m) => m.type === 'state' && m.slide.voting === 1);
+  assert.deepEqual([await heart(b, true), await heart(b, true), await heart(b, false), await heart(b, false)], [true, true, false, false]);
+  assert.deepEqual([await heart(b), await heart(b)], [true, false], '적어 보내지 않은 예전 화면에서는 누를 때마다 뒤집힌다');
+
+  // 질문
+  const ask = (text, once) => a.send({ t: 'qna', action: 'ask', text, once });
+  ask('휴가는 언제인가요?', 'q1');
+  assert.equal((await a.next((m) => m.type === 'ack' && m.for === 'qna')).once, 'q1');
+  ask('휴가는 언제인가요?', 'q1');
+  await a.next((m) => m.type === 'ack' && m.for === 'qna');
+  assert.equal((await post('/qna', { action: 'ask', text: '휴가는 언제인가요?', once: 'q1' })).json.qna.length, 1);
+  await cmd(s.id, { type: 'qnaClose', on: true });
+  assert.equal((await post('/qna', { action: 'ask', text: '휴가는 언제인가요?', once: 'q1' })).status, 200, '닫히기 전에 받은 질문은 받았다고 답한다');
+  assert.equal((await post('/qna', { action: 'ask', text: '늦은 질문', once: 'q2' })).status, 409);
+  await cmd(s.id, { type: 'qnaClose', on: false });
+  const q = (await view(s.id)).json.qna[0];
+  const up = async (on) => { b.send({ t: 'qna', action: 'vote', id: q.id, on }); await b.next((m) => m.type === 'state'); return b.state.qna[0].votes; };
+  b.msgs.length = 0;
+  assert.deepEqual([await up(true), await up(true), await up(false)], [1, 1, 0]);
+
+  // 퀴즈: 먼저 닿은 답이 있으면 다시 보낸 것은 받았다고 하고, 새로 고른 것은 받지 않는다
+  await next(s.id);
+  await next(s.id);
+  await a.next((m) => m.type === 'state' && m.slide.type === 'quiz' && m.slide.open);
+  const quiz = a.state.slide.id;
+  a.msgs.length = 0;
+  assert.equal((await say(a, 0, 'z1')).mine, 0);
+  assert.deepEqual(await say(a, 0, 'z1').then((m) => [m.type, m.mine]), ['ack', 0]);
+  const no = await say(a, 1, 'z2');
+  assert.deepEqual([no.type, no.for, no.slideId, no.once, no.status], ['error', 'answer', quiz, 'z2', 409], '무엇을 받지 않았는지 적어 보낸다');
+  await cmd(s.id, { type: 'reveal' });
+  assert.equal((await say(a, 0, 'z1', quiz)).type, 'ack', '정답이 나온 뒤에 다시 와도 받은 것은 받은 것이다');
+  await cmd(s.id, { type: 'goto', index: 2 });
+  assert.equal((await say(a, 0, 'z1', quiz)).type, 'ack', '다음 슬라이드로 넘어갔어도 같다');
+  assert.equal((await say(b, 0, 'z9', quiz)).type, 'error');
+
+  // 워드클라우드: 담지 못한 단어를 잘 받았다고 하지 않는다
+  await a.slideIs('wordcloud');
+  a.msgs.length = 0;
+  let got = [];
+  for (let i = 0; got.length < 30; i++) got = (await say(a, Array.from({ length: 5 }, (_, k) => `말${i}${k}`), 'w' + i)).mine;
+  const over = await say(a, ['더하기'], 'w99');
+  assert.deepEqual([over.type, over.status], ['error', 429]);
+  await cmd(s.id, { type: 'end' });
+  closeAll(a, b);
+});
+
+test('각자 넘기는 발표: 발표자가 어디에 있든 Q&A 슬라이드에서 질문하고, 그 슬라이드를 닫으면 받지 않는다', async () => {
+  const s = await makeSession([{ type: 'choice', question: '하나', config: { options: ['a', 'b'] } }, { type: 'qna', question: '무엇이든', config: {} }, { type: 'content', question: '끝', config: {} }], { pace: 'audience', qna: 'slide' });
+  const a = await player(s.code, 66, '질문자');
+  const ask = async (text) => { a.msgs.length = 0; a.send({ t: 'qna', action: 'ask', text }); return (await a.next((m) => m.type === 'ack' || m.type === 'error')).type; };
+  const deck = () => a.state.deck[1].open;
+  assert.deepEqual([deck(), a.state.qnaOpen, a.state.qnaAll], [true, true, false], '질문 단추는 모든 슬라이드에서 받을 때만 둔다');
+  assert.equal(await ask('발표자는 첫 슬라이드에 있어요'), 'ack');
+  let v = (await view(s.id)).json;
+  assert.deepEqual([v.index, v.qnaCount], [0, 1], '발표자는 다른 슬라이드에서도 질문이 온 것을 안다');
+  await next(s.id);
+  v = (await cmd(s.id, { type: 'close', on: true })).json;
+  assert.deepEqual([v.closed, v.qnaOpen], [true, false]);
+  await next(s.id);
+  await a.next((m) => m.type === 'state' && !m.deck[1].open);
+  assert.equal(await ask('닫은 뒤'), 'error');
+  assert.equal(a.state.qna.length, 1, '받은 질문은 그대로 보인다');
+  await cmd(s.id, { type: 'goto', index: 1 });
+  await cmd(s.id, { type: 'close', on: false });
+  await cmd(s.id, { type: 'goto', index: 0 });
+  assert.equal(await ask('다시 연 뒤'), 'ack');
+  await cmd(s.id, { type: 'end' });
+  closeAll(a);
+  // 발표자가 넘기는 발표에서는 Q&A 슬라이드를 띄운 동안만 받는다
+  const p = await makeSession([{ type: 'choice', question: '하나', config: { options: ['a', 'b'] } }, { type: 'qna', question: '무엇이든', config: {} }], { qna: 'slide' });
+  const b = await player(p.code, 67, '질문자');
+  assert.equal(b.state.qna, undefined);
+  b.send({ t: 'qna', action: 'ask', text: '아직' });
+  assert.equal((await b.next((m) => m.type === 'error')).for, 'qna');
+  await next(p.id);
+  await b.next((m) => m.type === 'state' && m.slide.type === 'qna');
+  assert.deepEqual([b.state.slide.open, b.state.qnaOpen], [true, true]);
+  await cmd(p.id, { type: 'end' });
+  closeAll(b);
+});
+
+test('가려 둔 결과는 정답을 공개하거나 공감 투표를 시작하면 다시 보인다', async () => {
+  const s = await makeSession([
+    { type: 'choice', question: '고르기', config: { options: ['a', 'b'], correct: [0], hasCorrect: true } },
+    { type: 'open', question: '의견', config: { vote: true } },
+  ]);
+  const a = await player(s.code, 68, '답한이');
+  await a.answer([1]);
+  for (const act of [{ type: 'hide', on: true }, { type: 'hide', on: true }]) assert.equal((await cmd(s.id, act)).json.hidden, true, '두 기기에서 함께 눌러도 한 번이다');
+  let v = (await cmd(s.id, { type: 'reveal', on: true })).json;
+  assert.deepEqual([v.shown, v.hidden, v.tally.counts], [true, false, [0, 1]]);
+  v = (await cmd(s.id, { type: 'reveal', on: true })).json;
+  assert.equal(v.shown, true, '정답 공개를 두 기기에서 함께 눌러도 도로 가려지지 않는다');
+  await next(s.id);
+  await cmd(s.id, { type: 'hide', on: true });
+  v = (await cmd(s.id, { type: 'reveal', on: true })).json;
+  assert.deepEqual([v.voting, v.hidden], [1, false], '휴대폰에서 고르는 의견을 큰 화면에서도 읽을 수 있다');
+  v = (await cmd(s.id, { type: 'reveal', on: true })).json;
+  assert.equal(v.voting, 1, '막 시작한 투표가 바로 끝나지 않는다');
+  await cmd(s.id, { type: 'end' });
+  closeAll(a);
+  // 각자 넘기는 발표: 가린 채 시작하는 슬라이드는 발표자가 아직 가지 않았어도 휴대폰에 결과가 새지 않는다
+  const q = await makeSession([{ type: 'choice', question: '하나', config: { options: ['a', 'b'] } }, { type: 'choice', question: '둘', config: { options: ['a', 'b'], hideStart: true } }], { pace: 'audience', deviceResults: true });
+  const b = await player(q.code, 69, '앞서감');
+  await b.answer([0], b.state.deck[0].id);
+  await b.answer([0], b.state.deck[1].id);
+  const now = (await api('GET', `/api/play/${q.code}/state`, undefined, { headers: { 'x-device-token': tok(69) }, cookie: false })).json;
+  assert.deepEqual([!!now.deck[0].tally, !!now.deck[1].tally], [true, false]);
+  await cmd(q.id, { type: 'end' });
+  closeAll(b);
+});
+
 test('크게 띄운 질문은 퀴즈가 시작되거나 정답·순위가 나오면 내려간다', async () => {
   const s = await makeSession([{ type: 'quiz', question: '하나', config: { options: ['a', 'b'], correct: [0] } }, { type: 'choice', question: '둘', config: { options: ['a', 'b'], correct: [0], hasCorrect: true } }], { qna: 'all', quizBoard: 'each' });
   const a = await player(s.code, 63, '가나');

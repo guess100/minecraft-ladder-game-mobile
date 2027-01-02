@@ -1,9 +1,9 @@
 'use strict';
 // 실제 브라우저로 발표자 1명 + 참가자 3명을 띄워 처음부터 끝까지 진행해 본다.
 // 참가자 한 명은 WebSocket 없이 HTTPS 폴링만 쓴다(사내 PC 상황).
-//   node test/e2e.js                 여섯 부분을 동시에 돌린다. 부분마다 서버와 브라우저를 따로 띄워 서로 기대지 않는다
+//   node test/e2e.js                 일곱 부분을 동시에 돌린다. 부분마다 서버와 브라우저를 따로 띄워 서로 기대지 않는다
 //   node test/e2e.js quiz survey     고른 부분만: studio(편집·목록·관리) polls(대기실~척도) more(순위~숫자) quiz(퀴즈~종료·결과) survey(설문·나이트)
-//                                    together(큰 화면·리모컨·휴대폰을 섞어 쓸 때)
+//                                    together(큰 화면·리모컨·휴대폰을 섞어 쓸 때) phones(신호가 끊기거나 쓰는 중에 넘어간 휴대폰)
 //   SHOT_SCALE=2 node test/e2e.js    사람이 볼 선명한 그림.  SHOTS_DIR=폴더 로 저장할 곳을 바꾼다
 const path = require('node:path');
 const fs = require('node:fs');
@@ -57,6 +57,27 @@ const ANSWERS = [
 ];
 const NAMES = ['행복한 부엉이', '이두리', '박세찌'];
 
+// 마음대로 끊었다 이을 수 있는 휴대폰 회선. cut은 바로 끊기고, mute는 이어져 있는 척하면서 아무것도 전하지 않는다(신호가 약한 곳)
+const weakLine = () => {
+  const socks = new Set();
+  const line = { dead: false };
+  line.on = async (ctx) => {
+    await ctx.routeWebSocket(/\/ws$/, (ws) => {
+      if (line.dead) return ws.close();
+      const server = ws.connectToServer();
+      const close = () => { ws.close(); server.close(); };
+      socks.add(close);
+      ws.onMessage((m) => line.dead || server.send(m));
+      return server.onMessage((m) => line.dead || ws.send(m));
+    });
+    await ctx.route('**/api/play/**', (r) => (line.dead ? r.abort('connectionreset') : r.continue()));
+  };
+  line.mute = () => { line.dead = true; };
+  line.cut = () => { line.dead = true; for (const close of socks) close(); socks.clear(); };
+  line.up = () => { line.dead = false; };
+  return line;
+};
+
 // 시험 한 부분에 필요한 것: 메모리 서버, 브라우저, 로그인한 발표자, 자주 쓰는 도우미
 async function boot() {
   const { chromium } = require('playwright');
@@ -104,8 +125,9 @@ async function boot() {
     for (const p of t.players) await p.waitForFunction((x) => document.querySelector('.pl-kicker') && document.querySelector('.pl-kicker').textContent.includes(x), type, { timeout: 6000 });
   };
   // 참가자 한 명이 휴대폰으로 들어온다
-  t.join = async (code, name, { poll = false } = {}) => {
+  t.join = async (code, name, { poll = false, line = null } = {}) => {
     const ctx = await browser.newContext({ viewport: { width: 390, height: 800 }, deviceScaleFactor: SCALE });
+    if (line) await line.on(ctx);
     const p = await ctx.newPage();
     t.watch(p, name);
     await p.goto(`${base}/j/${code}${poll ? '?net=poll' : ''}`);
@@ -1524,6 +1546,175 @@ const PARTS = {
     await host.waitForSelector('.modal-back', { state: 'detached' });
     assert.equal(await host.locator('.qpanel, .st-menu, .st-spot').count(), 0, '마무리 장면 위에 아무것도 남지 않는다');
     await rm.waitForSelector('text=발표가 끝났어요');
+  },
+
+  // 휴대폰: 신호가 끊겼다 이어지거나, 쓰는 중에 발표가 넘어갈 때
+  async phones(t) {
+    const { hostApi, submit, shot } = t;
+    await t.login();
+    const talk = async (slides, settings) => {
+      const pres = await hostApi('POST', '/api/presentations', { title: '휴대폰', settings, slides });
+      const run = await hostApi('POST', `/api/presentations/${pres.id}/sessions`, {});
+      const order = (type, extra) => hostApi('POST', `/api/host/sessions/${run.id}/command`, { type, ...extra });
+      return { code: run.code, order, go: (index) => order('goto', { index }), now: () => hostApi('GET', `/api/host/sessions/${run.id}/view?peek=1`) };
+    };
+    const quiz = (question) => ({ type: 'quiz', question, config: { mode: 'select', options: ['서울', '부산'], correct: [0], seconds: 30 } });
+    const on = (p, text) => p.waitForSelector(`.p-q:has-text("${text}")`);
+    const gone = (p) => p.waitForSelector('.sheet', { state: 'detached', timeout: 4000 });
+    const said = (p, text) => p.waitForSelector(`.toast:has-text("${text}")`, { timeout: 9000 });
+    // 그 자리를 누르면 정말 그것이 눌리는지: 위를 덮은 것이 없어야 한다
+    const onTop = (p, sel) => p.locator(sel).first().evaluate((n) => { const r = n.getBoundingClientRect(); const e = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2); return !!e && (e === n || n.contains(e)); });
+
+    const a = await talk([
+      { type: 'number', question: '몇 년 다녔나요?', config: { min: 0, max: 30 } },
+      { type: 'scale', question: '오늘 어땠나요?', config: { items: ['전체'], max: 5 } },
+      { type: 'choice', question: '점심은?', config: { options: ['한식', '중식', '일식'] } },
+      { type: 'open', question: '의견을 적어 주세요', config: { multi: true } },
+      quiz('수도는?'), { type: 'choice', question: '다음 모임은?', config: { options: ['월요일', '금요일'] } },
+    ], { qna: 'all' });
+    const line = weakLine();
+    const [me, you] = await Promise.all([t.join(a.code, '나폰', { line }), t.join(a.code, '너폰')]);
+
+    t.step = '숫자 칸에 커서를 둔 채 질문이 바뀐다';
+    await a.order('next');
+    await on(me, '몇 년');
+    await me.click('.entry input, .p-body input');
+    await me.keyboard.type('12');
+    await a.order('next');
+    await on(me, '오늘 어땠나요?');
+    await me.locator('.rate-btns button').nth(3).click(); // 앞 질문에 적던 숫자가 새 질문의 답 자리에 끼어들면 여기서 오류가 난다
+    await submit(me);
+    await me.waitForSelector('text=잘 받았어요');
+    assert.equal((await a.now()).tally.items[0].avg, 4);
+    await a.order('next');
+    await on(me, '점심은?');
+    await me.locator('.opt').nth(1).click();
+
+    t.step = '보낸 답이 닿지 않은 동안';
+    line.mute();
+    await submit(me);
+    await me.waitForSelector('.pl-foot .btn.primary:has-text("연결되면 보낼게요")', { timeout: 6000 });
+    const box = await me.locator('.opt').nth(2).boundingBox();
+    await me.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    assert.match(await me.locator('.opt.on').innerText(), /중식/, '보내는 중에는 고른 것이 바뀌지 않는다: 화면과 보낸 답이 같아야 한다');
+    await shot(me, '60-phone-held', 700);
+    line.up();
+    await me.waitForSelector('text=잘 받았어요', { timeout: 15000 });
+    assert.deepEqual((await a.now()).tally.counts, [0, 1, 0]);
+
+    t.step = '하나 더 쓰던 의견은 넘어갔다 돌아와도 남는다';
+    await a.order('next');
+    await on(me, '의견을');
+    await me.fill('textarea', '회의가 너무 길어요');
+    line.cut();
+    await submit(me);
+    await me.waitForSelector('.p-off:not(.hidden)');
+    line.up();
+    await me.waitForSelector('text=잘 받았어요', { timeout: 15000 });
+    assert.equal((await a.now()).answered, 1);
+    assert.equal((await a.now()).tally.items.length, 1, '다시 보낸 의견은 한 번만 담긴다');
+    await me.click('text=하나 더 보내기');
+    await me.fill('textarea', '월요일 회의를 없애 주세요');
+    await a.go(2);
+    await said(me, '쓰던 답은 보내지 않고 남겨 뒀어요');
+    await a.go(3);
+    await me.click('text=하나 더 보내기');
+    assert.equal(await me.inputValue('textarea'), '월요일 회의를 없애 주세요');
+
+    t.step = '창을 열어 둔 채 퀴즈가 시작된다';
+    await me.click('.qna-fab');
+    await me.fill('.sheet textarea', '휴가 제도가 궁금해요');
+    await you.click('.pl-me');
+    await you.fill('#name-edit', '새이름');
+    await a.go(4);
+    await me.waitForFunction(() => document.querySelector('.pl-kicker').textContent.includes('퀴즈'));
+    assert.equal(await me.locator('.sheet').count(), 1, '퀴즈가 시작되기 전에는 쓰던 창을 닫지 않는다');
+    await a.order('next');
+    await Promise.all([gone(me), gone(you)]);
+    await me.waitForSelector('.ptile');
+    assert.ok(await onTop(me, '.ptile') && await onTop(you, '.ptile'), '보기를 가리는 창이 없다');
+    await me.waitForTimeout(450);
+    await me.locator('.ptile').first().click();
+    await me.waitForSelector('text=잘 받았어요');
+    await me.click('.qna-fab');
+    assert.equal(await me.inputValue('.sheet textarea'), '휴가 제도가 궁금해요', '쓰던 질문은 그대로 있다');
+    await me.click('.sheet .q-form .btn');
+    await me.waitForSelector('.sheet .q-item');
+    await me.click('.sheet .icon-btn');
+    await you.click('.pl-me');
+    assert.equal(await you.inputValue('#name-edit'), '새이름', '쓰던 이름도 그대로 있다');
+
+    t.step = '이름을 바꾸는 중에 신호가 끊긴다';
+    await gone(me);
+    await me.click('.pl-me');
+    await me.fill('#name-edit', '바꾼이름');
+    line.mute();
+    await me.click('.sheet button[type=submit]');
+    await me.waitForSelector('.p-off:not(.hidden)', { timeout: 6000 });
+    assert.ok(await onTop(me, '.p-off'), '끊겼다는 말은 열어 둔 창 위에 보인다');
+    line.up();
+    await me.waitForSelector('.pl-me:has-text("바꾼이름")', { timeout: 15000 });
+    await gone(me);
+
+    t.step = '끊긴 사이에 발표가 끝난다';
+    await a.go(5);
+    await on(me, '다음 모임은?');
+    await me.locator('.opt').nth(1).click();
+    line.cut();
+    await submit(me);
+    await me.waitForSelector('.p-off:not(.hidden)');
+    await a.order('end');
+    line.up();
+    await said(me, '발표가 끝나서 마지막 답은 보내지 못했어요');
+    await me.waitForSelector('text=발표가 끝났어요');
+
+    // ----- 각자 넘기는 발표 -----
+    t.step = '각자 넘기는 발표: 쓰는 동안 발표자 쪽에서만 일이 벌어진다';
+    const b = await talk([{ type: 'open', question: '바라는 점은?', config: {} }, { type: 'qna', question: '무엇이든', config: {} }, quiz('수도는?'), quiz('둘째 퀴즈'), { type: 'choice', question: '마지막', config: { options: ['가', '나'] } }], { pace: 'audience', qna: 'slide', deviceResults: true });
+    const guest = await t.guests(b.code, 2);
+    const p = await t.join(b.code, '각자');
+    await b.order('next');
+    await on(p, '바라는 점은?');
+    assert.equal(await p.locator('.qna-fab').count(), 0, '질문 단추는 모든 슬라이드에서 질문을 받을 때만 있다');
+    await p.click('textarea');
+    await p.keyboard.type('조용한 ');
+    const kept = async (text) => assert.deepEqual(await p.evaluate(() => [document.activeElement.tagName, document.activeElement.value]), ['TEXTAREA', text], '커서와 글이 그대로다');
+    await b.go(2);
+    await b.order('next');
+    await p.waitForSelector('.p-call:not(.hidden):has-text("지금 퀴즈가 시작됐어요")', { timeout: 6000 });
+    await guest(0, 0);
+    await p.keyboard.type('자리');
+    await kept('조용한 자리');
+    for (const step of ['정답', '순위표', '떠남']) {
+      await b.order('next');
+      await p.waitForTimeout(250);
+      await kept('조용한 자리').catch((e) => { throw new Error(step + ': ' + e.message); });
+    }
+    assert.equal((await b.now()).index, 3);
+    await p.click('.skip');
+    await on(p, '무엇이든');
+
+    t.step = '각자 넘기는 발표: 발표자가 다른 곳에 있어도 질문한다';
+    await p.fill('textarea', '재택은 며칠인가요?');
+    await p.click('.q-form .btn');
+    await p.waitForSelector('.q-item:has-text("재택은 며칠인가요?")');
+    assert.equal((await b.now()).qnaCount, 1);
+
+    t.step = '각자 넘기는 발표: 창을 열어 둔 채 퀴즈가 시작된다';
+    await p.click('.pl-me');
+    await p.waitForSelector('#name-edit');
+    await b.order('next');
+    await p.waitForSelector('.p-call:not(.hidden) .chip');
+    await p.waitForTimeout(400);
+    assert.ok(await onTop(p, '.p-call .chip'), '퀴즈를 부르는 줄은 열어 둔 창 위에 보이고 눌린다');
+    await shot(p, '61-phone-call-over-sheet');
+    await p.click('.p-call .chip');
+    await gone(p);
+    await on(p, '둘째 퀴즈');
+    await p.click('.skip');
+    await on(p, '마지막');
+    assert.deepEqual(await p.locator('.pl-foot .btn.primary').evaluate((n) => [n.textContent, n.disabled]), ['보내기', true], '고르기 전에도 단추의 글자는 있다');
+    await b.order('end');
   },
 };
 

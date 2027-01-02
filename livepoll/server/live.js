@@ -169,13 +169,18 @@ class LiveSession {
   boardAfter(slide) {
     return this.settings.quizBoard === 'each' || this.slides.indexOf(slide) === this.lastQuiz;
   }
-  qnaVisible() {
-    return this.settings.qna === 'all' || this.slide.type === 'qna';
+  // 지금 질문할 수 있는 Q&A 슬라이드들. 각자 넘기는 발표에서는 발표자가 어디에 있든 참가자가 가서 질문한다
+  qnaSlides() {
+    return this.slides.filter((s) => s.type === 'qna' && (this.audience || s === this.slide));
   }
-  qnaAccepting() {
-    const st = this.state;
-    if (this.status !== 'live' || !st.started) return false;
-    return this.settings.qna === 'all' ? !st.qnaClosed : this.slide.type === 'qna' && !this.isClosed(this.slide);
+  qnaVisible() {
+    return this.settings.qna === 'all' || this.qnaSlides().length > 0;
+  }
+  // slide를 주면 그 Q&A 슬라이드에서, 주지 않으면 어디서든 질문을 받고 있는가
+  qnaAccepting(slide) {
+    if (this.status !== 'live' || !this.state.started) return false;
+    if (this.settings.qna === 'all') return !this.state.qnaClosed;
+    return this.qnaSlides().some((s) => (!slide || s === slide) && !this.isClosed(s));
   }
   save() {
     this.db.run('UPDATE sessions SET state=? WHERE id=?', JSON.stringify(this.state), this.id);
@@ -574,11 +579,24 @@ class LiveSession {
     if (!this.state.started) this.pushSoon(); // 대기실의 "몇 명이 함께" 숫자를 새로 알린다
   }
 
-  answer(pid, slideId, value) {
+  // once = 보내기 한 번의 번호. 받았다는 답이 돌아가는 길에 끊기면 휴대폰이 같은 것을 다시 보낸다(브라우저가 저 혼자 다시 보내기도 한다).
+  // 이미 담은 것이면 두 번 담지 않고, 그사이 질문이 닫혔어도 받았다고 답한다
+  wasSent(p, once) {
+    return typeof once === 'string' && !!p.sent && p.sent.includes(once);
+  }
+  noteSent(p, once) {
+    if (typeof once !== 'string' || !once || once.length > 24) return;
+    p.sent = [...(p.sent || []), once].slice(-30);
+  }
+  answer(pid, slideId, value, once) {
     if (this.status !== 'live') throw new HttpError(409, '발표가 끝났어요.');
     const p = this.participants.get(pid);
     if (!p) throw bad('참가 정보를 찾지 못했어요. 다시 입장해 주세요.');
     if (!p.nickname) throw bad('먼저 이름을 정하고 입장해 주세요.');
+    if (this.wasSent(p, once)) {
+      const sl = this.slides.find((s) => s.id === slideId);
+      return sl ? this.mineOf(sl, this.bucket(sl.id).get(pid)) : null;
+    }
     const st = this.state;
     const slide = this.audience ? this.slides.find((s) => s.id === slideId) : this.slide;
     if (!slide || slide.id !== slideId) throw new HttpError(409, '다른 질문으로 넘어갔어요.');
@@ -601,6 +619,7 @@ class LiveSession {
         v = [...prev.value, entry];
       } else v = [entry];
     } else if (slide.type === 'wordcloud' && c.multi && prev) {
+      if (prev.value.length >= T.MAX_CLOUD_WORDS) throw new HttpError(429, `단어는 ${T.MAX_CLOUD_WORDS}개까지 보낼 수 있어요.`);
       v = [...new Set([...prev.value, ...v])].slice(0, T.MAX_CLOUD_WORDS);
     }
     if (prev) {
@@ -612,6 +631,7 @@ class LiveSession {
       this.db.run('INSERT INTO responses(id, session_id, slide_id, participant_id, value, hidden, created_at) VALUES(?,?,?,?,?,0,?)', r.id, this.id, slide.id, pid, JSON.stringify(v), now);
       b.set(pid, r);
     }
+    this.noteSent(p, once);
     this.bump(false);
     if (this.settings.deviceResults && slide.type !== 'quiz') this.pushSoon();
     if (slide.type === 'quiz') this.maybeRevealEarly(slide);
@@ -660,10 +680,12 @@ class LiveSession {
     this.v++;
   }
 
-  qnaAction(pid, action, payload) {
+  // o: {once: 질문 하나의 번호, on: 공감을 켜려는지(없으면 뒤집는다)}
+  qnaAction(pid, action, payload, o = {}) {
     if (this.status !== 'live') throw new HttpError(409, '발표가 끝났어요.');
     const p = this.participants.get(pid);
     if (!p || !p.nickname) throw bad('먼저 이름을 정하고 입장해 주세요.');
+    if (action === 'ask' && this.wasSent(p, o.once)) return;
     if (!this.qnaVisible()) throw new HttpError(409, '지금은 질문을 받지 않아요.');
     this.lastActive = Date.now();
     if (action === 'ask') {
@@ -677,13 +699,14 @@ class LiveSession {
       const status = this.mgr.isBanned(text) ? 'hidden' : this.settings.qnaModeration ? 'pending' : 'visible';
       const q = { id: rid(9), pid, text, status, votes: new Set(), at: Date.now() };
       this.questions.set(q.id, q);
+      this.noteSent(p, o.once);
       this.db.run('INSERT INTO questions(id, session_id, participant_id, text, status, votes, created_at) VALUES(?,?,?,?,?,?,?)', q.id, this.id, pid, text, q.status, '[]', q.at);
     } else if (action === 'vote') {
       const q = this.questions.get(payload);
       if (!q || q.status === 'hidden' || q.status === 'pending') throw bad('질문을 찾지 못했어요.');
       if (q.pid === pid) throw bad('내 질문에는 공감할 수 없어요.');
-      if (q.votes.has(pid)) q.votes.delete(pid);
-      else q.votes.add(pid);
+      if (o.on === undefined ? !q.votes.has(pid) : o.on) q.votes.add(pid);
+      else q.votes.delete(pid);
       this.db.run('UPDATE questions SET votes=? WHERE id=?', JSON.stringify([...q.votes]), q.id);
     } else throw bad('알 수 없는 요청이에요.');
     this.v++;
@@ -715,8 +738,9 @@ class LiveSession {
     return (past || this.status === 'live') && !!r && !!r.token && !!token && sha(String(token)) === r.token;
   }
 
-  // 주관식 응답에 공감을 주거나 거둔다. 한 사람이 줄 수 있는 수는 슬라이드 설정(votes)까지다.
-  vote(pid, slideId, entryId) {
+  // 주관식 응답에 공감을 주거나(on) 거둔다. 한 사람이 줄 수 있는 수는 슬라이드 설정(votes)까지다.
+  // on을 주면 두 번 와도 한 번이다: 느린 회선에서 반응이 없어 한 번 더 누른 것이 공감을 도로 거두지 않는다
+  vote(pid, slideId, entryId, on) {
     if (this.status !== 'live') throw new HttpError(409, '발표가 끝났어요.');
     const p = this.participants.get(pid);
     if (!p || !p.nickname) throw bad('먼저 이름을 정하고 입장해 주세요.');
@@ -738,6 +762,7 @@ class LiveSession {
     if (!target) throw bad('응답을 찾지 못했어요.');
     if (owner.pid === pid) throw bad('내 응답에는 공감할 수 없어요.');
     const list = target.v || [];
+    if (on !== undefined && !!on === list.includes(pid)) return;
     if (list.includes(pid)) target.v = list.filter((x) => x !== pid);
     else {
       if (used >= slide.config.votes) throw new HttpError(409, `공감은 ${slide.config.votes}개까지 줄 수 있어요.`);
@@ -825,7 +850,7 @@ class LiveSession {
     const o = {
       id: slide.id, type: slide.type, question: slide.question,
       config: T.publicConfig(slide, this.isRevealed(slide)),
-      open: this.canAnswer(slide), phase: this.displayPhase(slide),
+      open: slide.type === 'qna' ? this.qnaAccepting(slide) : this.canAnswer(slide), phase: this.displayPhase(slide),
       mine: this.mineOf(slide, this.bucket(slide.id).get(pid)),
     };
     if (slide.type === 'quiz' && (o.phase === 'wait' || o.phase === 'ready') && o.mine === null) {
@@ -914,6 +939,7 @@ class LiveSession {
     if (this.qnaVisible()) {
       out.qna = this.qnaList(pid, false);
       out.qnaOpen = this.qnaAccepting();
+      out.qnaAll = this.settings.qna === 'all'; // 아니면 Q&A 슬라이드에서만 질문한다: 다른 슬라이드에는 질문하기 단추를 두지 않는다
     }
     if (this.audience) out.deck = this.slides.map((x) => this.slideFor(x, pid));
     return out;
@@ -1041,7 +1067,7 @@ class LiveSession {
         out.voters = voters.size;
       }
     }
-    out.qnaOpen = this.qnaAccepting();
+    out.qnaOpen = this.qnaAccepting(slide.type === 'qna' ? slide : undefined);
     out.remote = st.remote && st.remote.token ? 'paired' : st.remote && st.remote.pair ? 'waiting' : 'none';
     out.boardNext = isQuiz && st.phase === 'result' && this.boardAfter(slide);
     out.finalNext = out.boardNext && this.slides.indexOf(slide) === this.lastQuiz; // 다음에 나올 순위표가 최종 순위다
