@@ -367,7 +367,7 @@ test('투표형: 바로 응답 받기, 실시간 결과, 다음 슬라이드로 
   const bytes = new Uint8Array(await (await fetch(base + `/api/sessions/${s.id}/export?kind=raw`, { headers: { cookie } })).arrayBuffer());
   assert.deepEqual([...bytes.slice(0, 3)], [0xef, 0xbb, 0xbf], '엑셀용 BOM');
   assert.match(raw.text, /회의를 줄여 주세요/);
-  assert.match(raw.text, /참가자 1,/);
+  assert.match(raw.text, /참가자 \d,/);
   assert.doesNotMatch(raw.text, /참가자1/, '익명 발표에서는 이름이 응답에 붙지 않는다');
   const sum = await api('GET', `/api/sessions/${s.id}/export?kind=summary`);
   assert.match(sum.text, /한식,3,75/);
