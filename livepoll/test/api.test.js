@@ -1257,6 +1257,8 @@ test('투표형의 제한 시간: 처음 띄울 때 카운트다운이 시작되
   assert.equal((await cmd(s.id, { type: 'timer', seconds: 'NaN' })).status, 400);
   v = (await cmd(s.id, { type: 'timer', seconds: 1e12 })).json;
   assert.ok(v.timerMs <= 30 * 60 * 1000, '아무리 길어도 30분까지다');
+  v = (await cmd(s.id, { type: 'reset' })).json;
+  assert.ok(v.deadline - v.now > 28000 && v.timerMs === 30000, '응답을 지우고 다시 받으면 제한 시간도 처음부터');
 });
 
 test('끝난 발표의 코드로 들어오면 잘못된 코드가 아니라 끝났다고 알려 준다', async () => {

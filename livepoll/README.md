@@ -14,14 +14,14 @@
 |---|---|
 | 입장 | 6자리 참여 코드 / QR / 링크. 가입·설치 없음. **무작위 캐릭터(동물·사물 32종)와 거기에 맞는 이름**이 미리 채워져 있어 버튼 하나로 들어와 대기실에 모입니다 |
 | 질문 유형 | 객관식(막대·도넛·파이·점), 워드클라우드, 주관식(격자·말풍선·하나씩, **응답에 공감 투표**), 척도(분포·거미줄), 순위 매기기, 100점 나누기, 2x2 매트릭스, 이미지에 핀 꽂기, 숫자 맞히기 |
-| 퀴즈 | 보기에서 고르기 / 직접 입력, 제한 시간, 빨리 맞힐수록 높은 점수(500~1000점) 또는 고정 1000점, 문제마다 또는 마지막에 순위표와 시상대 |
+| 퀴즈 | 보기에서 고르기 / 직접 입력, 3·2·1 뒤에 모두에게 한꺼번에 열리는 보기, 제한 시간, 빨리 맞힐수록 높은 점수(500~1000점) 또는 고정 1000점, 문제마다 또는 마지막에 순위표와 시상대 |
 | 질문 | Q&A 슬라이드 또는 발표 내내 받기, 공감, 승인제, 답변 완료 표시, 크게 보기 |
 | 내용 슬라이드 | 제목, 본문, 목록, 이미지, 인용, 큰 숫자, 참여 안내. 이미지 여러 장을 한 번에 가져오기 |
-| 진행 | 응답 즉시 결과 표시, 결과 가리기(숨긴 채 시작 포함), 응답 마감, 타이머, 정답 공개, 반응(하트·최고예요·웃겨요·놀라워요·박수), 예시 응답으로 미리 보기, 빈 화면, 슬라이드 골라 이동, 휴대폰 리모컨(발표자 메모, QR로 연결) |
+| 진행 | 응답 즉시 결과 표시, 결과 가리기(숨긴 채 시작 포함), 응답 마감, 타이머(질문마다 제한 시간을 미리 정해 둘 수도 있음), 정답 공개(객관식·핀·숫자도 공개하면 휴대폰마다 맞고 틀림이 나옴), 반응(하트·최고예요·웃겨요·놀라워요·박수), 예시 응답으로 미리 보기, 빈 화면, 슬라이드 골라 이동, 휴대폰 리모컨(발표자 메모, QR로 연결) |
 | 진행 방식 | 발표자가 넘기기 / 참가자가 각자 넘기기(설문처럼), 참가자 휴대폰에 결과 보이기 |
 | 꾸미기 | 테마 3종(종이 · 컬러 룸 · 나이트: 큰 화면과 휴대폰이 같은 테마를 입습니다), 시작 템플릿 6종 |
 | 관리 | 부적절한 응답·단어·질문 숨김, 금칙어 자동 가림, 보존 기간 자동 삭제, 사용 기록 |
-| 결과 | 발표마다 저장되는 결과 보고서(질문별 그림과 한 줄 요약), 표로 보기, 엑셀로 내려받기(CSV), 인쇄·PDF 저장, 종료 후 참가자 별점 |
+| 결과 | 발표마다 저장되는 결과 보고서(질문별 그림과 한 줄 요약), 표로 보기, 엑셀 파일(.xlsx: 질문별 집계 + 응답 목록)이나 CSV로 내려받기, 인쇄·PDF 저장, 종료 후 참가자 별점 |
 | 계정 | 발표자 로그인. 가입은 관리자가 만든 초대 링크로만 |
 
 ## 내 PC에서 실행해 보기
@@ -89,6 +89,7 @@ sudo systemctl reload caddy
 | `TRUST_PROXY` | (꺼짐) | 앞단 웹 서버 뒤에 있으면 `1`. 접속 주소 판별, 쿠키 Secure, HSTS에 쓰입니다 |
 | `ADMIN_USER` / `ADMIN_PASSWORD` | admin / 자동 생성 | 계정이 하나도 없을 때 만들 관리자 계정 |
 | `JOIN_PER_IP` | 1000 | 한 주소에서 10분 동안 새로 참가할 수 있는 기기 수 |
+| `QUIZ_READY_MS` | 3000 | 퀴즈를 시작하고 보기와 타이머가 열리기까지의 준비 시간(천분의 1초). 1초마다 갱신되는 큰 화면과 휴대폰이 같은 순간에 시작하게 합니다. `0` 이면 바로 열립니다 |
 
 `TRUST_PROXY=1` 은 반드시 앞단 웹 서버가 있을 때만 켜세요. 직접 인터넷에 노출한 채 켜면 접속 주소를 속일 수 있습니다.
 
@@ -103,7 +104,7 @@ sudo systemctl reload caddy
 
 | 키 | 동작 |
 |---|---|
-| `Space` `→` `PageDown` | 다음 (퀴즈는 문제 시작 → 정답 공개 → 순위표). 발표용 리모컨도 됩니다 |
+| `Space` `→` `PageDown` | 다음 (퀴즈는 문제 시작 → 3·2·1 → 정답 공개 → 순위표). 발표용 리모컨도 됩니다 |
 | `←` `PageUp` | 이전 슬라이드 |
 | `Enter` | 퀴즈 시작·정답 공개, 객관식은 정답 표시, 주관식은 공감 투표 시작·마감 |
 | `H` | 결과 가리기 / 보기 |
@@ -137,10 +138,12 @@ sudo systemctl reload caddy
 ## 시험
 
 ```bash
-npm test                    # 서버 기능 시험 (26개)
-npm run e2e                 # 실제 브라우저로 처음부터 끝까지 두 번 진행 (Playwright 필요)
-                            #   ① 발표자 1명 + 참가자 3명: 모든 슬라이드 유형, 퀴즈, Q&A, 리모컨, 마무리 장면, 결과
-                            #   ② 참가자가 각자 넘기는 발표, 나이트 테마, 이름 기록, 질문 승인제, QR로 리모컨 연결
+npm test                    # 서버 기능 시험 (33개, 약 10초)
+npm run e2e                 # 실제 브라우저로 처음부터 끝까지 진행 (Playwright 필요, 약 40초)
+                            #   다섯 부분이 서버와 브라우저를 따로 띄워 동시에 돕니다
+                            #   studio(로그인·편집·목록·관리)  polls(대기실~척도)  more(순위~숫자)
+                            #   quiz(퀴즈·Q&A·리모컨·마무리·결과)  survey(각자 넘기기·나이트·이름 기록·승인제·리모컨 QR)
+npm run e2e -- quiz survey  # 고른 부분만
 npm run load -- 500 50      # 부하 시험: WebSocket 참가자 500명 + 폴링 참가자 50명이 3초 안에 입장·응답·퀴즈
 LOAD_DISK=1 npm run load    # 같은 시험을 디스크 저장 조건으로
 node test/gallery.js        # 모든 결과 그림을 테마 3종(paper room night)으로 한 장씩 모아 눈으로 확인 (test/shots 에 저장)
@@ -166,7 +169,8 @@ node test/gallery.js        # 모든 결과 그림을 테마 3종(paper room nig
 
 ```
 server/   index.js(요청 처리·WebSocket·정적 파일 압축)  live.js(진행 상태·집계)  types.js(유형별 규칙)
-          auth.js(계정)  db.js(저장)  export.js(CSV)  maintenance.js(보존·백업)  util.js
+          auth.js(계정)  db.js(저장)  export.js(내보내기)  xlsx.js(엑셀 파일 만들기)
+          maintenance.js(보존·백업)  util.js
 public/   화면 파일 (빌드 과정 없음). 쪽마다 fonts/lineseed.css → tokens.css → ui.css → 그 쪽의 CSS 순서로 싣습니다
   *.html  index(참여 코드) login signup app edit present remote results admin check play(/j/코드) 404
   css/    tokens.css  색·크기·움직임 값과 테마 3종 (다른 파일은 이 값만 씁니다)
@@ -178,7 +182,7 @@ public/   화면 파일 (빌드 과정 없음). 쪽마다 fonts/lineseed.css →
   js/     common.js(LP: 요소 만들기, 요청, 아이콘, 대화창·시트·알림·메뉴, 머리글, 축소판, 숫자 굴리기)
           avatars.js(캐릭터 32종 × 표정 7가지)  viz.js(결과 그림, 예시 응답)  templates.js(시작 템플릿)
           play.js  present.js  edit.js  app.js  results.js  remote.js  admin.js  index.js  login.js  check.js  notfound.js
-  fonts/  LINE Seed KR, 두 굵기 × 93조각(woff2)과 lineseed.css, LICENSE.txt (서버에서 직접 제공, 외부 호출 없음)
+  fonts/  LINE Seed KR, 두 굵기 × 93조각(woff2)과 lineseed.css, LICENSE.txt, NOTICE.txt(고친 점) (서버에서 직접 제공, 외부 호출 없음)
   vendor/ qrcode.js
 docs/     design/DESIGN.md (디자인 규칙)
 test/     api.test.js  e2e.js  load.js  gallery.js
@@ -199,7 +203,8 @@ deploy/   livepoll.service  Caddyfile
 |---|---|---|
 | [ws](https://github.com/websockets/ws) | WebSocket 서버 | MIT |
 | qrcode-generator (`public/vendor/qrcode.js`) | QR 코드 생성 | MIT |
-| [LINE Seed KR](https://seed.line.me/) © LY Corporation (`public/fonts/`, 라이선스 전문은 `public/fonts/LICENSE.txt`) | 화면 글꼴 (Regular 400 · Bold 700). 한글 11,172자를 유니코드 범위 93조각으로 쪼갠 woff2라서 첫 화면은 쓰는 조각만 받습니다 | SIL OFL 1.1 |
+| [LINE Seed KR](https://seed.line.me/) © LY Corporation (`public/fonts/`, 라이선스 전문은 `public/fonts/LICENSE.txt`) | 화면 글꼴 (Regular 400 · Bold 700). 한글 11,172자를 유니코드 범위 93조각으로 쪼갠 woff2라서 첫 화면은 쓰는 조각만 받습니다. 어느 기기에서나 글자가 줄 가운데에 서도록 세로 위치 값을 맞췄고, 8처럼 보이던 `&` 는 아래 글꼴의 것으로 바꿨습니다 | SIL OFL 1.1 |
+| [Wanted Sans](https://github.com/wanteddev/wanted-sans) © Wanted Lab (`&` 한 글자) | 위 글꼴 조각 안에 들어 있음 | SIL OFL 1.1 |
 
 캐릭터 그림과 아이콘은 이 프로젝트에서 직접 그린 것입니다.
 기능과 진행 흐름만 참고했으며, 다른 서비스의 명칭·로고·그림·코드는 사용하지 않았습니다.

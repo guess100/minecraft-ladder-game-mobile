@@ -228,12 +228,15 @@ class LiveSession {
     if (!st.seen[sl.id]) {
       st.seen[sl.id] = 1;
       if (sl.config.hideStart) st.hidden[sl.id] = true;
-      if (sl.config.seconds && this.isPoll(sl) && !this.audience) { // 제한 시간이 있는 투표형은 처음 띄울 때 카운트다운을 시작한다
-        st.timerMs = sl.config.seconds * 1000;
-        st.deadline = Date.now() + st.timerMs;
-      }
+      this.startLimit(sl);
     }
     this.armTimer();
+  }
+  // 제한 시간을 정해 둔 투표형: 처음 띄울 때와 응답을 지우고 다시 받을 때 카운트다운을 시작한다
+  startLimit(slide) {
+    if (!slide.config.seconds || !this.isPoll(slide) || this.audience) return;
+    this.state.timerMs = slide.config.seconds * 1000;
+    this.state.deadline = Date.now() + this.state.timerMs;
   }
   startQuiz() {
     const wait = this.mgr.quizReadyMs;
@@ -361,7 +364,10 @@ class LiveSession {
         if (slide.config.hideStart) st.hidden[slide.id] = true;
         st.deadline = 0;
         st.timerMs = 0;
-        if (st.started) st.phase = this.entryPhase(slide);
+        if (st.started) {
+          st.phase = this.entryPhase(slide);
+          this.startLimit(slide);
+        }
         this.armTimer();
         break;
       }
