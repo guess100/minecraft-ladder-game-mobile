@@ -63,6 +63,11 @@ npm start
 
 ```bash
 # 아래 명령은 모두 이 저장소의 livepoll 폴더에서 실행합니다.
+# 0. Node.js 22.13 이상 (우분투가 기본으로 주는 것은 버전이 낮습니다. 아래는 널리 쓰는 NodeSource 저장소를 쓰는 예)
+curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
+sudo apt-get install -y nodejs
+node --version
+
 # 1. 프로그램 배치
 sudo useradd --system --home /opt/livepoll livepoll
 sudo mkdir -p /opt/livepoll /var/lib/livepoll
@@ -74,7 +79,7 @@ sudo chown -R livepoll: /opt/livepoll /var/lib/livepoll
 sudo cp deploy/livepoll.service /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl enable --now livepoll
 
-# 3. HTTPS: Caddy 설치 후 deploy/Caddyfile 의 도메인을 바꿔 /etc/caddy/Caddyfile 로 복사
+# 3. HTTPS: Caddy를 설치하고(https://caddyserver.com/docs/install), deploy/Caddyfile 의 도메인을 바꿔 /etc/caddy/Caddyfile 로 복사
 sudo systemctl reload caddy
 ```
 

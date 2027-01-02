@@ -1,5 +1,11 @@
 'use strict';
 // 서버 본체: 화면 파일 제공, HTTP API, 참가자 WebSocket.
+// 저장에 쓰는 node:sqlite가 22.13부터 들어 있다. 낮은 버전에서는 영어 오류만 나오고 꺼지므로 먼저 알려 준다
+const [major, minor] = process.versions.node.split('.').map(Number);
+if (major < 22 || (major === 22 && minor < 13)) {
+  console.error(`Node.js 22.13 이상이 필요해요. 지금 설치된 것은 ${process.versions.node} 이에요.`);
+  process.exit(1);
+}
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
