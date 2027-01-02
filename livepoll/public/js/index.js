@@ -19,14 +19,18 @@
     if (text) input.setAttribute('aria-invalid', 'true');
     else input.removeAttribute('aria-invalid');
   };
-  input.addEventListener('input', () => {
+  input.addEventListener('input', (e) => {
     // 글자 사이에 커서를 두고 고치는 중이 아니면 "123 456" 모양으로 다듬는다
     const atEnd = input.selectionStart === input.value.length;
     const d = digitsOf(input.value);
     if (atEnd || d.length === 6) input.value = pretty(d);
     say('');
+    // 여섯 자리가 다 차면 버튼을 찾지 않아도 바로 들어간다. 지우거나 고치는 중에는 기다린다.
+    if (d.length === 6 && d !== last && atEnd && !/^delete/.test(e.inputType || '')) form.requestSubmit ? form.requestSubmit() : btn.click();
+    last = d;
   });
   let busy = false;
+  let last = '';
   const form = el('form', { class: 'join-box', novalidate: true },
     el('h1', { text: '참여 코드를 넣어 주세요' }),
     el('p', { class: 'sub', text: '큰 화면에 보이는 여섯 자리 숫자예요' }),
@@ -44,13 +48,17 @@
     }
     busy = true;
     btn.setAttribute('aria-disabled', 'true');
+    btn.firstChild.textContent = '들어가는 중';
     try {
       await api('GET', '/api/play/' + code, undefined, { auth: false });
       location.href = '/j/' + code;
     } catch (err) {
       busy = false;
       btn.removeAttribute('aria-disabled');
-      say(err.status ? err.message : '서버에 연결하지 못했어요. 인터넷 연결을 확인하고 다시 해 주세요.');
+      btn.firstChild.textContent = '참여하기';
+      const ended = err.data && err.data.ended;
+      say(ended ? `‘${err.data.title}’ 발표는 이미 끝났어요.` : err.status ? err.message : '서버에 연결하지 못했어요. 인터넷 연결을 확인하고 다시 해 주세요.');
+      if (!LP.reducedMotion() && input.animate) input.animate([{ transform: 'none' }, { transform: 'translateX(-6px)' }, { transform: 'translateX(6px)' }, { transform: 'translateX(-3px)' }, { transform: 'none' }], { duration: 320 });
       input.focus();
       input.select();
     }

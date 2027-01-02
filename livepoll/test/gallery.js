@@ -1,7 +1,7 @@
 'use strict';
 // 디자인 점검용: 모든 시각화를 예시 데이터로 그려 그림으로 저장한다. 칸 하나가 실제 무대의 축소판(16:9)이다.
 //   node test/gallery.js [테마 ...]            기본: paper room night
-//   GALLERY_SETS=base,extremes,solo           base = 모든 유형, extremes = 극단값(보기 2·10개, 긴 글, 응답 40개, 단어 60개, 120명, 응답 0),
+//   GALLERY_SETS=base,extremes,solo           base = 모든 유형, extremes = 극단값(보기 2·10개, 긴 글, 응답 40개, 단어 60개, 응답 0),
 //                                             solo = 무대 밖(휴대폰 결과 카드, 리모컨, 결과 보고서)에서 쓰는 작은 그림
 //   SHOTS_DIR=폴더  SHOT_SCALE=2  GALLERY_COLS=2  GALLERY_WIDTH=1500
 // 결과: gallery-<테마>.png, gallery-<테마>-extremes.png, gallery-solo.png
@@ -111,7 +111,6 @@ const PIN_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="500
       cell('순위표', 'rank', '지금 순위', (box) => Viz.board(box, boardRows(5), 'b', { fit: true, mini: true }));
       cell('최종 순위 (시상대)', 'rank', '최종 순위', (box) => Viz.board(box, boardRows(7), 'bf', { fit: true, mini: true, final: true }));
       cell('Q&A', 'qna', '무엇이든 물어보세요', (box) => Viz.qna(box, QNA.slice(0, 4), 'q', { fit: true, mini: true, highlight: 'q4' }));
-      cell('대기실 · 24명', 'lobby', '', (box) => Viz.crowd(box, people(24), 'c', { fit: true, mini: true }));
       slideCell('내용 · 제목', S('content', '함께 돌아보고, 다음 분기를 정해요', { layout: 'heading', body: '휴대폰으로 참여해 주세요. 이름 없이 솔직하게 답할 수 있어요.' }), null);
       slideCell('내용 · 목록', S('content', '오늘의 순서', { layout: 'bullets', body: '지난 분기 돌아보기\n다음 분기 우선순위 정하기\n우리 회사 상식 퀴즈' }), null);
       slideCell('내용 · 문단', S('content', '워크숍 안내', { layout: 'paragraph', body: '오늘은 지난 분기를 함께 돌아보고 다음 분기에 집중할 일을 정합니다. 모든 응답은 이름 없이 모이니 편하게 의견을 남겨 주세요.' }), null);
@@ -162,11 +161,6 @@ const PIN_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="500
       cell('Q&A 12개', 'qna', '무엇이든 물어보세요', (box) => Viz.qna(box, QNA, 'q12', { fit: true, mini: true }));
       cell('Q&A 1개', 'qna', '무엇이든 물어보세요', (box) => Viz.qna(box, QNA.slice(0, 1), 'q1', { fit: true, mini: true }));
       cell('Q&A · 질문 0', 'qna', '무엇이든 물어보세요', (box) => Viz.qna(box, [], 'q0', { fit: true, mini: true }));
-      cell('대기실 · 3명', 'lobby', '', (box) => Viz.crowd(box, people(3), 'c3', { fit: true, mini: true }));
-      cell('대기실 · 12명', 'lobby', '', (box) => Viz.crowd(box, people(12), 'c12', { fit: true, mini: true }));
-      cell('대기실 · 31명', 'lobby', '', (box) => Viz.crowd(box, people(31), 'c31', { fit: true, mini: true }));
-      cell('대기실 · 60명', 'lobby', '', (box) => Viz.crowd(box, people(60), 'c60', { fit: true, mini: true }));
-      cell('대기실 · 120명', 'lobby', '', (box) => Viz.crowd(box, people(120), 'c120', { fit: true, mini: true }));
       slideCell('내용 · 긴 제목', S('content', '2025년 하반기 전사 워크숍에 오신 여러분을 진심으로 환영합니다', { layout: 'heading', body: '자리에 앉아 주세요' }), null);
       slideCell('내용 · 목록 9줄', S('content', '오늘의 순서', { layout: 'bullets', body: '인사\n지난 분기 돌아보기\n고객 이야기\n쉬는 시간\n다음 분기 목표\n팀별 토론\n발표\n퀴즈\n마무리' }), null);
       slideCell('내용 · 긴 문단', S('content', '안내', { layout: 'paragraph', body: '오늘은 지난 분기를 함께 돌아보고 다음 분기에 집중할 일을 정합니다. 모든 응답은 이름 없이 모이니 편하게 의견을 남겨 주세요. 중간에 쉬는 시간이 한 번 있고, 마지막에는 가벼운 퀴즈로 마무리합니다. 질문은 언제든 휴대폰으로 올릴 수 있어요. 발표 자료와 결과는 행사가 끝난 뒤 메일로 공유합니다. 오늘 나온 의견은 다음 주 리더 회의에서 검토하고, 결정된 내용을 다시 알려 드리겠습니다.' }), null);

@@ -27,11 +27,17 @@
   };
   const TABS = [['users', '발표자 계정'], ['live', '진행 중'], ['settings', '설정'], ['log', '사용 기록']];
   const tabOf = () => (TABS.some(([id]) => id === location.hash.slice(1)) ? location.hash.slice(1) : 'users');
-  const fail = (e) => toast(e.message === 'Failed to fetch' ? '서버에 연결하지 못했어요. 잠시 뒤에 다시 해 주세요.' : e.message, true);
+  const fail = (e) => toast(e.message, true);
   let d = null;
   let logQ = '';
-  // 기록의 '내용'을 사람이 읽는 말로: 계정 바꾸기는 "아이디 {"role":"admin"}" 꼴로 남는다
+  const KINDS = { xlsx: '엑셀 파일', summary: '질문별 집계 CSV', raw: '응답 목록 CSV' };
+  // 기록의 '내용'을 사람이 읽는 말로. 발표와 발표 자료는 제목만 보인다(detail에는 내부 번호가 들어 있다).
+  // 계정 바꾸기는 "아이디 {"role":"admin"}" 꼴로 남는다
   function detailText(a) {
+    if (/^(session|presentation)\./.test(a.action)) {
+      const kind = a.action === 'session.export' && KINDS[String(a.detail || '').split(' ')[1]];
+      return (a.title || (a.action.startsWith('session.') ? '지워진 발표' : '지워진 발표 자료')) + (kind ? ' · ' + kind : '');
+    }
     const m = a.action === 'user.update' && /^(\S+) (\{.*\})$/.exec(a.detail || '');
     if (!m) return a.detail || '';
     try {
@@ -155,7 +161,7 @@
     };
     const glass = icon('search', 18);
     put(sec, el('div', { class: 'sec-h' }, el('div', null, el('h2', { text: '사용 기록' }), el('p', { text: '최근 200건까지 보여요. 누가 언제 무엇을 했는지 남아요.' })),
-      el('div', { class: 'search' }, glass, el('input', { class: 'input', type: 'search', placeholder: '아이디나 내용으로 찾기', 'aria-label': '사용 기록 찾기', value: logQ, autocomplete: 'off', oninput: (e) => { logQ = e.target.value; draw(); } }))),
+      el('div', { class: 'search' }, glass, el('input', { class: 'input', type: 'search', placeholder: '아이디나 발표 제목으로 찾기', 'aria-label': '사용 기록 찾기', value: logQ, autocomplete: 'off', oninput: (e) => { logQ = e.target.value; draw(); } }))),
       el('table', { class: 'log' }, el('thead', null, el('tr', null, ['시각', '누가', '무엇을', '내용'].map((h) => el('th', { scope: 'col', text: h })))), body), none);
     draw();
   }
@@ -179,6 +185,6 @@
   window.addEventListener('hashchange', () => d && render());
   load().catch((e) => {
     done();
-    put(page, LP.emptyState({ code: '19-3-5', title: '불러오지 못했어요', text: e.message === 'Failed to fetch' ? '서버에 연결하지 못했어요. 잠시 뒤에 다시 해 주세요.' : e.message, action: el('button', { class: 'btn', type: 'button', text: '다시 불러오기', onclick: () => location.reload() }) }));
+    put(page, LP.emptyState({ code: '19-3-5', title: '불러오지 못했어요', text: e.message, action: el('button', { class: 'btn', type: 'button', text: '다시 불러오기', onclick: () => location.reload() }) }));
   });
 })();

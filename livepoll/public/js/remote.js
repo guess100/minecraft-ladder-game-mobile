@@ -130,8 +130,8 @@
   const stepLabel = el('span');
   const stepBtn = el('button', { class: 'btn block', type: 'button' }, el('span', { class: 'ic' }), stepLabel);
   const step = el('div', { class: 'rm-step hidden' }, stepBtn);
-  const tResult = makeTool(() => command('hide'));
-  const tClose = makeTool(() => command('close'));
+  const tResult = makeTool(() => view && command('hide', { on: !view.hidden })); // 켜고 끄는 일은 "켜라/꺼라"로 보낸다: 두 번 가도 같다
+  const tClose = makeTool(() => view && command('close', view.voting === 1 ? undefined : { on: !view.closed }));
   const tTimer = makeTool(() => openTimer(), { sheet: true });
   const tQna = makeTool(() => openQna(), { sheet: true });
   const tools = el('div', { class: 'rm-tools' }, tResult, tClose, tTimer, tQna);
@@ -158,16 +158,46 @@
   let offline = 0; // 잇달아 실패한 횟수
   let skew = 0; // 서버 시계 - 이 기기 시계
   let ended = false;
+  const TWICE_MS = 350; // 이보다 빨리 거듭된 '다음'은 한 번 누른 것으로 본다
+  const WAIT_MS = 6000; // 답이 오지 않는 요청은 이만큼만 기다린다
   const open = { peek: null, qna: null, timer: null }; // 열려 있는 시트(새 상태가 오면 그 안도 고친다)
 
+  const spot = (v) => `${v.started}|${v.index}|${v.slide.type === 'quiz' ? v.phase : ''}`;
+  const calmOf = (from, to) => (from.phase === 'ready' && to.phase === 'open' ? 900 : TWICE_MS); // 세는 동안 누르던 손가락이 막 열린 보기를 바로 닫지 않게
+  let sceneAt = 0;
+  let calmMs = 0;
+
   function apply(r) {
+    if (r.status !== 'ended') {
+      if (version && r.v < version) return; // 먼저 보낸 요청의 답이 늦게 왔다
+      if (view && spot(view) !== spot(r)) {
+        sceneAt = Date.now();
+        calmMs = calmOf(view, r);
+      }
+    }
     view = r;
     version = r.v;
+    if (r.readyMs !== undefined) r.readyAt = Date.now() + r.readyMs;
     if (r.pk !== undefined) pk = r.pk;
     if (r.people) people = r.people;
     if (r.now) skew = r.now - Date.now();
-    render();
+    try {
+      render();
+    } catch (e) { // 그리다가 난 오류가 갱신을 세우거나 "연결이 끊겼어요"로 보이지 않게 한다. 다음 갱신 때 다시 그린다
+      version = '';
+      deskSig = '';
+      if (!logged.has(e.message)) {
+        logged.add(e.message);
+        console.error(e);
+      }
+    }
   }
+  const logged = new Set();
+  const call = (method, url, body) => {
+    let t = 0;
+    const late = new Promise((_, no) => { t = setTimeout(() => no(new Error('응답이 늦어요')), WAIT_MS); });
+    return Promise.race([api(method, url, body, remote || undefined), late]).finally(() => clearTimeout(t));
+  };
   function setOffline(n) {
     const was = offline;
     offline = n;
@@ -185,7 +215,7 @@
     if (ended) return;
     let r = null;
     try {
-      r = await api('GET', `/api/host/sessions/${SID}/view?peek=1&v=${version}&pk=${encodeURIComponent(pk)}`, undefined, remote || undefined);
+      r = await call('GET', `/api/host/sessions/${SID}/view?peek=1&v=${version}&pk=${encodeURIComponent(pk)}`);
       if (offline) setOffline(0);
     } catch (e) {
       if (e.status === 401 || e.status === 404) {
@@ -199,14 +229,17 @@
       setOffline(offline + 1);
     }
     if (r) apply(r);
-    if (!ended) setTimeout(loop, offline ? Math.min(5000, 1000 + offline * 500) : 1000);
+    if (ended) return;
+    // 준비가 끝나 보기가 열리는 순간에는 기다리지 않고 바로 받는다
+    const soon = view && view.phase === 'ready' && view.readyAt ? view.readyAt - Date.now() + 80 : 1000;
+    setTimeout(loop, offline ? Math.min(5000, 1000 + offline * 500) : Math.max(60, Math.min(1000, soon)));
   }
   async function command(type, extra) {
     if (busy || ended) return false;
     busy = true;
     let ok = false;
     try {
-      apply(await api('POST', `/api/host/sessions/${SID}/command?peek=1&pk=${encodeURIComponent(pk)}`, Object.assign({ type }, extra), remote || undefined));
+      apply(await call('POST', `/api/host/sessions/${SID}/command?peek=1&pk=${encodeURIComponent(pk)}`, Object.assign({ type }, extra)));
       ok = true;
     } catch (e) {
       toast(e.status ? e.message : '연결이 끊겨서 보내지 못했어요. 잠시 뒤에 다시 눌러 주세요.', true);
@@ -226,7 +259,8 @@
     const room = !v.started ? 'lobby' : s.type === 'quiz' && v.phase === 'board' ? 'rank' : LP.roomOf(s.type);
     stage.dataset.room = room;
     root.dataset.room = room;
-    const mode = !v.started ? 'lobby' : s.type === 'quiz' ? 'quiz:' + v.phase : s.type;
+    const before = s.type === 'quiz' && ['wait', 'ready', 'open'].includes(v.phase); // 결과가 나오기 전까지는 같은 보기 판이다: 준비가 끝나도 다시 그리지 않는다
+    const mode = !v.started ? 'lobby' : s.type === 'quiz' ? 'quiz:' + (before ? 'open' : v.phase) : s.type;
     const k = s.id + '|' + mode;
     if (k !== miniKey) {
       miniKey = k;
@@ -250,7 +284,7 @@
         put(clear(stage._lobby.crowd), people.slice(-7).map((p) => Avatars.el(p[1])));
       } else if (s.type === 'qna') Viz.qna(stage._box, (v.qna || []).filter((q) => q.status === 'visible' || q.status === 'answered'), s.id + ':mini', { fit: true, mini: true, highlight: v.highlight });
       else if (s.type === 'quiz' && v.phase === 'board') Viz.board(stage._box, v.board || [], s.id + ':board', { fit: true, mini: true, final: !!v.final });
-      else if (s.type === 'quiz' && (v.phase === 'wait' || v.phase === 'open')) Viz.options(stage._box, s, { fit: true, mini: true });
+      else if (before) Viz.options(stage._box, s, { fit: true, mini: true });
       else Viz.draw(stage._box, s, v.tally, { fit: true, mini: true, reveal: !!v.shown });
     } catch (e) { /* 그림을 못 그려도 조작은 된다 */ }
     // 큰 화면과 다른 점을 축소판 위에 알린다: 리모컨은 숨긴 결과도 미리 본다
@@ -339,7 +373,7 @@
       toggle.parentNode.classList.toggle('hidden', !all);
       if (all) {
         put(clear(toggle), icon(v.qnaOpen ? 'stop' : 'chat', 18), v.qnaOpen ? '질문 그만 받기' : '질문 다시 받기');
-        toggle.onclick = () => command('qnaClose');
+        toggle.onclick = () => command('qnaClose', { on: !!v.qnaOpen });
       }
     };
     open.qna = s;
@@ -478,7 +512,7 @@
     // 어디쯤인지
     if (v.started) {
       mTitle.textContent = `${v.index + 1}. ${titleOf(s)}`;
-      mSub.textContent = `${isQuiz && v.phase === 'board' ? (v.final ? '퀴즈 최종 순위' : '퀴즈 순위표') : nameOf(s)} · 슬라이드 ${v.index + 1} / ${v.total}`;
+      mSub.textContent = `${isQuiz && v.phase === 'board' ? (v.final ? '퀴즈 최종 순위' : '퀴즈 순위표') : nameOf(s)}${isQuiz && v.phase === 'ready' ? ' · 준비 중' : ''} · 슬라이드 ${v.index + 1} / ${v.total}`;
     } else {
       mTitle.textContent = '참가자를 기다리고 있어요';
       mSub.textContent = `슬라이드 ${fmtNum(v.total)}장`;
@@ -490,7 +524,7 @@
     if (counts) {
       const total = Math.max(v.participants, v.answered, 1);
       meterFill.style.width = Math.round((v.answered / total) * 100) + '%';
-      put(clear(meterText), `${fmtNum(Math.max(v.participants, v.answered))}명 중 `, el('b', { text: `${fmtNum(v.answered)}명` }), ' 응답',
+      put(clear(meterText), `${fmtNum(Math.max(v.participants, v.answered))}명 중 `, el('b', { text: `${fmtNum(v.answered)}명` }), ' 응답', isPoll && v.accepting === false && v.voting !== 1 ? ' · 마감' : '',
         v.voting === 1 ? ` · 공감 투표 ${fmtNum(v.voters || 0)}명` : '');
     } else if (!v.started) put(clear(meterText), el('b', { text: `${fmtNum(v.joined)}명` }), '이 들어와 있어요');
     else if (s.type === 'qna') put(clear(meterText), '질문 ', el('b', { text: `${fmtNum((v.qna || []).filter((q) => q.status === 'visible' || q.status === 'answered').length)}개` }), v.pending ? ` · 승인 대기 ${fmtNum(v.pending)}개` : '', v.closed ? ' · 마감됨' : '');
@@ -520,19 +554,20 @@
       stepBtn.classList.toggle('on', v.voting === 1);
     } else if (answerStep) {
       setIcon(stepBtn, 'check', 18);
-      stepLabel.textContent = v.shown ? '정답 가리기' : '정답 공개하기';
+      stepLabel.textContent = v.shown ? (v.closed ? '정답 가리기' : '정답 가리고 다시 받기') : '정답 공개하기';
       stepBtn.classList.toggle('on', !!v.shown);
     }
     stepBtn.setAttribute('aria-pressed', stepBtn.classList.contains('on') ? 'true' : 'false');
 
+    const over = answerStep && !!v.shown; // 정답을 보여 주는 동안에는 답을 받지 않는다: 마감된 것으로 보이고, 다시 받으려면 정답을 가린다
     // 도구 네 칸: 자리는 늘 같고, 켜져 있는 것은 잉크로 채운다
     const canClose = v.started && (isPoll || s.type === 'qna');
     const qOn = !!(v.settings && v.settings.qna === 'all') || s.type === 'qna' || (v.qna || []).length > 0;
     const waiting = (v.qna || []).filter((q) => q.status === 'visible').length;
     const showing = v.started && isPoll && !v.hidden;
     tResult.set({ ic: showing || !isPoll ? 'eye' : 'eyeOff', label: showing ? '결과 보는 중' : '결과 보기', on: showing, off: !v.started || !isPoll, toggle: true });
-    tClose.set({ ic: v.closed ? 'lock' : 'stop', label: v.voting === 1 ? '투표 마감' : v.closed ? '마감됨' : s.type === 'qna' ? '질문 마감' : '응답 마감', on: canClose && !!v.closed, off: !canClose, toggle: true });
-    tTimer.set({ ic: 'clock', label: timerText(), on: remain() > 0, off: !v.started || !isPoll });
+    tClose.set({ ic: v.closed || over ? 'lock' : 'stop', label: v.voting === 1 ? '투표 마감' : v.closed || over ? '마감됨' : s.type === 'qna' ? '질문 마감' : '응답 마감', on: canClose && (!!v.closed || over), off: !canClose || over, toggle: true });
+    tTimer.set({ ic: 'clock', label: timerText(), on: remain() > 0, off: !v.started || !isPoll || over });
     tQna.set({ ic: 'chat', label: '질문', off: !qOn, count: v.pending || waiting, hot: !!v.pending });
 
     // 이전 | 다음
@@ -547,6 +582,9 @@
     } else if (isQuiz && v.phase === 'wait') {
       label = '문제 시작';
       hint = `${fmtNum(s.config.seconds)}초 동안 답을 받아요`;
+    } else if (isQuiz && v.phase === 'ready') {
+      label = '준비 중';
+      hint = s.config.mode === 'type' ? '곧 답을 적을 수 있어요' : '곧 보기가 열려요';
     } else if (isQuiz && v.phase === 'open') {
       label = '정답 공개';
       hint = remain() > 0 ? `${fmtNum(v.answered)}명이 답했어요` : '시간이 끝났어요';
@@ -558,6 +596,7 @@
       hint = '마지막 슬라이드예요';
       btnNext.dataset.act = 'end';
     }
+    btnNext.disabled = v.started && isQuiz && v.phase === 'ready';
     nextLabel.textContent = label;
     nextHint.textContent = hint;
     nextHint.classList.toggle('hidden', !hint);
@@ -565,8 +604,12 @@
     for (const k of Object.keys(open)) if (open[k] && open[k].update) open[k].update();
   }
 
+  let nextAt = 0;
   btnPrev.onclick = async () => { if (await command('prev')) buzz(); };
   btnNext.onclick = async () => {
+    const now = Date.now();
+    if (now - sceneAt < calmMs || now - nextAt < TWICE_MS) return undefined; // 두 번 눌렸거나, 화면이 막 바뀐 줄 모르고 눌렀다
+    nextAt = now;
     if (btnNext.dataset.act === 'end') return confirmEnd();
     if (await command('next')) buzz();
     return undefined;
@@ -578,7 +621,7 @@
 
   // PC에서 열었을 때: 방향키로도 넘긴다(시트가 열려 있거나 글자를 치는 중이면 하지 않는다). 발표 마치기는 키로 하지 않는다.
   document.addEventListener('keydown', (e) => {
-    if (ended || !view || e.altKey || e.ctrlKey || e.metaKey || root.querySelector('.sheet') || /^(INPUT|TEXTAREA|SELECT)$/.test((e.target && e.target.tagName) || '')) return;
+    if (ended || !view || e.repeat || e.altKey || e.ctrlKey || e.metaKey || root.querySelector('.sheet') || /^(INPUT|TEXTAREA|SELECT)$/.test((e.target && e.target.tagName) || '')) return;
     if ((e.key === 'ArrowRight' || e.key === 'PageDown') && btnNext.dataset.act !== 'end') {
       e.preventDefault();
       btnNext.click();
@@ -597,5 +640,7 @@
   document.addEventListener('visibilitychange', keepAwake);
   keepAwake();
 
-  loop();
+  await loop();
+  // 큰 화면의 질문 목록에서 "새 창에서 승인하기"로 열었다: 바로 질문 목록을 펼친다
+  if (qs('open') === 'qna' && view && !ended) openQna();
 })();

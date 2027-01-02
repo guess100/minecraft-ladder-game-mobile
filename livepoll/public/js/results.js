@@ -9,10 +9,12 @@
     location.replace('/app');
     return;
   }
+  // 머리글과 불러오는 중 표시는 서버 답을 기다리지 않고 바로 세운다(느린 사내망에서 빈 쪽이 보이지 않게)
+  const page = el('main', { class: 'page report is-loading' }, LP.loading('결과를 불러오는 중이에요'));
+  const bar = topbar(null);
+  $('#root').append(bar, page);
   const user = await LP.requireUser();
-  const page = el('main', { class: 'page report' });
-  $('#root').append(topbar(user), page);
-  put(page, LP.loading('결과를 불러오는 중이에요'));
+  bar.replaceWith(topbar(user));
 
   const load = () => api('GET', `/api/sessions/${encodeURIComponent(sid)}/results`);
   let r;
@@ -25,6 +27,7 @@
       if (ses && (mine.presentations || []).some((p) => p.id === ses.presentationId)) presId = ses.presentationId;
     }
   } catch (e) {
+    page.classList.remove('is-loading');
     put(clear(page), LP.emptyState({ code: Avatars.withMood(LP.HOST, 5), title: '결과를 찾지 못했어요', text: e.message, action: el('a', { class: 'btn', href: '/app', text: '내 발표 자료로 가기' }) }));
     return;
   }
@@ -100,6 +103,14 @@
     if (s.type === 'open') return [name, `${fmtNum(t.n)}명 응답`, t.total && t.total !== t.n ? `글 ${fmtNum(t.total)}개` : rate].filter(Boolean).join(' · ');
     return [name, `${fmtNum(t.n)}명 응답`, rate].filter(Boolean).join(' · ');
   }
+  // 숫자 질문의 표에는 답이 나온 값만 싣는다(0~20 가운데 대부분이 0인 줄이 두 쪽을 채우지 않게)
+  function tableOf(d, t) {
+    if (d.type !== 'number' || !t || !t.bins) return Viz.table(d, t);
+    const bins = t.bins.filter((b) => b.count > 0);
+    const box = Viz.table(d, Object.assign({}, t, { bins }));
+    if (box && bins.length < t.bins.length) box.append(el('p', { class: 'res-note', text: `답이 나오지 않은 ${t.exact ? '값' : '구간'} ${fmtNum(t.bins.length - bins.length)}개는 뺐어요.` }));
+    return box;
+  }
   // 표의 숫자 칸은 오른쪽으로 맞춘다
   function tidyTable(box) {
     const isNum = (x) => /^[\d.,~\-–\s]+(%|점|명|위|개|번)?$/.test(x) && /\d/.test(x);
@@ -121,6 +132,7 @@
           th.classList.add('num');
           cells.forEach((td) => td.classList.add('num'));
         }
+        if (i === 0 && th.textContent === '순위') [th, ...cells].forEach((x) => x.classList.add('no'));
       });
     }
   }
@@ -134,19 +146,25 @@
 
   function openExport() {
     const protect = el('input', { type: 'checkbox', checked: true });
-    const raw = el('a', { class: 'rp-export', href: exportUrl('raw', true), download: '' }, icon('tContent', 22),
-      el('span', null, el('b', { text: '응답 목록' }), el('small', { text: '응답 한 건이 한 줄이에요. 누가 무엇을 언제 답했는지 볼 수 있어요.' })), icon('download', 20));
+    const raw = el('a', { href: exportUrl('raw', true), download: '', text: '응답 목록 CSV' });
     protect.addEventListener('change', () => (raw.href = exportUrl('raw', protect.checked)));
-    return modal('결과 내려받기', [
-      el('p', { class: 'muted', text: '엑셀에서 바로 열리는 파일(CSV)로 받아요.' }),
-      el('div', { class: 'rp-exports' },
-        el('a', { class: 'rp-export', href: exportUrl('summary', true), download: '' }, icon('table', 22),
-          el('span', null, el('b', { text: '질문별 집계' }), el('small', { text: '질문마다 보기별 응답 수와 비율이 나와요. 보고서에 옮겨 쓰기 좋아요.' })), icon('download', 20)),
-        raw),
-      el('label', { class: 'switch' }, protect, el('span', { class: 'track' }), el('span', { class: 'label' }, '참가자가 5명보다 적으면 글로 쓴 응답 빼기',
-        el('small', { text: '응답 목록에서 주관식 · 단어 · 질문 내용을 빼요. 누가 썼는지 짐작되는 일을 막아요.' }))),
-      el('p', { class: 'hint', text: r.settings.names ? '이 발표는 응답에 이름을 함께 기록했어요. 내려받은 파일에 이름이 나와요.' : '이 발표는 익명이에요. 내려받은 파일에는 이름 대신 "참가자 1"처럼 나와요.' }),
-    ], [{ label: '닫기', value: null }]);
+    const sheet = (pic, name, text) => el('li', null, icon(pic, 22), el('div', null, el('b', { text: name }), el('p', { text })));
+    return modal('엑셀로 내려받기', [
+      el('p', { text: '엑셀 파일 하나에 시트 두 장이 담겨요.' }),
+      el('ul', { class: 'rp-sheets' },
+        sheet('table', '질문별 집계', '질문마다 보기별 응답 수와 비율이 나와요. 보고서에 옮겨 쓰기 좋아요.'),
+        sheet('tContent', '응답 목록', `응답 한 건이 한 줄이에요. ${r.settings.names ? '이름을 기록한 발표라서 참가자 이름이 나와요.' : '익명 발표라서 이름 대신 ‘참가자 1’처럼 나와요.'}`)),
+      // 사람이 적을 때만 뜻이 있는 설정이라 그때만 보인다
+      r.joined < 5 ? el('label', { class: 'switch' }, protect, el('span', { class: 'track' }), el('span', { class: 'label' }, '글로 쓴 응답은 빼고 받기',
+        el('small', { text: '참가자가 5명보다 적어서 누가 썼는지 짐작될 수 있어요. 응답 목록에서 주관식 · 단어 · 질문 내용을 빼요.' }))) : null,
+      el('p', { class: 'rp-csv' }, '다른 프로그램에서 쓸 파일이 필요하면 ', el('a', { href: exportUrl('summary', true), download: '', text: '질문별 집계 CSV' }), ' 또는 ', raw, '로 받을 수 있어요.'),
+    ], [{ label: '닫기', value: null }, { label: '내려받기', kind: 'primary', autofocus: true, value: () => {
+      const a = document.body.appendChild(el('a', { href: exportUrl('xlsx', protect.checked), download: '' }));
+      a.click();
+      a.remove();
+      toast('엑셀 파일을 내려받고 있어요');
+      return true;
+    } }]);
   }
   async function removeAll() {
     if (!(await confirmBox('이 결과를 삭제할까요?', (isLive() ? '진행 중인 발표가 바로 끝나요. ' : '') + '이 발표에서 받은 응답과 결과를 모두 지워요. 되돌릴 수 없어요.', '삭제', true))) return;
@@ -181,6 +199,7 @@
         if (t) {
           tableBox.append(t);
           tidyTable(tableBox);
+          tableBox.classList.toggle('is-long', tableBox.querySelectorAll('tbody tr').length > 12);
         }
       }
       tableBox.classList.toggle('hidden', !card.open);
@@ -232,6 +251,7 @@
     const wide = s.type === 'open' || s.type === 'qna';
     const card = makeCard(s.id, String(i + 1), wide, s.type === 'quiz' ? 'quiz' : s.type === 'qna' ? 'qna' : 'poll');
     card.node.dataset.index = i;
+    card.node.dataset.type = s.type;
     card.label = `${i + 1}. ${s.question || typeName(s)}`;
     card.update = (d) => {
       card.title.textContent = d.question || typeName(d);
@@ -249,7 +269,7 @@
       }
       const t = d.tally;
       const n = t ? t.n : 0;
-      card.table = () => Viz.table(d, t);
+      card.table = () => tableOf(d, t);
       card.setEmpty(n ? '' : noAnswer());
       if (!n) return;
       // 주관식은 보고서에서 늘 쪽지 격자로(하나씩 보기 설정이어도), 숨긴 응답은 표시와 함께 보인다.
@@ -306,6 +326,7 @@
 
   function build() {
     clearTimeout(S.timer);
+    page.classList.remove('is-loading');
     clear(page);
     document.title = `${r.title} 결과 - 라이브폴`;
     S.cards = [];
@@ -350,7 +371,7 @@
     for (const [id, label] of views) S.seg.append(el('button', { type: 'button', 'data-view': id, text: label, onclick: () => setView(id) }));
     S.allBtn = el('button', { class: 'btn sm quiet', type: 'button', onclick: () => setAllTables(!S.allTables) }, icon('table', 16), el('span', { text: '모두 표로 보기' }));
     S.jump = el('button', { class: 'btn sm quiet', type: 'button', 'aria-haspopup': 'menu', onclick: (e) => menu(e.currentTarget, S.cards.map((c) => ({ label: c.label, onclick: () => jumpTo(c) }))) }, el('span', { text: '질문으로 이동' }), icon('down', 16));
-    S.tabs = el('div', { class: 'rp-tabs' }, views.length > 1 ? S.seg : null, el('span', { class: 'grow' }), S.jump, S.allBtn);
+    S.tabs = el('div', { class: 'rp-tabs' }, views.length > 1 ? S.seg : el('h2', { class: 'rp-by', text: '질문별 결과' }), el('span', { class: 'grow' }), S.jump, S.allBtn);
     S.bare = el('h2', { class: 'rp-sub hidden' });
     S.list = el('div', { class: 'rp-list' });
     page.append(S.empty, S.tabs, S.bare, S.list);
@@ -392,14 +413,14 @@
     K.people.v.textContent = `${fmtNum(r.joined)}명`;
     K.people.h.textContent = mins ? `${fmtNum(mins)}분 동안 진행했어요` : `${clockOf(r.startedAt)}에 시작했어요`;
     K.answers.v.textContent = `${fmtNum(answers)}개`;
-    K.answers.h.textContent = !asked.length ? '응답을 받는 슬라이드가 없어요' : !answers ? `질문 ${fmtNum(asked.length)}개` : live ? `질문 ${fmtNum(asked.length)}개 중 ${fmtNum(counted.length)}개에 답이 왔어요` : `질문 ${fmtNum(asked.length)}개 · 질문당 평균 ${one(answers / asked.length)}개`;
+    K.answers.h.textContent = !asked.length ? '응답을 받는 슬라이드가 없어요' : !answers ? `질문 ${fmtNum(asked.length)}개` : live ? `질문 ${fmtNum(asked.length)}개 중 ${fmtNum(counted.length)}개에 답이 왔어요` : `질문마다 평균 ${one(answers / asked.length)}개`;
     const rate = counted.length && r.joined ? Math.round((counted.reduce((a, x) => a + Math.min(1, x.s.tally.n / r.joined), 0) / counted.length) * 100) : null;
     K.rate.v.textContent = rate === null ? '–' : rate + '%';
     clear(K.rate.h);
-    if (busiest && r.joined) put(K.rate.h, '가장 많이 답한 질문 ', el('a', { href: '#q-' + busiest.s.id, text: `${busiest.i + 1}번`, onclick: (e) => { e.preventDefault(); jumpTo(S.cards.find((c) => c.id === busiest.s.id)); } }), ` · ${pct(Math.min(busiest.s.tally.n, r.joined), r.joined)}%`);
+    if (busiest && r.joined) put(K.rate.h, '가장 많이 답한 질문 ', el('a', { href: '#q-' + busiest.s.id, text: `${busiest.i + 1}번(${pct(Math.min(busiest.s.tally.n, r.joined), r.joined)}%)`, onclick: (e) => { e.preventDefault(); jumpTo(S.cards.find((c) => c.id === busiest.s.id)); } }));
     else K.rate.h.textContent = !live ? '응답이 없었어요' : r.joined ? '아직 응답이 없어요' : '참가자가 들어오면 계산해요';
     K.stars.v.textContent = r.rating.count ? r.rating.avg.toFixed(1) + '점' : '–';
-    K.stars.h.textContent = r.rating.count ? `${fmtNum(r.rating.count)}명이 남겼어요 · 5점 만점` : live ? '발표가 끝나면 참가자에게 물어봐요' : '별점을 남긴 사람이 없어요';
+    K.stars.h.textContent = r.rating.count ? `${fmtNum(r.rating.count)}명이 남겼어요(5점 만점)` : live ? '발표가 끝나면 참가자에게 물어봐요' : '별점을 남긴 사람이 없어요';
 
     // 아무 응답도 없는 발표
     const nothing = answers === 0 && questions === 0;

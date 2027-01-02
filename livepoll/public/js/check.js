@@ -6,16 +6,18 @@
 (function () {
   const { $, el, put, clear, api, icon, toast, copyText, topbar } = LP;
   const page = el('main', { class: 'page narrow' });
-  let bar = topbar(null);
+  // 로그인하지 않은 사람(전산 담당자, 처음 온 발표자)에게는 눌러도 로그인 화면만 나오는 메뉴를 내놓지 않는다: 로고와 로그인 버튼뿐.
+  const doorBar = (right) => topbar(null, null, right, { nav: false, door: false, home: '/' });
+  let bar = doorBar();
   $('#root').append(bar, page);
-  // 로그인한 발표자라면 머리글에 계정을 보여 준다. 서버에 닿지 않아도 시험 화면은 바로 떠야 하므로 기다리지 않는다.
+  // 로그인한 발표자라면 머리글에 메뉴와 계정을 보여 준다. 서버에 닿지 않아도 시험 화면은 바로 떠야 하므로 기다리지 않는다.
   let user = null;
   api('GET', '/api/me', undefined, { auth: false }).then((r) => {
     user = r.user;
     bar.replaceWith((bar = topbar(user)));
     shown = '';
     verdict();
-  }, () => {});
+  }, () => bar.replaceWith((bar = doorBar(el('a', { class: 'btn', href: '/login?next=/check', text: '발표자 로그인' })))));
 
   const face = el('div', { class: 'chk-face' });
   const badge = el('span', { class: 'badge gray', text: '확인 중' });
@@ -62,7 +64,7 @@
     };
     clear(help);
     clear(acts);
-    const go = el('a', { class: 'btn primary', href: '/app', text: user ? '내 발표 자료로 가기' : '발표자 로그인' });
+    const go = el('a', { class: 'btn primary', href: '/app', text: user ? '내 발표 자료로 가기' : '로그인하고 시작하기' });
     if (state === 'wait') {
       set(1, 'gray', '확인 중', '이 PC에서 쓸 수 있는지 확인하고 있어요', '몇 초만 기다려 주세요.');
       put(help, el('h3', { text: '무엇을 확인하나요?' }), el('p', { text: '회사 안의 PC는 보안 프로그램 때문에 일부 연결이 막혀 있을 수 있어요. 큰 화면이 쓰는 길과 참가자가 쓰는 길을 하나씩 열어 봐요.' }));

@@ -4,7 +4,8 @@
 //  - 같은 슬라이드에서는 요소를 다시 만들지 않는다. 보기 번호·단어·응답 id로 찾아 값만 고친다(ensure + Map).
 //    그래야 1초마다 오는 집계에 막대가 자라고, 숫자가 구르고, 카드와 줄이 제자리에서 옮겨 간다(FLIP).
 //  - 색은 보기 번호대로 --c1..--c8 (보기 i = 색 i: 휴대폰 버튼, 무대 막대, 퀴즈 타일이 같다).
-//  - 크기는 CSS가 무대 단위(--u)로 잡는다. 여기서는 글자 크기를 재어 맞추지 않는다. 넘칠 때만 통째로 줄인다(fitScale).
+//  - 크기는 CSS가 무대 단위(--u)로 잡는다. 줄 수에 맞는 단계(data-step)를 여기서 고른다: 큰 단계부터 입혀 보고 글이 잘리지 않는 첫 단계를 쓴다.
+//    청중이 읽는 글은 본문 크기(--st-body) 아래로 내려가지 않는다. 넘치면 줄이지 않고 덜 보여 준다(쪽 나누기).
 //  - 축소판(o.mini)과 '움직임 줄이기'에서는 움직임과 마우스 값을 끈다.
 // 부르는 쪽이 줄 수 있는 것(o): fit(높이가 정해진 칸), compact(휴대폰·리모컨), mini(축소판), reveal(정답 공개),
 //   collect(응답을 모으는 중: 오른쪽에 진행자 칸이 있으니 막대를 짧게 잰다) + total(방에 있는 사람 수),
@@ -54,6 +55,11 @@
     cl.toggle('vz-compact', cx.compact);
     cl.toggle('vz-still', cx.still);
     soloUnit(root);
+    // 칸의 크기를 u로 재 둔다: 그림이 칸 높이를 채우게 하는 데(--bh) 쓴다
+    cx.u = cx.fit ? unitOf(root) : 0;
+    cx.H = cx.u ? innerH(root, cx.u) : 0;
+    cx.W = cx.u ? root.clientWidth / cx.u : 0;
+    if (cx.H) root.style.setProperty('--bh', cx.H.toFixed(1));
     tipCheck();
   }
   // 무대(.stage) 밖인데 높이가 정해진 칸이면 칸 크기에서 --u를 정해 준다(무대와 같은 비례로 그려진다).
@@ -121,7 +127,10 @@
           }
           if (r._v) {
             r._v.sig = ''; // 단어 자리 다시 재기
-            r._v.len = 0; // 쪽지 글자 단계 다시 고르기
+            r._v.stepSig = ''; // 글자 단계 다시 고르기
+            r._v.chipSig = '';
+            r._v.sizeSig = '';
+            r._v.low = 0;
           }
           try {
             if (r._vzAgain) r._vzAgain();
@@ -218,6 +227,40 @@
     }
     return undefined;
   }
+  // 여러 값을 한 박자로 굴린다: 수와 비율처럼 함께 읽는 값은 늘 같은 순간의 것을 보여 준다(따로 구르면 "1명 17%" 같은 틀린 짝이 비친다).
+  // paint(값들, 움직이는 중인가). 정수는 정수로 반올림해서 준다.
+  function setVals(st, node, to, start, paint) {
+    if (st.to && st.to.length === to.length && to.every((x, i) => x === st.to[i])) return;
+    cancelAnimationFrame(st.raf || 0);
+    const from = st.cur && st.cur.length === to.length ? st.cur.slice() : start;
+    st.to = to.slice();
+    if (cx.still || !node.isConnected) {
+      st.cur = to.slice();
+      paint(st.cur, false);
+      return;
+    }
+    const t0 = performance.now();
+    const step = (now) => {
+      const p = Math.min(1, Math.max(0, (now - t0) / T_DATA));
+      const e = 1 - Math.pow(1 - p, 3);
+      st.cur = p < 1 ? to.map((v, i) => from[i] + (v - from[i]) * e) : to.slice();
+      paint(p < 1 ? st.cur.map((v, i) => (Number.isInteger(to[i]) ? Math.round(v) : v)) : st.cur, p < 1);
+      if (p < 1) st.raf = requestAnimationFrame(step);
+    };
+    st.cur = from;
+    paint(from, true);
+    st.raf = requestAnimationFrame(step);
+  }
+  // 구르는 동안에는 자릿수마다 같은 너비의 칸(.dg)에 넣어 옆 글자가 흔들리지 않게 한다
+  function digits(node, text, rolling) {
+    const host = node.parentElement;
+    if (host) host.classList.toggle('is-rolling', rolling);
+    if (!rolling && !node.firstElementChild) return setText(node, text);
+    clear(node); // 멈춘 뒤에는 칸(.dg)을 걷어 낸다
+    if (!rolling) return node.append(text);
+    for (const ch of text) node.append(/[0-9]/.test(ch) ? el('span', { class: 'dg', text: ch }) : document.createTextNode(ch));
+    return undefined;
+  }
   function popIn(node, cls) {
     if (cx.still) return;
     node.classList.add(cls || 'is-in');
@@ -244,7 +287,31 @@
     st.raf = requestAnimationFrame(step);
     return undefined;
   }
-  // 내용이 칸보다 커질 때만(보기 10개에 긴 글 등) 통째로 줄인다. 평소에는 아무 일도 하지 않는다.
+  // 글이 제 칸(줄 수 제한)에서 잘렸는가. 반 줄보다 많이 넘칠 때만 잘린 것으로 본다.
+  const isCut = (node) => node.scrollHeight - node.clientHeight > parseFloat(getComputedStyle(node).lineHeight) * 0.5;
+  // 큰 단계부터 차례로 입혀 보고, 칸을 넘지도 글이 잘리지도 않는 첫 단계를 고른다. 글과 칸이 그대로면 다시 재지 않는다.
+  function pickStep(v, node, steps, sig, labels) {
+    const full = `${sig}|${cx.W.toFixed(1)}x${cx.H.toFixed(1)}`;
+    if (v.stepSig === full) return;
+    v.stepSig = full;
+    for (const s of steps) {
+      node.dataset.step = s;
+      if (!cx.H || (!overflows(node) && !labels().some(isCut))) break;
+    }
+    // 여러 줄로 접힌 이름은 접힌 만큼만 자리를 차지하게 한다(글 옆에 빈 띠가 남지 않고 막대가 길어진다)
+    node.style.removeProperty('--labfit');
+    if (!labels().length || node.classList.contains('is-vert') || node.classList.contains('vz-legend')) return;
+    const w = Math.max(...labels().map(inkWidth));
+    if (w) node.style.setProperty('--labfit', Math.ceil(w + 2) + 'px');
+  }
+  // 접힌 글의 실제 너비(px): 가장 긴 줄
+  function inkWidth(node) {
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    const k = node.getBoundingClientRect().width / (node.offsetWidth || 1) || 1; // 축소판은 통째로 줄여 그린다
+    return Math.max(0, ...[...range.getClientRects()].map((r) => r.width)) / k;
+  }
+  // 내용이 칸보다 커질 때만 통째로 줄인다(마지막 안전장치). 평소에는 아무 일도 하지 않는다.
   function overflows(wrap) {
     // 가운데로 모은 배치는 위아래로 똑같이 넘쳐서 scrollHeight에 절반만 잡힌다. 잴 때만 위로 붙인다(.vz-measure).
     wrap.classList.add('vz-measure');
@@ -252,6 +319,15 @@
     const sh = wrap.scrollHeight;
     wrap.classList.remove('vz-measure');
     return ch && sh > ch + 1 ? sh / ch : 0;
+  }
+  // 움직이는 중인 쪽지는 옮겨 그린 만큼 넘친 것으로 잡힌다. 그래서 쪽지 벽은 그려진 자리가 아니라 놓인 자리(offset*)로 잰다
+  function spills(wrap) {
+    wrap.classList.add('vz-measure');
+    const kids = [...wrap.children].filter((n) => n.offsetHeight);
+    const need = Math.max(0, ...kids.map((n) => n.offsetTop + n.offsetHeight)) - Math.min(...kids.map((n) => n.offsetTop));
+    const over = kids.length > 0 && wrap.clientHeight > 0 && need > wrap.clientHeight + 1;
+    wrap.classList.remove('vz-measure');
+    return over;
   }
   function fitScale(root, wrap) {
     if (!wrap || !wrap.isConnected) return;
@@ -293,15 +369,17 @@
 
   // =====================================================================
   // 막대 (객관식 가로·세로, 순위, 100점 나누기, 입력형 퀴즈의 답)
-  // items: [{id, n(막대 안 번호), label, ci(색 번호), p(0~1 길이), main:{v, unit, fmt}|{text}, sub, tip:[값, 이름], ok, dim, zero}]
-  // o: {cls, collect, bump, empty}
+  // items: [{id, n(막대 안 번호. 휴대폰이 그 보기에 쓰는 번호나 순위만 넣는다), label, ci(색 번호), p(0~1 길이),
+  //   vals: [값들], from(처음 구르기 시작할 값), show(값들) → [굵은 수, 단위, 곁의 글], width: [굵은 글, 곁의 글](가장 길 때), tip:[값, 이름], ok, dim, zero}]
+  // o: {cls, collect, bump, empty, note}
   // =====================================================================
   function rows(root, key, items, o) {
     const v = ensure(root, key, () => ({ wrap: root.appendChild(el('div', { class: 'vz-rows' + (o.cls ? ' ' + o.cls : '') })), map: new Map() }));
     const wrap = v.wrap;
     const n = items.length;
     wrap.style.setProperty('--n', String(Math.max(1, n)));
-    wrap.dataset.n = n <= 5 ? 'few' : n <= 8 ? 'mid' : 'many';
+    wrap.classList.toggle('has-ok', items.some((it) => it.ok));
+    wrap.classList.toggle('vz-roomy', n <= 5);
     // 모으기가 끝나 진행자 칸이 비면 세로 막대는 가운데로 옮겨 간다: 그 이동도 미끄러지게
     const shift = !v.fresh && wrap.classList.contains('is-vert') && wrap.classList.contains('is-collect') !== !!o.collect;
     if (!shift) wrap.classList.toggle('is-collect', !!o.collect);
@@ -310,6 +388,7 @@
       // 줄은 display: contents 라서 순서는 자식(이름 칸, 막대 칸)에도 준다
       r.row.style.order = r.lab.style.order = r.cell.style.order = pos;
       r.row.style.setProperty('--i', String(pos));
+      r.row.classList.toggle('is-lead', pos === 0);
     };
     const seen = new Set();
     let reorder = false;
@@ -325,9 +404,10 @@
         const unit = document.createTextNode('');
         const main = el('b', { class: 'vz-row-val' }, numEl, unit);
         const sub = el('span', { class: 'vz-row-sub' });
-        const cell = el('div', { class: 'vz-row-cell' }, bar, el('div', { class: 'vz-val' }, main, sub));
+        const val = el('div', { class: 'vz-val' }, main, sub);
+        const cell = el('div', { class: 'vz-row-cell' }, bar, val);
         const row = el('div', { class: 'vz-row' + (it.zero ? ' is-zero' : '') }, lab, cell); // 값이 0인 줄은 처음부터 값 없이 그린다("0명"이 비쳤다 사라지지 않게)
-        r = { row, lab, cell, bar, nEl, numEl, unit, sub, badge: null };
+        r = { row, lab, cell, bar, val, main, nEl, numEl, unit, sub, badge: null, st: {} };
         v.map.set(it.id, r);
         wrap.appendChild(row);
         setOrder(r, pos);
@@ -349,6 +429,20 @@
     };
     if (reorder || shift) flip(live.flatMap((r) => [r.lab, r.cell]), place);
     else place();
+    for (const r of live) if (!r.st.cur) [r.numEl.textContent, r.unit.nodeValue, r.sub.textContent] = r.it.show(r.it.vals); // 값의 높이까지 셈에 넣어 단계를 고른다
+    setEmpty(wrap, !n, o.empty || '응답이 들어오면 여기에 나타나요');
+    if (cx.fit && n) {
+      // 줄 수에 맞는 단계: 1~3줄은 크게, 4~6줄은 이름 크기, 그보다 많으면 한 줄일 때만 이름 크기, 아니면 본문 크기(이름 칸을 넓히고, 그래도 넘치면 한 줄로)
+      const steps = n <= 3 ? ['xl', 'lg', 'lw', 'md', 'sm', 'xs'] : n <= 6 ? ['lg', 'lw', 'md', 'sm', 'xs'] : ['ml', 'mm', 'md', 'sm', 'xs'];
+      pickStep(v, wrap, steps, items.map((it) => it.label).join('\u0001') + '|' + !!o.collect, () => live.map((r) => r.lab));
+      // 값이 차지할 너비만큼 막대 끝을 비운다(가장 긴 막대 옆에도 값이 온전히 선다)
+      const at = live[0];
+      const f1 = parseFloat(getComputedStyle(at.main).fontSize);
+      const f2 = parseFloat(getComputedStyle(at.sub).fontSize);
+      const fam = getComputedStyle(at.main).fontFamily;
+      const w = Math.max(...live.map((r) => emWidth(r.it.width[0], fam) * f1 + (r.it.width[1] ? emWidth(r.it.width[1], fam) * f2 + cx.u * 1.6 : 0))) / cx.u;
+      wrap.style.setProperty('--vw', String(Math.ceil(w / 3) * 3));
+    }
     if ((v.fresh || made) && !cx.still) void wrap.offsetWidth; // 새 막대는 0에서 자라게 한다
     for (const r of live) {
       const it = r.it;
@@ -356,27 +450,24 @@
       r.row.style.setProperty('--c', it.color || C(it.ci));
       setText(r.nEl, String(it.n));
       setText(r.lab.firstChild, it.label);
-      if (it.main.text !== undefined) {
-        setText(r.numEl, it.main.text);
-        r.numEl._to = undefined;
-        r.unit.nodeValue = '';
-      } else {
-        setNum(r.numEl, it.main.v, it.main.fmt);
-        r.unit.nodeValue = it.main.unit || '';
-      }
-      setText(r.sub, it.sub || '');
+      setVals(r.st, r.row, it.vals, it.from || it.vals.map(() => 0), (now, rolling) => {
+        const [main, unit, sub] = it.show(now);
+        digits(r.numEl, main, rolling);
+        if (r.unit.nodeValue !== unit) r.unit.nodeValue = unit;
+        setText(r.sub, sub || '');
+      });
       r.row.classList.toggle('is-zero', !!it.zero);
       r.row.classList.toggle('is-ok', !!it.ok);
       r.row.classList.toggle('is-dim', !!it.dim);
       if (it.ok && !r.badge) {
-        r.badge = r.bar.appendChild(badge());
+        r.badge = r.val.appendChild(badge()); // 값 뒤에: 막대 끝이나 값과 겹치지 않는다
         if (!v.fresh) popIn(r.badge);
       } else if (!it.ok && r.badge) {
         r.badge.remove();
         r.badge = null;
       }
       // 새 응답이 들어온 막대는 한 번 움찔한다
-      const val = it.main.v;
+      const val = it.vals[0];
       if (o.bump && !v.fresh && !cx.still && r.lastV !== undefined && val > r.lastV && r.bar.animate) {
         const ax = wrap.classList.contains('is-vert') ? 'scaleY' : 'scaleX';
         r.bar.animate([{ transform: `${ax}(1)` }, { transform: `${ax}(1.04)` }, { transform: `${ax}(1)` }], { duration: 180, easing: 'ease-out' });
@@ -385,8 +476,11 @@
       bindTip(r.cell, () => r.it.tip);
       bindTip(r.lab, () => r.it.tip);
     }
-    setEmpty(wrap, !n, o.empty || '응답이 들어오면 여기에 나타나요');
-    fitScale(root, wrap);
+    if (o.note !== undefined) {
+      if (!v.note) v.note = wrap.appendChild(el('div', { class: 'vz-rows-note' }));
+      setText(v.note, o.note);
+    }
+    return v;
   }
 
   // 객관식 막대. 짧은 보기(모두 6자 이하, 6개까지)는 세워서, 그 밖에는 눕혀서 그린다.
@@ -398,6 +492,7 @@
     const max = Math.max(0, ...counts);
     // 모으는 동안에는 방 전체에서 차지하는 몫으로, 결과를 볼 때는 1등에 견주어 잰다
     const base = cx.collect ? Math.max(max, cx.total, 1) : Math.max(max, 1);
+    const col = cx.collect;
     const vert = !cx.solo && !cx.compact && opts.length <= 6 && opts.every((x) => String(x).length <= 6);
     rows(root, key + (vert ? ':v' : ':h'), opts.map((name, i) => {
       const k = counts[i];
@@ -405,8 +500,9 @@
       const ok = !!o.correct && o.correct.includes(i);
       return {
         id: i, n: String(i + 1), label: name, ci: i, p: k / base,
-        main: c.percent ? { v: share, unit: '%' } : { v: k, unit: '명' },
-        sub: cx.collect ? '' : c.percent ? people(k) : share + '%',
+        vals: [k, n], from: [0, n],
+        show: ([a, b]) => (c.percent ? [String(pct(a, b)), '%', col ? '' : people(a)] : [num(a), '명', col ? '' : pct(a, b) + '%']),
+        width: c.percent ? [share + '%', people(k)] : [people(k), share + '%'],
         zero: !k, ok, dim: !!o.correct && !ok,
         tip: [`${people(k)} · ${share}%`, name + (ok ? ' · 정답' : '')],
       };
@@ -435,21 +531,24 @@
     const r0 = pie ? 0 : 26.2; // 지름 56u에 두께 13u
     const v = ensure(root, key, () => {
       const segs = opts.map((_, i) => svg('path', { class: 'vz-seg', 'fill-rule': 'evenodd', style: `--c:${C(i)}` }));
+      // 조각에도 번호를 쓴다: 색을 가리기 어려운 사람도 범례와 짝을 지을 수 있다(휴대폰의 보기 번호와 같다)
+      const nums = opts.map((_, i) => svg('text', { class: 'vz-seg-n is-off' }, String(i + 1)));
       const track = svg('path', { class: 'vz-donut-track', 'fill-rule': 'evenodd', d: arcPath(R, r0, 0, 1) });
       const midNum = el('span');
       const midLabel = el('span');
       const mid = pie ? null : el('div', { class: 'vz-donut-mid' }, el('b', null, midNum, el('i', { text: '%' })), midLabel);
-      const art = svg('svg', { viewBox: '-50 -50 100 100', role: 'img' }, track, segs);
+      const art = svg('svg', { viewBox: '-50 -50 100 100', role: 'img' }, track, segs, nums);
       const chart = el('div', { class: 'vz-donut-chart' + (pie ? ' is-pie' : '') }, art, mid);
       const legend = opts.map((name, i) => {
-        const cnt = el('b');
+        const cnt = el('b', null, el('span'));
         const share = el('span');
         const label = el('span', { class: 'vz-legend-label' }, el('span', { text: name }));
         const row = el('div', { class: 'vz-legend-row' }, el('i', { class: 'vz-key', text: String(i + 1), style: { '--c': C(i) } }), label, el('div', { class: 'vz-legend-val' }, cnt, share));
-        return { row, cnt, share, label, name, tag: null };
+        return { row, cnt: cnt.firstChild, share, label, name, tag: null, st: {} };
       });
-      root.append(el('div', { class: 'vz-donut' }, chart, el('div', { class: 'vz-legend', data: { n: opts.length > 6 ? 'many' : '' } }, legend.map((l) => l.row))));
-      return { segs, legend, mid, midNum, midLabel, art, st: {} };
+      const list = el('div', { class: 'vz-legend' }, legend.map((l) => l.row));
+      root.append(el('div', { class: 'vz-donut' }, chart, list));
+      return { segs, nums, legend, list, mid, midNum, midLabel, art, st: {} };
     });
     const counts = opts.map((_, i) => (t && t.counts ? t.counts[i] || 0 : 0));
     const sum = counts.reduce((a, b) => a + b, 0);
@@ -457,6 +556,11 @@
       let at = 0;
       cur.forEach((f, i) => {
         v.segs[i].setAttribute('d', arcPath(R, r0, at, Math.min(1, at + f)));
+        const a = (at + f / 2) * 2 * Math.PI - Math.PI / 2;
+        const r = f > 0.99 ? (pie ? 0 : (R + r0) / 2) : pie ? (f > 0.3 ? 28 : f > 0.12 ? 33 : 39) : (R + r0) / 2;
+        v.nums[i].setAttribute('x', (r * Math.cos(a)).toFixed(2));
+        v.nums[i].setAttribute('y', (r * Math.sin(a)).toFixed(2));
+        v.nums[i].classList.toggle('is-off', f < 0.035);
         at += f;
       });
     });
@@ -466,10 +570,13 @@
       const ok = !!o.correct && o.correct.includes(i);
       const dim = !!o.correct && !ok;
       v.segs[i].classList.toggle('is-dim', dim);
+      v.nums[i].classList.toggle('is-dim', dim);
       const l = v.legend[i];
-      setNum(l.cnt, k, people);
-      setText(l.share, pct(k, sum) + '%');
-      l.cnt.parentNode.style.visibility = k ? '' : 'hidden'; // 0명은 쓰지 않는다
+      setVals(l.st, l.row, [k, sum], [0, sum], ([a, b], rolling) => {
+        digits(l.cnt, people(a), rolling);
+        setText(l.share, pct(a, b) + '%');
+      });
+      l.cnt.parentNode.parentNode.style.visibility = k ? '' : 'hidden'; // 0명은 쓰지 않는다
       l.row.classList.toggle('is-ok', ok);
       l.row.classList.toggle('is-dim', dim);
       if (ok && !l.tag) l.tag = l.label.appendChild(el('span', { class: 'vz-ok-tag' }, ic('check'), '정답'));
@@ -486,9 +593,9 @@
       // 가운데에는 가장 많이 고른 보기의 몫
       v.mid.firstChild.style.visibility = lead < 0 ? 'hidden' : '';
       if (lead >= 0) setNum(v.midNum, pct(counts[lead], sum));
-      setText(v.midLabel, lead < 0 ? '응답을 기다리고 있어요' : opts[lead]);
+      setText(v.midLabel, lead < 0 ? '응답을 기다리고 있어요' : opts[lead].length > 12 ? `${lead + 1}번` : opts[lead]) // 긴 이름은 범례에 있으니 번호로 가리킨다;
     }
-    fitScale(root, root.firstChild);
+    if (cx.fit) pickStep(v, v.list, opts.length <= 3 ? ['xl', 'lg', 'md', 'sm'] : opts.length <= 6 ? ['lg', 'md', 'sm'] : ['ml', 'mm', 'md', 'sm'], opts.join('\u0001') + !!o.correct, () => v.legend.map((l) => l.label));
   }
 
   // ===== 객관식: 점 (응답 하나가 점 하나) =====
@@ -503,9 +610,9 @@
         const lab = el('div', { class: 'vz-row-label' }, el('span', { text: name }));
         const cell = el('div', { class: 'vz-row-cell' }, el('i', { class: 'vz-key', text: String(i + 1) }), pile, el('div', { class: 'vz-val' }, el('b', { class: 'vz-row-val' }, numEl, '명'), sub));
         const row = el('div', { class: 'vz-row', style: { '--c': C(i) } }, lab, cell);
-        return { row, pile, numEl, sub, lab, cell, name };
+        return { row, pile, numEl, sub, lab, cell, name, st: {} };
       });
-      const wrap = root.appendChild(el('div', { class: 'vz-rows vz-dots', data: { n: opts.length <= 5 ? 'few' : opts.length <= 8 ? 'mid' : 'many' } }, list.map((c) => c.row), note));
+      const wrap = root.appendChild(el('div', { class: 'vz-rows vz-dots' }, list.map((c) => c.row), note));
       return { list, note, wrap };
     });
     const counts = opts.map((_, i) => (t && t.counts ? t.counts[i] || 0 : 0));
@@ -523,8 +630,10 @@
         if (!v.fresh) popIn(d);
       }
       while (c.pile.children.length > want) c.pile.lastChild.remove();
-      setNum(c.numEl, k);
-      setText(c.sub, pct(k, n) + '%');
+      setVals(c.st, c.row, [k, n], [0, n], ([a, b], rolling) => {
+        digits(c.numEl, num(a), rolling);
+        setText(c.sub, pct(a, b) + '%');
+      });
       const ok = !!o.correct && o.correct.includes(i);
       c.row.classList.toggle('is-zero', !k);
       c.row.classList.toggle('is-ok', ok);
@@ -532,7 +641,17 @@
       const tipFn = () => [`${people(k)} · ${pct(k, n)}%`, c.name + (ok ? ' · 정답' : '')];
       bindTip(c.cell, tipFn);
       bindTip(c.lab, tipFn);
+      if (ok && !c.badge) c.badge = c.cell.lastChild.appendChild(badge());
+      else if (!ok && c.badge) {
+        c.badge.remove();
+        c.badge = null;
+      }
     });
+    v.wrap.classList.toggle('has-ok', !!o.correct);
+    if (cx.fit) {
+      const len = opts.length;
+      pickStep(v, v.wrap, len <= 3 ? ['xl', 'lg', 'md', 'sm'] : len <= 6 ? ['lg', 'md', 'sm'] : ['ml', 'mm', 'md', 'sm'], counts.map((k) => Math.ceil(k / unit)).join(',') + unit, () => v.list.map((c) => c.lab));
+    }
     fitScale(root, v.wrap);
   }
 
@@ -565,26 +684,45 @@
     }
     return w;
   }
+  const CLOUD_MAX = 1.9; // 단어가 적을 때는 칸을 채울 만큼 크게 시작한다
   function cloudLayout(v, words, W, H, family) {
     const maxC = words[0].count;
     const minC = words[words.length - 1].count;
     const hit = (a, b) => Math.abs(a.x - b.x) * 2 < a.w + b.w && Math.abs(a.y - b.y) * 2 < a.h + b.h;
-    const inside = (r) => Math.abs(r.x) + r.w / 2 <= W / 2 && Math.abs(r.y) + r.h / 2 <= H / 2;
+    // 단어가 몇 안 될 때는 나중에 무리를 가운데로 옮기므로, 칸의 가운데가 아니라 무리 전체의 크기만 본다(그래야 두세 단어도 크게 선다)
+    const few = words.length <= 8;
+    const inside = (r, placed) => {
+      if (!few) return Math.abs(r.x) + r.w / 2 <= W / 2 && Math.abs(r.y) + r.h / 2 <= H / 2;
+      const all = placed.concat(r);
+      const span = (ax, sz) => Math.max(...all.map((p) => p[ax] + p[sz] / 2)) - Math.min(...all.map((p) => p[ax] - p[sz] / 2));
+      return span('x', 'w') <= W && span('y', 'h') <= H;
+    };
     const ax = Math.max(1, Math.min(2.6, W / Math.max(H, 1))) * 0.8;
-    const rect1 = (w, big, small) => {
-      const k = maxC === minC ? 0.42 : (w.count - minC) / (maxC - minC);
+    const rect1 = (w, big, small, lid) => {
+      const k = maxC === minC ? (words.length <= 3 ? 1 : 0.6) : (w.count - minC) / (maxC - minC);
       const em = emWidth(w.word, family);
       let size = small + (big - small) * Math.pow(k, 0.85);
-      size = Math.max(Math.min(size, (W * 0.92) / (em + 0.5)), 2.4);
-      return { word: w.word, count: w.count, size, w: size * (em + 0.5), h: size * 1.16, x: 0, y: 0 };
+      size = Math.max(Math.min(size, lid, (W * 0.92) / (em + 0.5)), 3.2); // 본문 크기(3.2u)보다 작은 단어는 없다
+      return { word: w.word, count: w.count, size, w: size * em + (few ? Math.min(size * 0.5, 2.2 + size * 0.1) : size * 0.5), h: size * (few ? 1.1 : 1.16), x: 0, y: 0 };
     };
-    const rects = (list, big, small) => list.map((w) => rect1(w, big, small));
-    const pass = (s) => {
+    // 긴 말은 칸 너비에 걸려 작아진다. 그보다 적게 나온 단어가 더 커 보이지 않게 함께 낮춘다(words는 많이 나온 순서)
+    const rects = (list, big, small) => {
+      let lid = Infinity;
+      let low = Infinity;
+      return list.map((w, i) => {
+        if (i && w.count < list[i - 1].count) lid = low;
+        const r = rect1(w, big, small, lid);
+        low = Math.min(low, r.size);
+        return r;
+      });
+    };
+    const pass = (s, turn) => {
       const big = Math.min(24, H * 0.42) * s;
-      const small = Math.max(3.4, 4.6 * Math.min(1, s * 1.25));
+      const small = Math.max(3.4, 4.6 * Math.min(1.6, s * 1.25));
       const placed = [];
-      if (rects(words, big, small).reduce((a, r) => a + r.w * r.h, 0) > W * H * 0.66) return null; // 넓이부터 모자라면 볼 것도 없다
-      const free = (r) => inside(r) && !placed.some((p) => hit(p, r));
+      const sized = new Map(rects(words, big, small).map((r) => [r.word, r]));
+      if ([...sized.values()].reduce((a, r) => a + r.w * r.h, 0) > W * H * 0.66) return null; // 넓이부터 모자라면 볼 것도 없다
+      const free = (r) => inside(r, placed) && !placed.some((p) => hit(p, r));
       const search = (r, cx0, cy0, step, turns, seed) => {
         for (let i = 0; i < turns; i++) {
           const a = seed + i * 0.42;
@@ -595,10 +733,10 @@
         }
         return false;
       };
-      const rectOf = (w) => rect1(w, big, small);
+      const rectOf = (w) => sized.get(w.word);
       const fresh = [];
       for (const w of words) {
-        const p = v.pos.get(w.word);
+        const p = few ? null : v.pos.get(w.word); // 몇 안 될 때는 올 때마다 새로 모은다: 제자리에 두면 드문드문 흩어진다
         if (!p) {
           fresh.push(w);
           continue;
@@ -611,13 +749,16 @@
       }
       for (const w of fresh) {
         const r = rectOf(w);
-        if (!search(r, 0, 0, 1.25, 2600, (hashOf(w.word) % 360) * (Math.PI / 180))) return null;
+        if (!search(r, 0, 0, few ? 0.7 : 1.25, 2600, ((hashOf(w.word) % 360) + turn * 60) * (Math.PI / 180))) return null;
         placed.push(r);
       }
       return placed;
     };
-    for (let s = v.s; s > 0.16; s *= 0.88) {
-      const out = pass(s);
+    const spread = (list) => list.reduce((a, r) => a + r.w * r.h * Math.hypot(r.x / 1.4, r.y), 0);
+    for (let s = few ? CLOUD_MAX : v.s; s > 0.16; s *= 0.88) {
+      // 몇 안 될 때는 여러 방향으로 놓아 보고 칸 모양에 가장 알맞게 뭉친 것을 쓴다
+      const tries = few ? [0, 1, 2, 3, 4, 5].map((turn) => pass(s, turn)).filter(Boolean) : [pass(s, 0)].filter(Boolean);
+      const out = tries.sort((a, b) => spread(a) - spread(b))[0];
       if (out) {
         v.s = s;
         return out;
@@ -635,12 +776,22 @@
     // 같은 횟수면 먼저 온 단어가 앞: 색을 가진 단어가 자주 바뀌지 않는다
     for (const w of list) if (!v.seen.has(w.word)) v.seen.set(w.word, v.seq++);
     const words = list.slice().sort((a, b) => b.count - a.count || v.seen.get(a.word) - v.seen.get(b.word));
-    if (Math.abs(W - v.W) > 1 || Math.abs(H - v.H) > 1 || words.length < v.count) v.s = 1; // 상자가 달라졌거나 단어가 줄었으면 다시 크게 잡아 본다
+    if (Math.abs(W - v.W) > 1 || Math.abs(H - v.H) > 1 || words.length < v.count) v.s = CLOUD_MAX; // 상자가 달라졌거나 단어가 줄었으면 다시 크게 잡아 본다
     v.W = W;
     v.H = H;
     v.count = words.length;
     const family = getComputedStyle(box).fontFamily;
     const placed = words.length ? cloudLayout(v, words, W, H, family) : [];
+    if (placed.length && placed.length <= 8) {
+      // 단어가 몇 안 될 때는 한쪽으로 쏠려 보인다: 무리 전체를 칸 가운데로 옮긴다
+      const mid = (ax, sz) => (Math.min(...placed.map((p) => p[ax] - p[sz] / 2)) + Math.max(...placed.map((p) => p[ax] + p[sz] / 2))) / 2;
+      const mx = mid('x', 'w');
+      const my = mid('y', 'h');
+      for (const p of placed) {
+        p.x -= mx;
+        p.y -= my;
+      }
+    }
     // 위쪽 8개 단어는 색을 갖는다. 한번 받은 색은 8위 밖으로 밀릴 때까지 지킨다
     const top = new Set(words.slice(0, 8).map((w) => w.word));
     for (const w of [...v.col.keys()]) if (!top.has(w)) v.col.delete(w);
@@ -687,7 +838,7 @@
   function cloud(root, slide, t, key, o) {
     const v = ensure(root, key, () => {
       const box = root.appendChild(el('div', { class: 'vz-cloud' }));
-      const st = { box, map: new Map(), pos: new Map(), col: new Map(), seen: new Map(), seq: 0, s: 1, W: 0, H: 0, count: 0, first: true, sig: '', words: [] };
+      const st = { box, map: new Map(), pos: new Map(), col: new Map(), seen: new Map(), seq: 0, s: CLOUD_MAX, W: 0, H: 0, count: 0, first: true, sig: '', words: [] };
       // 상자 크기가 바뀌거나 글꼴이 늦게 오면 같은 자료로 다시 맞춘다(자리는 지킨다)
       const again = () => {
         if (!box.isConnected) return;
@@ -727,20 +878,27 @@
     const all = t && t.items ? t.items : [];
     if (layout === 'spotlight' && !cx.compact) return spotlight(root, all, key + ':spot', o);
     const bubbles = layout === 'bubbles';
-    const v = ensure(root, key + ':' + layout, () => ({ grid: root.appendChild(el('div', { class: 'vz-open ' + (bubbles ? 'is-bubbles' : 'is-grid') })), map: new Map(), slots: [], more: null, newTimer: 0 }));
+    const v = ensure(root, key + ':' + layout, () => {
+      const st = { grid: root.appendChild(el('div', { class: 'vz-open ' + (bubbles ? 'is-bubbles' : 'is-grid') })), map: new Map(), slots: [], foot: null, newTimer: 0, anchor: null, page: 0, low: 0, count: 0 };
+      onLeave(root, () => {
+        root._spotStep = null;
+      });
+      return st;
+    });
     const grid = v.grid;
     const voted = !!(t && t.voted);
     const topVotes = voted ? Math.max(0, ...all.map((x) => x.votes || 0)) : 0;
     const fresh = v.fresh;
     const total = Math.max(all.length, (t && t.total) || 0);
     let newest = null;
-    // 무대에서는 정해진 수(쪽지 9장, 말풍선 12개)만 보여 준다: 가장 새로운 것부터, 투표 중에는 공감이 많은 것부터.
-    // 자리는 지킨다. 벽이 차면 새 쪽지는 가장 오래된 쪽지가 있던 자리에 들어간다(나머지는 움직이지 않는다).
+    // 무대에서는 한 쪽(쪽지 9장, 말풍선 12개, 긴 글이면 6장이나 4장)씩 보여 준다: 가장 새로운 것부터, 투표 중에는 공감이 많은 것부터.
+    // 글자를 줄여 다 넣지 않고 쪽을 나눈다. 쪽은 아래의 단추나 위아래 화살표로 넘긴다.
+    // 첫 쪽의 자리는 지킨다. 벽이 차면 새 쪽지는 가장 오래된 쪽지가 있던 자리에 들어간다(나머지는 움직이지 않는다).
     // 투표가 시작되면 공감 순서로 줄을 다시 선다(FLIP).
-    const place = (cap) => {
-      const shown = all.slice(0, cap);
+    const place = (cap, from) => {
+      const shown = all.slice(from, from + cap);
       let order;
-      if (!cx.fit || voted) order = shown.map((x) => x.id);
+      if (!cx.fit || voted || from) order = shown.map((x) => x.id);
       else {
         const keep = new Set(shown.map((x) => x.id));
         const slots = v.slots.slice(0, cap).map((id) => (keep.has(id) ? id : null));
@@ -762,7 +920,7 @@
           card = el('div', { class: 'vz-card', style: { '--c': C(k), '--cs': `var(--c${k + 1}-soft)` } }, el('span'), el('b', { class: 'vz-cvotes hidden' }));
           v.map.set(id, card);
           grid.appendChild(card);
-          if (!fresh) {
+          if (!fresh && !v.turning) {
             popIn(card);
             if (!voted && (!newest || it.at > byId.get(newest).at)) newest = id;
           }
@@ -788,36 +946,73 @@
           v.map.delete(id);
         }
       }
-      // 글자 크기 단계는 벽 전체가 함께 쓰고, 한번 작아지면 그 슬라이드에서는 다시 커지지 않는다(응답마다 출렁이지 않게)
-      const longest = Math.max(0, ...shown.map((x) => String(x.text).length));
-      v.len = Math.max(v.len || 0, longest <= 30 ? 0 : longest <= 72 ? 1 : 2);
-      grid.dataset.n = bubbles ? '' : String(Math.min(3, order.length));
-      grid.dataset.len = 'sml'[v.len];
-      // 다 보여 주지 못할 때는 벽 아래에 한 줄로 알린다(넘침을 재기 전에 넣어야 그 높이도 셈에 든다)
-      const rest = total - order.length;
-      if (rest > 0 && cx.fit) {
-        if (!v.more) v.more = grid.appendChild(el('div', { class: 'vz-open-more' }));
-        setText(v.more, voted ? `공감이 많은 ${order.length}개를 보여 드려요 · 모두 ${num(total)}개` : `최근 ${order.length}개를 보여 드려요 · 모두 ${num(total)}개`);
-      } else if (v.more) {
-        v.more.remove();
-        v.more = null;
-      }
-      grid.classList.toggle('has-more', !!v.more);
       return order;
     };
-    flip([...v.map.values()], () => {
-      let cap = cx.fit ? (bubbles ? 12 : voted ? 6 : 9) : Infinity;
-      let order = place(cap);
-      // 넘치면 먼저 글자를 한 단계 줄이고, 그래도 넘치면 한 줄(3장)씩 덜어 낸다
-      while (cx.fit && order.length > 3 && overflows(grid)) {
-        if (!v.len) v.len = 1;
-        else cap = Math.max(3, Math.ceil(order.length / 3) * 3 - 3);
-        order = place(cap);
+    // 쪽 번호 줄. 넘침을 재기 전에 넣어야 그 높이도 셈에 든다.
+    const foot = (cap, from) => {
+      const pages = Math.ceil(all.length / cap);
+      if (pages <= 1 && total <= cap) {
+        if (v.foot) v.foot.node.remove();
+        v.foot = null;
+        return;
       }
-      if (cx.fit && !voted) v.slots = order;
-      else v.slots = [];
+      if (!v.foot) {
+        const nav = (d, name, label) => el('button', { class: 'vz-page', type: 'button', 'aria-label': label, onclick: () => root._spotStep && root._spotStep(d) }, ic(name));
+        const f = { text: el('span'), at: el('b'), prev: nav(-1, 'left', '더 새로운 응답'), next: nav(1, 'right', '더 지난 응답') };
+        f.node = grid.appendChild(el('div', { class: 'vz-open-more' }, f.text, el('span', { class: 'vz-pages' }, f.prev, f.at, f.next)));
+        v.foot = f;
+      }
+      const at = Math.floor(from / cap);
+      setText(v.foot.text, voted ? `공감이 많은 순서 · 모두 ${num(total)}개` : `새 응답부터 · 모두 ${num(total)}개`);
+      setText(v.foot.at, `${at + 1} / ${pages}`);
+      v.foot.prev.disabled = at <= 0;
+      v.foot.next.disabled = at >= pages - 1;
+      v.foot.node.classList.toggle('is-one', pages <= 1 || cx.mini);
+    };
+    // 배치: 장수에 맞는 [칸 수, 글자 단계]를 큰 것부터 입혀 본다. 그래도 넘치면 쪽을 더 나눈다.
+    const SIZES = ['z', 'a', 'b', 'c', 'd'];
+    const fit = (n) => {
+      const first = n <= 2 ? 0 : n <= 3 ? 1 : n <= 4 ? 2 : 3;
+      const cols = bubbles ? [0] : n <= 2 ? [1, 2] : n === 3 ? [1, 3] : n === 4 ? [2, 4] : n <= 6 ? [3, 2] : [3, 4];
+      grid.dataset.n = String(n);
+      for (let f = Math.max(first, v.low); f < SIZES.length; f++) for (const c of cols) {
+        grid.dataset.size = SIZES[f];
+        grid.dataset.cols = String(c);
+        if (c) grid.style.setProperty('--rows', String(Math.ceil(n / c)));
+        if (!spills(grid)) {
+          v.low = f;
+          return true;
+        }
+      }
+      return false;
+    };
+    setEmpty(grid, !all.length, '응답이 들어오면 여기에 나타나요'); // 글자 크기를 고르기 전에 치운다(남아 있으면 그 높이만큼 글자가 작아진다)
+    flip([...v.map.values()], () => {
+      if (!cx.fit) {
+        place(Infinity, 0);
+        return;
+      }
+      const sizeKey = `${cx.W.toFixed(0)}x${cx.H.toFixed(0)}`;
+      if (all.length < v.count || sizeKey !== v.sizeKey) v.low = 0; // 한번 작아진 글자는 응답이 줄거나 칸이 달라질 때만 다시 커진다(응답마다 출렁이지 않게)
+      v.sizeKey = sizeKey;
+      v.count = all.length;
+      const avg = all.length ? all.reduce((a, x) => a + String(x.text).length, 0) / all.length : 0;
+      let cap = avg > 110 ? 4 : avg > 60 || voted ? 6 : bubbles ? 12 : 9;
+      let order = [];
+      for (;;) {
+        // 넘겨 보는 중에 새 응답이 와도 보던 쪽지가 그대로 있게 한다
+        const at = v.anchor ? all.findIndex((x) => x.id === v.anchor) : 0;
+        const from = at > 0 ? Math.floor(at / cap) * cap : 0;
+        order = place(cap, from);
+        foot(cap, from);
+        v.cap = cap;
+        v.from = from;
+        if (!order.length || fit(order.length) || cap <= 1) break;
+        cap = Math.min(cap - 1, bubbles ? cap - 2 : cap > 6 ? 6 : cap > 4 ? 4 : cap - 1) || 1;
+      }
+      v.slots = voted || v.from ? [] : order;
       // 방금 온 쪽지 표시: 다음 쪽지가 오거나 몇 초 지나면 내려간다
-      if (newest || voted) {
+      if (newest || voted || v.turning) {
         clearTimeout(v.newTimer);
         for (const c of v.map.values()) c.classList.remove('is-new');
         const c = newest && v.map.get(newest);
@@ -827,8 +1022,15 @@
         }
       } else if (fresh && cx.mini && order.length) v.map.get(order[0]).classList.add('is-new');
     }, { duration: 420 });
-    setEmpty(grid, !all.length, '응답이 들어오면 여기에 나타나요');
-    fitScale(root, grid);
+    root._spotStep = cx.fit && !cx.mini && all.length > v.cap ? (d) => {
+      const to = Math.max(0, Math.min(Math.ceil(all.length / v.cap) - 1, Math.floor(v.from / v.cap) + d));
+      if (to * v.cap === v.from) return;
+      v.anchor = to ? all[to * v.cap].id : null;
+      v.turning = true;
+      draw(root, slide, t, o);
+      v.turning = false;
+      if (!cx.still && grid.animate) grid.animate([{ opacity: 0, transform: `translateX(${d > 0 ? 2 : -2}%)` }, { opacity: 1, transform: 'none' }], { duration: 220, easing: EASE });
+    } : null;
     return undefined;
   }
   // 하나씩 크게 보기. 새 응답이 오면 맨 앞으로 따라간다.
@@ -863,7 +1065,12 @@
       const changed = v.shownId !== (it ? it.id : null);
       v.shownId = it ? it.id : null;
       setText(v.text, it ? it.text : '응답이 들어오면 여기에 나타나요');
-      v.text.className = 'vz-spot-text' + (it ? ' ' + sizeTier(it.text, 40, 90) : ' vz-empty-text');
+      v.text.className = 'vz-spot-text' + (it ? '' : ' vz-empty-text');
+      // 글이 들어가는 가장 큰 단계
+      for (const s of ['a', 'b', 'c', 'd']) {
+        v.text.dataset.size = s;
+        if (!cx.fit || !overflows(v.wrap)) break;
+      }
       setText(v.count, it ? `${v.items.length - v.at} / ${v.items.length}${it.votes !== undefined ? ` · 공감 ${it.votes}` : ''}` : '');
       v.prev.disabled = v.at >= v.items.length - 1;
       v.next.disabled = v.at <= 0;
@@ -875,7 +1082,7 @@
   }
 
   // =====================================================================
-  // 척도: 레일 + 평균 막대 + 분포
+  // 척도: 1부터 N까지의 눈금 위에 평균까지 뻗은 막대. 막대 안에는 번호를 쓰지 않는다(휴대폰에는 항목 번호가 없다).
   // =====================================================================
   function scale(root, slide, t, key) {
     const c = slide.config;
@@ -884,27 +1091,20 @@
     if (c.layout === 'spider' && items.length >= 5 && !cx.compact) return spider(root, slide, t, key + ':spider');
     const v = ensure(root, key + ':rail', () => {
       const list = items.map((name, i) => {
-        const fill = el('div', { class: 'vz-sfill', text: String(i + 1) });
-        const hist = el('div', { class: 'vz-hist' }, Array.from({ length: max }, (_, k) => el('i', { style: { '--x': String(max > 1 ? k / (max - 1) : 0) } })));
+        const fill = el('div', { class: 'vz-sfill' });
         const avg = el('b', { class: 'vz-avg' });
         const lab = el('div', { class: 'vz-slabel', text: name });
-        const box = el('div', { class: 'vz-sbox' }, el('div', { class: 'vz-srail' }, fill), hist);
-        const row = el('div', { class: 'vz-srow', style: { '--c': C(i) } }, lab, box, el('div', { class: 'vz-sval' }, avg, el('span', { text: `/ ${max}점` })));
-        return { row, fill, hist, avg, lab, box, name };
+        const box = el('div', { class: 'vz-srail' }, fill);
+        const row = el('div', { class: 'vz-srow' + (i ? '' : ' is-lead'), style: { '--c': C(i) } }, lab, box, el('div', { class: 'vz-sval' }, avg, el('span', { text: `/ ${max}점` })));
+        return { row, fill, avg, lab, box, name };
       });
       const axis = el('div', { class: 'vz-saxis' }, Array.from({ length: max }, (_, k) => el('span', null, String(k + 1), k === 0 && c.minLabel ? el('small', { text: c.minLabel }) : null, k === max - 1 && c.maxLabel ? el('small', { text: c.maxLabel }) : null)));
-      const wrap = root.appendChild(el('div', { class: 'vz-scale', style: { '--max': String(max) }, data: { n: items.length <= 3 ? 'few' : items.length <= 5 ? 'mid' : 'many' } }, list.map((r) => r.row), axis));
+      const wrap = root.appendChild(el('div', { class: 'vz-scale' + (items.length <= 5 ? ' vz-roomy' : ''), style: { '--max': String(max), '--n': String(Math.max(1, items.length)) } }, list.map((r) => r.row), axis));
       return { list, wrap };
     });
     if (v.fresh && !cx.still) void v.wrap.offsetWidth;
     v.list.forEach((r, i) => {
       const it = t && t.items && t.items[i] ? t.items[i] : { avg: 0, dist: [] };
-      const top = Math.max(1, ...(it.dist || []));
-      [...r.hist.children].forEach((bar, k) => {
-        const d = (it.dist && it.dist[k]) || 0;
-        bar.style.setProperty('--h', Math.sqrt(d / top).toFixed(3)); // 원의 넓이가 사람 수를 따른다
-        bar.classList.toggle('is-zero', !d);
-      });
       r.row.style.setProperty('--p', (it.avg ? clamp01((it.avg - 1) / Math.max(1, max - 1)) : 0).toFixed(4));
       if (it.avg) setNum(r.avg, it.avg, (x) => x.toFixed(1));
       else {
@@ -915,7 +1115,7 @@
       bindTip(r.box, tipFn);
       bindTip(r.lab, tipFn);
     });
-    fitScale(root, v.wrap);
+    if (cx.fit) pickStep(v, v.wrap, items.length <= 3 ? ['xl', 'lg', 'lw', 'md', 'sm', 'xs'] : items.length <= 6 ? ['lg', 'lw', 'md', 'sm', 'xs'] : ['ml', 'mm', 'md', 'sm', 'xs'], items.join('\u0001'), () => v.list.map((r) => r.lab));
     return undefined;
   }
   function spider(root, slide, t, key) {
@@ -923,11 +1123,15 @@
     const items = c.items || [];
     const n = items.length;
     const max = c.max || 5;
-    const R = 35;
+    // 꼭짓점이 짝수면 반 칸 돌려 맨 위에 변이 오게 한다: 이름이 모두 양옆에 서서 그림이 칸 높이를 다 쓴다
+    const turn = n % 2 ? 0 : Math.PI / n;
+    const ang = (i) => -Math.PI / 2 + turn + (i * 2 * Math.PI) / n;
+    const R = 50;
+    const y0 = Math.min(...items.map((_, i) => Math.sin(ang(i)))) * R;
+    const y1 = Math.max(...items.map((_, i) => Math.sin(ang(i)))) * R;
     const pt = (i, val) => {
-      const a = -Math.PI / 2 + (i * 2 * Math.PI) / n;
       const r = (R * Math.max(0, val - 1)) / Math.max(1, max - 1);
-      return [r * Math.cos(a), r * Math.sin(a)];
+      return [r * Math.cos(ang(i)), r * Math.sin(ang(i))];
     };
     const v = ensure(root, key, () => {
       const every = max > 6 ? 2 : 1;
@@ -935,19 +1139,18 @@
       for (let k = max; k >= 2; k -= every) rings.push(svg('polygon', { points: items.map((_, i) => pt(i, k).map((x) => x.toFixed(2)).join(',')).join(' '), class: 'vz-ring' + (k === max ? ' is-outer' : '') }));
       const spokes = items.map((_, i) => svg('line', { x1: 0, y1: 0, x2: pt(i, max)[0].toFixed(2), y2: pt(i, max)[1].toFixed(2), class: 'vz-ring' }));
       const area = svg('polygon', { class: 'vz-spider-area is-off' });
-      const marks = items.map(() => svg('circle', { r: 1.7, class: 'vz-spider-dot is-off' }));
+      const marks = items.map(() => svg('circle', { r: 1.5, class: 'vz-spider-dot is-off' }));
       const labels = items.map((name, i) => {
-        const a = -Math.PI / 2 + (i * 2 * Math.PI) / n;
-        const x = Math.cos(a);
-        const y = Math.sin(a);
-        const anchor = Math.abs(x) < 0.2 ? (y < 0 ? 'a-top' : 'a-bottom') : x > 0 ? 'a-start' : 'a-end';
+        const x = Math.cos(ang(i));
+        const y = Math.sin(ang(i));
+        const anchor = Math.abs(x) < 0.1 ? 'a-top' : x > 0 ? 'a-start' : 'a-end';
         const val = el('b');
-        const node = el('div', { class: 'vz-spider-label ' + anchor, style: { left: (50 + (R + 4) * x).toFixed(2) + '%', top: (50 + (R + 4) * y).toFixed(2) + '%' } }, el('span', { text: name }), val);
+        const node = el('div', { class: 'vz-spider-label ' + anchor, style: { left: (50 + R * x).toFixed(2) + '%', top: ((100 * (R * y - y0)) / (y1 - y0)).toFixed(2) + '%' } }, el('span', { text: name }), val);
         return { node, val, name };
       });
-      const plot = el('div', { class: 'vz-spider-plot' }, svg('svg', { viewBox: '-50 -50 100 100' }, rings, spokes, area, marks), labels.map((l) => l.node));
-      root.append(el('div', { class: 'vz-spider' }, plot));
-      return { area, marks, labels, st: {} };
+      const plot = el('div', { class: 'vz-spider-plot', style: { aspectRatio: `100 / ${(y1 - y0).toFixed(2)}`, '--dh': (0.84 * (y1 - y0)).toFixed(1) } }, svg('svg', { viewBox: `-50 ${y0.toFixed(2)} 100 ${(y1 - y0).toFixed(2)}` }, rings, spokes, area, marks), labels.map((l) => l.node));
+      root.append(el('div', { class: 'vz-spider' + (turn ? '' : ' has-top'), data: { n: String(n) } }, plot));
+      return { area, marks, labels, plot, st: {} };
     });
     const avgs = items.map((_, i) => (t && t.items && t.items[i] ? t.items[i].avg : 0));
     v.area.classList.toggle('is-off', !(t && t.n));
@@ -968,6 +1171,45 @@
       }
       bindTip(v.labels[i].node, () => [a ? `평균 ${a.toFixed(2)}점` : '아직 응답이 없어요', v.labels[i].name]);
     });
+    if (!cx.fit) return;
+    // 이름을 꼭짓점 바깥에 둔다: 칸 밖으로 나가지 않고 서로 겹치지 않게 위아래로 밀고, 그만큼 기울어진 변을 피해 옆으로 더 비킨다
+    const plotW = v.plot.clientWidth / cx.u;
+    const H = v.plot.clientHeight / cx.u;
+    const roof = n % 2 ? 7 : 0;
+    const wide = Math.min(56, (cx.W - plotW) / 2 - 5);
+    v.plot.style.setProperty('--w', wide.toFixed(1));
+    const sides = [1, -1].map((s) => v.labels.map((l, i) => ({ node: l.node, x: Math.cos(ang(i)), y: Math.sin(ang(i)), i })).filter((l) => l.x * s > 0.1).sort((a, b) => a.y - b.y));
+    for (const size of ['big', 'small']) {
+      v.plot.dataset.size = n > 6 ? 'small' : size;
+      let room = true;
+      for (const side of sides) {
+        for (const l of side) {
+          l.h = l.node.offsetHeight / cx.u;
+          l.at = ((R * l.y - y0) / (y1 - y0)) * H;
+          l.top = l.at - l.h / 2;
+        }
+        let floor = -roof - 1;
+        for (const l of side) {
+          l.top = Math.max(floor, l.top);
+          floor = l.top + l.h + 1.2;
+        }
+        let ceil = H + 2;
+        for (const l of side.slice().reverse()) {
+          l.top = Math.min(l.top, ceil - l.h);
+          ceil = l.top - 1.2;
+        }
+        if (ceil < -roof - 3.4) room = false;
+      }
+      if (room) break;
+    }
+    for (const l of sides.flat()) {
+      const next = [l.i - 1, l.i + 1].map((k) => [Math.cos(ang(k)), Math.sin(ang(k))]).sort((a, b) => Math.abs(b[0]) - Math.abs(a[0]))[0]; // 더 바깥쪽 이웃
+      const slope = Math.abs(next[0]) > Math.abs(l.x) + 0.01 ? Math.abs((next[0] - l.x) / (next[1] - l.y || 1)) : 0;
+      const over = Math.max(0, next[1] > l.y ? l.top + l.h - l.at : l.at - l.top); // 이웃 쪽으로 뻗은 높이
+      const gap = (2.6 + over * slope).toFixed(2);
+      l.node.style.transform = l.x > 0 ? `translateX(calc(var(--u) * ${gap}))` : `translateX(calc(-100% - var(--u) * ${gap}))`;
+      l.node.style.top = `calc(var(--u) * ${l.top.toFixed(2)})`;
+    }
   }
 
   // ===== 순위, 100점 나누기, 입력형 퀴즈의 답: 같은 막대 =====
@@ -976,9 +1218,10 @@
     const has = !!(t && t.n);
     const order = has ? t.order : opts.map((_, i) => i);
     const top = has ? Math.max(1, ...opts.map((_, i) => t.score[i] || 0)) : 1;
+    // 막대 안은 순위(휴대폰도 순위는 자리 번호로만 보여 준다), 밖은 점수
     rows(root, key, order.map((opt, pos) => ({
-      id: opt, n: String(opt + 1), label: opts[opt], ci: opt, p: has ? (t.score[opt] || 0) / top : 0,
-      main: { text: has ? `${pos + 1}위` : '' }, sub: has ? num(t.score[opt]) + '점' : '', zero: !has,
+      id: opt, n: has ? String(pos + 1) : '', label: opts[opt], ci: opt, p: has ? (t.score[opt] || 0) / top : 0,
+      vals: [has ? t.score[opt] || 0 : 0], show: ([a]) => [num(a), '점', ''], width: [num(has ? t.score[opt] || 0 : 0) + '점', ''], zero: !has,
       tip: [has ? `${pos + 1}위 · ${num(t.score[opt])}점` : '아직 응답이 없어요', `${opts[opt]}${has ? ` · 1위로 고른 사람 ${t.firsts[opt]}명` : ''}`],
     })), { cls: 'vz-ranked' });
   }
@@ -989,18 +1232,22 @@
     const top = has ? Math.max(1, ...t.sums) : 1;
     rows(root, key, order.map((opt) => ({
       id: opt, n: String(opt + 1), label: opts[opt], ci: opt, p: has ? t.sums[opt] / top : 0,
-      main: { v: has ? pct(t.sums[opt], t.total) : 0, unit: '%' }, sub: has ? `평균 ${num(t.avg[opt])}점` : '', zero: !has || !t.sums[opt],
+      vals: has ? [t.sums[opt], t.total, t.avg[opt]] : [0, 0, 0], from: [0, has ? t.total : 0, 0],
+      show: ([a, b, avg]) => [String(pct(a, b)), '%', has ? `평균 ${num(avg)}점` : ''],
+      width: [(has ? pct(t.sums[opt], t.total) : 0) + '%', has ? `평균 ${num(t.avg[opt])}점` : ''], zero: !has || !t.sums[opt],
       tip: [has ? `${num(t.sums[opt])}점 · ${pct(t.sums[opt], t.total)}%` : '아직 응답이 없어요', `${opts[opt]}${has ? ` · 한 사람 평균 ${t.avg[opt]}점` : ''}`],
     })), { cls: 'vz-points' });
   }
   function typed(root, slide, t, key) {
-    const list = t && t.answers ? t.answers : [];
+    const all = t && t.answers ? t.answers : [];
+    const list = cx.fit ? all.slice(0, all.length > 8 ? 7 : 8) : all; // 무대에서는 읽을 수 있는 만큼만. 나머지는 한 줄로 묶는다
+    const rest = all.slice(list.length);
     const top = Math.max(1, ...list.map((a) => a.count));
     rows(root, key, list.map((a, i) => ({
-      id: (a.ok ? 'o:' : 'x:') + a.text, n: String(i + 1), label: a.text, ci: i, color: a.ok ? 'var(--st-good)' : undefined, p: a.count / top,
-      main: { v: a.count, unit: '명' }, sub: t.n ? pct(a.count, t.n) + '%' : '', ok: !!a.ok, dim: !a.ok,
+      id: (a.ok ? 'o:' : 'x:') + a.text, n: '', label: a.text, ci: i, color: a.ok ? 'var(--st-good)' : undefined, p: a.count / top,
+      vals: [a.count, t.n || 0], from: [0, t.n || 0], show: ([k, n]) => [num(k), '명', n ? pct(k, n) + '%' : ''], width: [people(a.count), pct(a.count, t.n) + '%'], ok: !!a.ok, dim: !a.ok,
       tip: [people(a.count), a.text + (a.ok ? ' · 정답' : '')],
-    })), { cls: 'vz-typed', empty: '아직 답이 없어요' });
+    })), { cls: 'vz-typed', empty: '아직 답이 없어요', note: rest.length ? `그 밖의 답 ${rest.length}가지 · ${people(rest.reduce((x, a) => x + a.count, 0))}` : '' });
   }
 
   // =====================================================================
@@ -1009,28 +1256,40 @@
   function grid(root, slide, t, key) {
     const c = slide.config;
     const items = c.items || [];
-    const v = ensure(root, key, () => {
+    const fit = cx.fit;
+    const axisX = c.xLabel || '가로축';
+    const axisY = c.yLabel || '세로축';
+    const v = ensure(root, key + (fit ? ':chip' : ''), () => {
       const inner = el('div', { class: 'vz-grid-in' });
       const plot = el('div', { class: 'vz-grid-plot' }, el('i', { class: 'vx' }), el('i', { class: 'vy' }), inner);
       const marks = items.map((_, i) => inner.appendChild(el('b', { class: 'vz-grid-dot is-off', text: String(i + 1), style: { '--c': C(i), left: '50%', top: '50%' } })));
+      // 무대에서는 이름을 원판 바로 옆에 붙인다(범례와 좌표 목록을 오가며 읽지 않는다). 폰과 보고서는 자리가 좁아 범례를 쓴다
       const legend = items.map((name, i) => {
         const val = el('span', { class: 'vz-grid-xy' });
         const label = el('span', { class: 'vz-legend-label', text: name });
-        return { row: el('div', { class: 'vz-legend-row' }, el('i', { class: 'vz-key', text: String(i + 1), style: { '--c': C(i) } }), label, val), val, label, name };
+        const row = fit ? inner.appendChild(el('div', { class: 'vz-legend-row vz-grid-chip is-off' }, label)) : el('div', { class: 'vz-legend-row' }, el('i', { class: 'vz-key', text: String(i + 1), style: { '--c': C(i) } }), label, val);
+        return { row, val, label, name };
       });
-      const wrap = root.appendChild(el('div', { class: 'vz-grid' },
+      const wrap = root.appendChild(el('div', { class: 'vz-grid' + (fit ? ' is-chips' : ''), data: { n: items.length > 4 || items.some((x) => x.length > 16) ? 'many' : '' } },
         el('div', { class: 'vz-grid-wrap' },
-          el('div', { class: 'vz-grid-y' }, el('span', { text: c.yHigh || '높음' }), el('b', { text: c.yLabel || '세로축' }), el('span', { text: c.yLow || '낮음' })), plot, el('div'),
-          el('div', { class: 'vz-grid-x' }, el('span', { text: c.xLow || '낮음' }), el('b', { text: c.xLabel || '가로축' }), el('span', { text: c.xHigh || '높음' }))),
-        el('div', { class: 'vz-legend', data: { n: items.length > 6 ? 'many' : '' } }, el('div', { class: 'vz-grid-head', text: `${c.xLabel || '가로'}, ${c.yLabel || '세로'}` }), legend.map((l) => l.row))));
-      return { marks, legend, wrap };
+          el('div', { class: 'vz-grid-y' }, el('span', { text: c.yHigh || '높음' }), el('b', { text: axisY }), el('span', { text: c.yLow || '낮음' })), plot, el('div'),
+          el('div', { class: 'vz-grid-x' }, el('span', { text: c.xLow || '낮음' }), el('b', { text: axisX }), el('span', { text: c.xHigh || '높음' }))),
+        fit ? null : el('div', { class: 'vz-legend' }, el('div', { class: 'vz-grid-head', text: `${c.xLabel || '가로'}, ${c.yLabel || '세로'}` }), legend.map((l) => l.row))));
+      return { marks, legend, wrap, inner };
     });
     const max = (t && t.max) || 10;
     const has = !!(t && t.n);
-    // 자리: 0~1. 겹치는 원판은 서로 조금 밀어 번호가 모두 보이게 한다
-    const pos = items.map((_, i) => (has && t.items[i] ? { x: (t.items[i].x - 1) / (max - 1), y: 1 - (t.items[i].y - 1) / (max - 1) } : null));
-    const gap = 0.17;
-    for (let round = 0; round < 6; round++) {
+    // 판 안쪽의 크기(u). 무대가 아니면 정사각형이라 1로 둔다
+    const W = (fit && v.inner.clientWidth / cx.u) || 1;
+    const H = (fit && v.inner.clientHeight / cx.u) || 1;
+    const gap = fit ? 9 : 0.17;
+    // 자리. 겹치는 원판은 서로 조금 밀어 번호가 모두 보이게 한다
+    const pos = items.map((_, i) => (has && t.items[i] ? { x: ((t.items[i].x - 1) / (max - 1)) * W, y: (1 - (t.items[i].y - 1) / (max - 1)) * H } : null));
+    const into = (p) => {
+      p.x = Math.min(W, Math.max(0, p.x));
+      p.y = Math.min(H, Math.max(0, p.y));
+    };
+    for (let round = 0; round < 10; round++) {
       for (let i = 0; i < pos.length; i++) for (let j = i + 1; j < pos.length; j++) {
         const a = pos[i];
         const b = pos[j];
@@ -1048,26 +1307,76 @@
           dy /= d;
         }
         const push = (gap - d) / 2;
-        a.x = clamp01(a.x - dx * push);
-        a.y = clamp01(a.y - dy * push);
-        b.x = clamp01(b.x + dx * push);
-        b.y = clamp01(b.y + dy * push);
+        a.x -= dx * push;
+        a.y -= dy * push;
+        b.x += dx * push;
+        b.y += dy * push;
+        into(a);
+        into(b);
       }
     }
+    if (fit && has) gridChips(v, pos, W, H);
     items.forEach((_, i) => {
       const p = has ? t.items[i] : null;
       const m = v.marks[i];
+      const l = v.legend[i];
       m.classList.toggle('is-off', !p);
+      if (fit) l.row.classList.toggle('is-off', !p);
       if (p && pos[i]) {
-        m.style.left = (pos[i].x * 100).toFixed(2) + '%';
-        m.style.top = (pos[i].y * 100).toFixed(2) + '%';
+        m.style.left = ((pos[i].x / W) * 100).toFixed(2) + '%';
+        m.style.top = ((pos[i].y / H) * 100).toFixed(2) + '%';
+        m.setAttribute('aria-label', `${l.name}: ${axisX} ${p.x.toFixed(1)}, ${axisY} ${p.y.toFixed(1)}`);
       }
-      setText(v.legend[i].val, p ? `${p.x.toFixed(1)}, ${p.y.toFixed(1)}` : '');
-      const tipFn = () => [p ? `${c.xLabel || '가로'} ${p.x.toFixed(1)} · ${c.yLabel || '세로'} ${p.y.toFixed(1)}` : '아직 응답이 없어요', v.legend[i].name];
+      if (!fit) setText(l.val, p ? `${p.x.toFixed(1)}, ${p.y.toFixed(1)}` : '');
+      const tipFn = () => [p ? `${c.xLabel || '가로'} ${p.x.toFixed(1)} · ${c.yLabel || '세로'} ${p.y.toFixed(1)}` : '아직 응답이 없어요', l.name];
       bindTip(m, tipFn);
-      bindTip(v.legend[i].label, tipFn);
+      bindTip(l.label, tipFn);
     });
-    fitScale(root, v.wrap);
+    if (!fit) return;
+    setEmpty(v.inner, !has, '응답이 들어오면 여기에 나타나요');
+  }
+  // 이름표 놓기: 원판의 오른쪽, 왼쪽, 아래, 위(와 조금 비낀 자리) 가운데 다른 원판·이름표·판 밖과 가장 덜 겹치는 곳
+  function gridChips(v, pos, W, H) {
+    const R = 4.1;
+    const edge = 4; // 안쪽 영역 밖으로 판 테두리까지 남은 자리
+    // 두 줄로 접힌 이름표는 글만큼만 넓게 한다(원판과 글 사이가 벌어지지 않는다)
+    const sig = v.legend.map((l) => l.label.textContent).join('\u0001') + cx.W.toFixed(0) + 'x' + cx.H.toFixed(0);
+    if (sig !== v.chipSig) {
+      v.chipSig = sig;
+      for (const l of v.legend) l.label.style.maxWidth = '';
+      for (const l of v.legend) l.label.style.maxWidth = Math.ceil(inkWidth(l.label) + 2) + 'px';
+    }
+    const size = v.legend.map((l) => ({ w: l.row.offsetWidth / cx.u, h: l.row.offsetHeight / cx.u }));
+    const lap = (a, b) => Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)) * Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
+    const dots = pos.map((p) => p && { x: p.x - R - 0.2, y: p.y - R - 0.2, w: R * 2 + 0.4, h: R * 2 + 0.4 });
+    const box = pos.map(() => null);
+    const tries = (p, s) => {
+      const out = [];
+      for (const dx of [7, 13]) out.push([p.x + R + dx, p.y - s.h / 2, 3 + dx], [p.x - R - dx - s.w, p.y - s.h / 2, 3 + dx]);
+      for (const dy of [0, -3, 3, -5.5, 5.5]) out.push([p.x + R + 0.6, p.y - s.h / 2 + dy, Math.abs(dy)], [p.x - R - 0.6 - s.w, p.y - s.h / 2 + dy, 0.5 + Math.abs(dy)]);
+      for (const f of [0.5, 0.2, 0.8, 0, 1]) out.push([p.x - s.w * f, p.y + R + 0.5, 1.5 + Math.abs(f - 0.5) * 4], [p.x - s.w * f, p.y - R - 0.5 - s.h, 2 + Math.abs(f - 0.5) * 4]);
+      return out;
+    };
+    // 두세 번 돌며 서로 비켜 준다
+    for (let round = 0; round < 3; round++) pos.forEach((p, i) => {
+      if (!p) return;
+      const s = size[i];
+      let best = null;
+      for (const [x, y, cost] of tries(p, s)) {
+        const r = { x, y, w: s.w, h: s.h };
+        let bad = cost;
+        bad += (s.w * s.h - lap(r, { x: -edge, y: -edge, w: W + edge * 2, h: H + edge * 2 })) * 6;
+        dots.forEach((d, j) => d && j !== i && (bad += lap(r, d) * 8));
+        box.forEach((b, j) => b && j !== i && (bad += lap(r, b) * 2));
+        if (!best || bad < best.bad) best = { bad, r };
+      }
+      box[i] = best.r;
+    });
+    box.forEach((b, i) => {
+      if (!b) return;
+      v.legend[i].row.style.left = `calc(var(--u) * ${b.x.toFixed(2)})`;
+      v.legend[i].row.style.top = `calc(var(--u) * ${b.y.toFixed(2)})`;
+    });
   }
 
   // ===== 이미지에 핀 =====
@@ -1075,13 +1384,15 @@
     const c = slide.config;
     const v = ensure(root, key + ':' + (c.imageId || ''), () => {
       const layer = el('div', { class: 'vz-pin-layer' });
-      const area = el('div', { class: 'vz-pin-area hidden' }, el('span'));
-      const frame = el('div', { class: 'vz-pin-frame' }, c.imageId ? el('img', { src: '/img/' + c.imageId, alt: '', draggable: 'false' }) : el('div', { class: 'vz-pin-noimg', text: '이미지를 올려 주세요' }), area, layer);
+      const area = el('div', { class: 'vz-pin-area hidden' }, el('span', null, ic('check')));
+      // 정답 안내는 그림 아래 가장자리에 건다: 영역 안팎의 그림 속 글(자리 이름 등)을 가리지 않는다
+      const note = el('div', { class: 'vz-pin-note hidden' }, ic('check'), el('span'));
+      const frame = el('div', { class: 'vz-pin-frame' }, c.imageId ? el('img', { src: '/img/' + c.imageId, alt: '', draggable: 'false' }) : el('div', { class: 'vz-pin-noimg', text: '이미지를 올려 주세요' }), area, layer, note);
       root.append(el('div', { class: 'vz-pin' }, frame));
-      return { layer, area };
+      return { layer, area, note };
     });
     const pins = t && t.pins ? t.pins : [];
-    v.layer.dataset.n = pins.length > 80 ? 'many' : '';
+    v.layer.dataset.n = pins.length > 80 ? 'many' : pins.length > 24 ? 'mid' : '';
     while (v.layer.children.length < pins.length) {
       const d = v.layer.appendChild(el('i'));
       if (!v.fresh && pins.length - v.layer.children.length < 40) popIn(d);
@@ -1097,10 +1408,10 @@
     const a = (t && t.correct) || c.correct;
     const was = v.area.classList.contains('hidden');
     v.area.classList.toggle('hidden', !a);
+    v.note.classList.toggle('hidden', !a);
     if (a) {
       Object.assign(v.area.style, { left: a.x * 100 + '%', top: a.y * 100 + '%', width: a.w * 100 + '%', height: a.h * 100 + '%' });
-      v.area.classList.toggle('is-low', a.y < 0.16);
-      setText(v.area.firstChild, t && t.hit !== undefined ? `정답 영역 · ${num(t.hit)}명 적중` : '정답 영역');
+      setText(v.note.lastChild, t && t.hit !== undefined ? `정답 영역 · ${num(t.hit)}명 적중` : '정답 영역');
       if (was && !v.fresh && !cx.still && v.area.animate) v.area.animate([{ opacity: 0, transform: 'scale(1.08)' }, { opacity: 1, transform: 'none' }], { duration: 300, easing: EASE });
     }
   }
@@ -1146,7 +1457,7 @@
     bins.forEach((b, i) => {
       if (b.count > 0 && (modeAt < 0 || b.count > bins[modeAt].count)) modeAt = i;
     });
-    const many = bins.length > 12;
+    const many = bins.filter((b) => b.count).length > 12;
     bins.forEach((b, i) => {
       const r = v.bars[i];
       r.col.style.setProperty('--h', (b.count / max).toFixed(3));
@@ -1170,7 +1481,9 @@
     put(v.mean, has ? t.mean : null, has ? unit : '');
     setText(v.mean.lab, has ? '평균' : '응답을 기다리고 있어요');
     v.median.node.classList.toggle('hidden', !has);
+    if (modeAt >= 0 && bins[modeAt].count === 1 && t.n > 1) modeAt = -1; // 모두 다른 답이면 '가장 많은 답'은 없다
     v.mode.node.classList.toggle('hidden', !has || modeAt < 0);
+    v.stats.classList.toggle('is-long', num(c.max).length + unit.length > 6); // 백만 단위 답은 한 줄에 서도록 작게
     if (has) {
       put(v.median, t.median, unit);
       if (modeAt >= 0) {
@@ -1211,12 +1524,12 @@
       const list = opts.map((name, i) => {
         const cnt = el('span', { class: 'vz-n' });
         const tile = el('div', { class: 'vz-tile', style: { '--c': C(i), '--i': String(i) } },
-          el('span', { class: 'vz-tile-n', text: String(i + 1) }), el('span', { class: 'vz-tile-t ' + sizeTier(name, 12, 26), text: name }), el('span', { class: 'vz-tile-cnt' }, cnt, '명'));
+          el('span', { class: 'vz-tile-n', text: String(i + 1) }), el('span', { class: 'vz-tile-t', text: name }), el('span', { class: 'vz-tile-cnt' }, cnt, '명'));
         return { tile, cnt, name, badge: null };
       });
       const grid = el('div', { class: 'vz-tiles', data: { n: String(opts.length) } }, list.map((x) => x.tile));
       const wrap = root.appendChild(el('div', { class: 'vz-quiz' }, reveal, grid));
-      return { list, grid, reveal, lock, wrap, shown: false };
+      return { list, grid, reveal, lock, wrap, shown: false, stepSig: '' };
     });
     const shown = !!t && !!o.reveal;
     const correct = shown ? (t.correct || c.correct || []) : [];
@@ -1249,8 +1562,59 @@
       }
       bindTip(x.tile, () => (shown ? [`${people(t.counts[i] || 0)} · ${pct(t.counts[i] || 0, t.n)}%`, x.name + (ok ? ' · 정답' : '')] : null));
     });
-    fitScale(root, v.wrap);
+    if (cx.fit) tileStep(v, shown, opts);
+    root._fitTiles = () => {
+      if (!v.grid.isConnected || !root._tileBox) return;
+      const keep = cx;
+      cx = Object.assign({}, cx, root._tileBox);
+      v.stepSig = '';
+      tileStep(v, v.shown, v.list.map((x) => x.tile.querySelector('.vz-tile-t').textContent));
+      cx = keep;
+    };
+    root._tileBox = { u: cx.u, W: cx.W, H: cx.H };
   }
+  // 퀴즈 타일의 글자 단계와 칸 수는 한 문제가 함께 쓴다. 정답 공개 화면의 높이(문제 화면보다 낮다)와 사람 수 자리까지 셈에 넣고 고르므로,
+  // 공개될 때 글이 커지거나 작아지거나 다시 흐르지 않는다. 큰 글자부터 입혀 보고, 네 줄 안에 낱말이 쪼개지지 않고 들어가는 첫 단계를 쓴다.
+  const TILE_STEPS = ['h1', 'q', 'm', 'h', 'l', 'label', 'body', 'small']; // small: 보기 5~6개가 모두 60자를 넘을 때만
+  const TILE_COLS = { 1: [1], 2: [2, 1], 3: [3, 1], 4: [2, 1], 5: [3, 2], 6: [3, 2] };
+  function tileStep(v, shown, names) {
+    const g = v.grid;
+    const sig = names.join('\u0001') + '|' + cx.W.toFixed(0) + '|' + (window.innerWidth / window.innerHeight).toFixed(2);
+    const texts = v.list.map((x) => x.tile.querySelector('.vz-tile-t'));
+    const ok = (strict) => {
+      for (const t of texts) {
+        const line = parseFloat(getComputedStyle(t).lineHeight);
+        if (t.scrollHeight > line * 4.4 || t.scrollHeight > t.parentNode.clientHeight - cx.u * (line > cx.u * 5.5 && t.scrollHeight > line * 1.5 ? 2.2 : 0.8)) return false; // 큰 글자 두 줄은 타일 위아래에 닿지 않게
+        if (t.scrollWidth > t.clientWidth + 1) return false;
+        if (strict && Math.max(...t.textContent.split(/\s+/).map((w) => emWidth(w, v.fam))) * parseFloat(getComputedStyle(t).fontSize) > t.clientWidth) return false;
+      }
+      return true;
+    };
+    v.fam = getComputedStyle(g).getPropertyValue('font-family');
+    if (v.stepSig === sig) return; // 공개되는 동안(줄들이 접히고 펴지는 중)에는 다시 재지 않는다
+    v.stepSig = sig;
+    // 공개 화면에서는 질문 아래 시간 줄이 사라지고 'N명이 맞혔어요'와 맞힌 사람 줄이 들어온다
+    const room = shown ? cx.H - 13 : cx.H - 9;
+    g.classList.add('is-measure');
+    const long = Math.max(...names.map((x) => x.length)) > 5;
+    const pick = (strict) => {
+      for (const id of TILE_STEPS.slice(long ? 1 : 0)) for (const c of TILE_COLS[names.length] || [3, 2]) {
+        g.dataset.step = id;
+        g.dataset.cols = String(c);
+        const rows = Math.ceil(names.length / c);
+        g.style.setProperty('--rows', String(rows));
+        v.wrap.classList.toggle('is-low', rows > 2); // 세 줄부터는 공개 화면의 글자 줄과 틈을 조금씩 줄인다
+        g.style.height = `calc(var(--u) * ${Math.max(20, room + (rows > 2 ? 4 : 0)).toFixed(1)})`;
+        if (ok(strict)) return true;
+      }
+      return false;
+    };
+    if (!pick(true)) pick(false);
+    g.classList.remove('is-measure');
+    g.style.height = '';
+  }
+  // 편집 화면이 타일 글을 그 자리에서 고친 뒤 부른다: 무대와 같은 글자 단계를 다시 고른다
+  const fitTiles = (root) => root && root._fitTiles && root._fitTiles();
 
   // ===== 보기 목록(결과를 보이기 전): 퀴즈는 타일, 그 밖에는 번호가 든 네모만 남은 막대 =====
   function options(root, slide, opts) {
@@ -1281,11 +1645,12 @@
     const wrap = v.wrap;
     // 무대에서는 칸에 들어가는 만큼(16:9에서 5명)만 보여 준다
     let cap = list.length;
-    if (cx.fit) {
-      const H = innerH(root, unitOf(wrap));
-      cap = Math.max(3, Math.min(10, H ? 1 + Math.floor((H - 14.2) / 11.8) : 5));
-    }
+    const room = (H) => Math.max(3, Math.min(10, H ? 1 + Math.floor((H - 14.2) / 11.8) : 5));
+    if (cx.fit) cap = room(cx.H);
     const shown = list.slice(0, cap);
+    wrap.dataset.n = cx.fit && shown.length <= 3 ? 'few' : '';
+    wrap.classList.toggle('is-slim', cx.solo && !cx.fit && root.clientWidth < 420);
+    wrap.classList.toggle('has-long', cx.fit && shown.some((r) => r.name.length > 9)); // 긴 이름은 줄임표로 자르지 않고 표를 넓힌다
     const seen = new Set();
     const made = [];
     shown.forEach((r) => {
@@ -1377,7 +1742,7 @@
   }
 
   // 색종이. 씨앗이 같으면 늘 같은 자리: 다시 그려도 튀지 않는다. 가운데(시상대)는 비운다.
-  // keep: 글이 있는 자리를 비운다(빈 하늘에만 날린다). {l: 왼쪽 띠가 시작하는 높이 %, r: 오른쪽 띠 가운데 rx% 오른쪽이 시작하는 높이 %, rx}
+  // keep: 글이 있는 자리를 비운다(빈 하늘에만 날린다). {l: 왼쪽 띠가 시작하는 높이 %, r: 오른쪽 띠 가운데 rx% 오른쪽이 시작하는 높이 %, rx, rs: 오른쪽 띠가 시작하는 자리 %, end: 사라지는 높이 %}
   function confettiField(count, seed, keep) {
     let s = seed || 11;
     const rnd = () => ((s = (s * 9301 + 49297) % 233280) / 233280);
@@ -1385,13 +1750,13 @@
     const layer = el('div', { class: 'vz-confetti', 'aria-hidden': 'true' });
     for (let i = 0; i < count; i++) {
       const side = i % 2;
-      const x = side ? 62 + rnd() * 38 : rnd() * 20;
+      const x = side ? (k.rs || 62) + rnd() * (100 - (k.rs || 62)) : rnd() * (k.rs ? 100 - k.rs : 20);
       const floor = side ? (k.r && x > (k.rx || 0) ? k.r : 0) : k.l || 0; // 이 높이 위로는 글이 있다(0 = 화면 위 바깥에서부터 난다)
       const top = floor ? Math.round(floor + rnd() * 14) : 0; // 조각마다 조금씩 다른 높이에서 나타난다(한 줄로 서지 않게)
       const y = floor ? floor + rnd() * (78 - floor) : side ? rnd() * 72 : 28 + rnd() * 50;
       const shape = i % 3;
       const piece = el('i', { class: i % 5 === 0 ? 'is-drift' : '', style: {
-        '--x': x.toFixed(1) + '%', '--y': y.toFixed(1) + '%', '--y0': top ? top + '%' : null, '--c': C(i % 7), '--s': (1.3 + rnd() * 1.3).toFixed(2), '--ar': shape === 0 ? '.42' : '1', '--br': shape === 1 ? '50%' : '22%',
+        '--x': x.toFixed(1) + '%', '--y': y.toFixed(1) + '%', '--y0': top ? top + '%' : null, '--y1': k.end ? k.end + '%' : null, '--c': C(i % 7), '--s': (1.3 + rnd() * 1.3).toFixed(2), '--ar': shape === 0 ? '.42' : '1', '--br': shape === 1 ? '50%' : '22%',
         '--rot': Math.round(rnd() * 180) + 'deg', '--dx': (rnd() * 8 - 4).toFixed(1), '--dur': (i % 5 === 0 ? 7 + rnd() * 5 : 2.2 + rnd() * 1.4).toFixed(2) + 's', '--dl': (i % 5 === 0 ? rnd() * 6 : rnd() * 1.3).toFixed(2) + 's',
       } });
       layer.appendChild(piece);
@@ -1399,8 +1764,8 @@
     return layer;
   }
 
-  // 시상대의 빈 하늘: 왼쪽 위에는 제목과 안내 글이, 오른쪽 위에는 참여 코드와 QR이 있다. 색종이는 그 아래에서만 난다.
-  const SKY = { l: 38, r: 24, rx: 70 };
+  // 시상대의 빈 하늘: 왼쪽 위에는 제목과 안내 글이, 오른쪽 위에는 참여 코드와 QR이 있다. 색종이는 그 아래, 2위와 3위의 바깥쪽에서만 난다(이름과 점수를 가리지 않는다).
+  const SKY = { l: 38, r: 24, rx: 70, rs: 84, end: 90 };
   // 시상대: 점수를 얻은 사람만 오른다. 3위 → 2위 → 1위 순서로 블록이 솟고, 캐릭터가 내려앉고, 왕관이 마지막에 떨어진다.
   function podium(root, list, key) {
     const sig = key + '|' + list.slice(0, 5).map((r) => `${r.name}:${r.score}:${r.avatar}`).join('|');
@@ -1440,7 +1805,11 @@
     if (cx.fit) {
       const u = unitOf(v.wrap);
       const H = v.pod.clientHeight / u;
-      const need = 84;
+      // 두 줄이 된 이름만큼 더 높다. 1위 이름은 옆 블록 위의 빈자리까지 넓게 쓴다
+      const names = [...v.pod.querySelectorAll('.vz-podium-name')];
+      for (const n of names) n.classList.toggle('is-long', emWidth(n.textContent, getComputedStyle(n).fontFamily) > 8.6);
+      const extra = Math.max(0, ...names.map((n) => (n.offsetHeight > parseFloat(getComputedStyle(n).lineHeight) * 1.5 ? (n.closest('.p1') ? 5.2 : 0) : 0)));
+      const need = 84 + extra;
       if (H > 0) {
         const loose = getComputedStyle(root).overflowY === 'visible';
         const k = Math.max(0.45, Math.min(1, (H + (loose ? Math.min(26, Math.max(0, need - H)) : 0)) / need));
@@ -1465,7 +1834,7 @@
       if (feat) {
         st.cap1 = el('div', { class: 'vz-qcap' });
         st.featBox = wrap.appendChild(el('div', { class: 'vz-qfeat' }, st.cap1));
-        st.cap2 = el('div', { class: 'vz-qcap', text: '다음 질문 · 공감이 많은 순서' });
+        st.cap2 = el('div', { class: 'vz-qcap', text: '다음 질문' });
         st.more = el('div', { class: 'vz-qmore hidden' });
         st.listBox = wrap.appendChild(el('div', { class: 'vz-qlist' }, st.cap2, st.more));
       }
@@ -1501,7 +1870,6 @@
         r.lastVotes = q.votes;
         setText(r.count, num(q.votes));
         setText(r.text.firstChild, q.text);
-        r.text.className = 'vz-qtext ' + sizeTier(q.text, 34, 70);
         r.row.className = 'vz-qrow' + (q.status === 'answered' ? ' answered' : '') + (q.status === 'pending' || q.status === 'hidden' ? ' pending' : '') + (q.id === hl ? ' hl' : '') + (r.row.classList.contains('is-in') ? ' is-in' : '');
         setText(r.state, { answered: '답변 완료', pending: '승인 대기', hidden: '숨김' }[q.status] || '');
         if (o.onItem) o.onItem(clear(r.extra), q);
@@ -1524,8 +1892,26 @@
       }
     }, { duration: 420 });
     setEmpty(v.wrap, !sorted.length, o.empty || '질문이 올라오면 여기에 나타나요');
-    if (feat) v.wrap.classList.toggle('is-feat', !!sorted.length);
-    fitScale(root, v.wrap);
+    if (!feat) return;
+    v.wrap.classList.toggle('is-feat', !!sorted.length);
+    if (!sorted.length) {
+      // 빈 화면은 초대하는 자리다: 진행 캐릭터가 크게 서서 무엇을 하면 되는지 말한다
+      const note = v.wrap.querySelector(':scope > .vz-empty');
+      if (!note.querySelector('b')) note.insertBefore(el('b', { text: '궁금한 점을 휴대폰으로 보내 주세요' }), note.lastChild);
+      return;
+    }
+    const sig = shown.map((q) => q.text + q.status).join('\u0001') + `|${sorted.length > shown.length}|${cx.W.toFixed(0)}x${cx.H.toFixed(0)}`;
+    if (sig === v.sizeSig) return;
+    v.sizeSig = sig;
+    const max = v.wrap.clientHeight - cx.u * 2.6; // 위아래 숨과 그림자
+    for (const s of ['a', 'b', 'c', 'd', 'e']) {
+      v.featBox.dataset.size = s;
+      if (v.featBox.offsetHeight <= max) break;
+    }
+    for (const s of ['c', 'd']) {
+      v.listBox.dataset.size = s;
+      if (v.listBox.offsetHeight <= max) break;
+    }
   }
 
   // =====================================================================
@@ -1549,7 +1935,7 @@
           side || el('div', { class: 'vz-hostfig' }, say ? el('div', { class: 'vz-bubble', text: say }) : null, face(LP.HOST)));
       } else if (layout === 'bullets') {
         body = el('div', { class: 'vz-ct ct-bullets' },
-          el('div', { class: 'vz-ct-main' }, el('ul', { data: { n: lines.length <= 4 ? 'few' : lines.length <= 6 ? 'mid' : 'many' } }, lines.map((x, i) => el('li', null, el('i', { class: 'vz-key', text: String(i + 1), style: { '--c': C(i) } }), el('span', { text: x.replace(/^[-•·*]\s*/, '') }))))), side);
+          el('div', { class: 'vz-ct-main' }, el('ul', null, lines.map((x, i) => el('li', null, el('i', { class: 'vz-key', text: String(i + 1), style: { '--c': C(i) } }), el('span', { text: x.replace(/^[-•·*]\s*/, '') }))))), side);
       } else if (layout === 'image') {
         body = el('div', { class: 'vz-ct ct-image' }, img || el('div', { class: 'vz-pin-noimg', text: '이미지를 올려 주세요' }), c.body ? el('p', { class: 'vz-ct-cap', text: c.body }) : null);
       } else if (layout === 'quote') {
@@ -1560,107 +1946,18 @@
       } else if (layout === 'join') {
         body = el('div', { class: 'vz-ct ct-join' }, o && o.join ? o.join() : el('p', { class: 'vz-lead', text: '큰 화면에 참여 코드와 QR이 나와요' }));
       } else {
-        body = el('div', { class: 'vz-ct ct-paragraph' }, el('div', { class: 'vz-ct-main' }, c.body ? el('p', { class: 'vz-lead ' + sizeTier(c.body, 120, 260), text: c.body }) : null), side);
+        body = el('div', { class: 'vz-ct ct-paragraph' }, el('div', { class: 'vz-ct-main' }, c.body ? el('p', { class: 'vz-lead', text: c.body }) : null), side);
       }
       root.appendChild(body);
       if (!cx.still && body.animate) body.animate([{ opacity: 0, transform: 'translateY(calc(var(--u) * 1.5))' }, { opacity: 1, transform: 'none' }], { duration: 260, easing: EASE });
-      return { body };
+      return { body, lines: lines.length };
     });
+    // 목록과 문단: 줄 수에 맞는 크기부터 입혀 보고, 칸에 들어가는 첫 단계를 쓴다
+    if (cx.fit && (layout === 'bullets' || layout === 'paragraph')) {
+      const steps = layout === 'paragraph' ? ['b', 'c', 'd'] : v.lines <= 3 ? ['a', 'b', 'c', 'd'] : v.lines <= 4 ? ['b', 'c', 'd'] : ['c', 'k', 'd'];
+      pickStep(v, v.body, steps, '', () => []);
+    }
     fitScale(root, v.body);
-  }
-
-  // =====================================================================
-  // 대기실: 들어온 사람들. list = [[이름, 캐릭터 코드], ...] (들어온 순서, 마지막이 가장 새 사람)
-  // =====================================================================
-  const TIERS = [
-    { id: 'a', max: 12, cols: 4, cell: 21.5 },
-    { id: 'b', max: 30, cols: 6, cell: 16.6, extra: 1.6 },
-    { id: 'c', max: 60, cols: 10, cell: 12 },
-    { id: 'd', max: Infinity, cols: 12, cell: 7.4 },
-  ];
-  function crowd(root, list, key, opts) {
-    const o = opts || {};
-    begin(root, o);
-    remember(root, () => crowd(root, list, key, opts), opts);
-    const v = ensure(root, key, () => {
-      const top = el('div', { class: 'vz-crowd-top' });
-      const grid = el('div', { class: 'vz-crowd-grid' });
-      const wrap = root.appendChild(el('div', { class: 'vz-crowd' }, top, grid));
-      return { wrap, top, grid, map: new Map(), more: null, lastNew: null };
-    });
-    const all = list || [];
-    // 단계 고르기: 사람 수에 맞는 첫 단계. 칸 높이에 줄이 다 안 들어가면 다음 단계로 간다
-    const u = unitOf(v.wrap);
-    const H = cx.fit || !cx.solo ? innerH(root, u) : 0;
-    let tier = TIERS[TIERS.length - 1];
-    for (const tr of TIERS) {
-      if (all.length > tr.max) continue;
-      if (H && tr.id !== 'd' && Math.ceil(all.length / tr.cols) * tr.cell + (tr.extra || 0) > H + 0.5) continue;
-      tier = tr;
-      break;
-    }
-    // 마지막 단계에서는 방금 온 3명을 위에 크게 두고, 나머지 원판은 칸에 들어가는 만큼만 (남는 수는 "+N명")
-    const lift = tier.id === 'd' ? Math.min(3, all.length) : 0;
-    const gridPeople = all.slice(0, all.length - lift);
-    let room = gridPeople.length;
-    if (tier.id === 'd' && H) room = Math.max(tier.cols, Math.floor((H - 24) / tier.cell) * tier.cols);
-    const limit = gridPeople.length <= room ? gridPeople.length : room - 2; // 넘치면 끝의 두 칸은 "+N명"이 쓴다
-    const hiddenCount = gridPeople.length - limit;
-    const keep = gridPeople.slice(hiddenCount);
-    // 자리: 보통은 들어온 순서. 칸이 다 찬 뒤에는 새로 내려온 사람이 가장 오래된 사람의 자리에 들어간다(나머지는 그대로).
-    let inGrid = keep;
-    if (tier.id === 'd' && v.slots && v.slots.length) {
-      const byName = new Map(keep.map((p) => [p[0], p]));
-      const slots = v.slots.slice(0, limit).map((n) => (byName.has(n) ? n : null));
-      const seated = new Set(slots.filter(Boolean));
-      const waiting = keep.filter((p) => !seated.has(p[0])).map((p) => p[0]);
-      for (let i = 0; i < slots.length && waiting.length; i++) if (slots[i] === null) slots[i] = waiting.shift();
-      while (slots.length < limit && waiting.length) slots.push(waiting.shift());
-      inGrid = slots.filter(Boolean).map((n) => byName.get(n));
-    }
-    v.slots = tier.id === 'd' ? inGrid.map((p) => p[0]) : [];
-    const named = new Set(tier.id === 'c' ? keep.slice(-6).map((p) => p[0]) : []);
-    const inTop = lift ? all.slice(all.length - lift) : [];
-    const newest = all.length ? all[all.length - 1][0] : null;
-    const arrived = !v.fresh && newest !== v.lastNew && newest !== null && !v.map.has(newest);
-    const fresh = v.fresh;
-    flip([...v.map.values()], () => {
-      v.wrap.dataset.tier = tier.id;
-      // 한 줄이 다 차지 않으면 가운데로 모은다
-      const cols = Math.max(1, Math.min(tier.cols, inGrid.length + (hiddenCount > 0 ? 2 : 0)));
-      v.grid.style.setProperty('--cols', String(cols));
-      v.grid.style.maxWidth = cols < tier.cols ? ((cols / tier.cols) * 100).toFixed(2) + '%' : '';
-      const seen = new Set();
-      const put = (p, home, pos, withName) => {
-        const id = p[0];
-        seen.add(id);
-        let node = v.map.get(id);
-        if (!node) {
-          node = el('div', { class: 'vz-person' }, avatar(p[1]), el('span', { text: p[0] }));
-          v.map.set(id, node);
-          if (!fresh) popIn(node, id === newest ? 'is-arrive' : 'is-in');
-        } else if (node.firstChild.dataset && node.firstChild.dataset.code !== String(p[1])) node.replaceChild(avatar(p[1]), node.firstChild);
-        if (node.parentNode !== home || home.children[pos] !== node) home.insertBefore(node, home.children[pos] || null);
-        node.classList.toggle('is-new', id === newest);
-        node.classList.toggle('is-named', !!withName);
-      };
-      if (v.more && v.more.parentNode) v.more.remove();
-      inGrid.forEach((p, i) => put(p, v.grid, i, named.has(p[0])));
-      inTop.forEach((p, i) => put(p, v.top, i, true));
-      for (const [id, node] of v.map) {
-        if (!seen.has(id)) {
-          node.remove();
-          v.map.delete(id);
-        }
-      }
-      if (hiddenCount > 0) {
-        if (!v.more) v.more = el('div', { class: 'vz-crowd-more' });
-        setText(v.more, `+${num(hiddenCount)}명`);
-        v.grid.appendChild(v.more);
-      }
-    }, { scale: true, duration: 260 });
-    if (arrived || fresh) v.lastNew = newest;
-    fitScale(root, v.wrap);
   }
 
   // slide: {id, type, question, config}, tally: 집계(없으면 0으로 그린다: 보기 목록은 첫 응답 전에도 보인다)
@@ -1763,5 +2060,5 @@
     }
   }
 
-  g.Viz = { draw, board, qna, options, crowd, sample, table, pct, num, ownsTitle, hideTip, lockup, confetti: confettiField };
+  g.Viz = { draw, board, qna, options, sample, table, fitTiles, pct, num, ownsTitle, hideTip, lockup, confetti: confettiField };
 })(window);

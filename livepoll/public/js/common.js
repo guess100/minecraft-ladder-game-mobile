@@ -65,7 +65,7 @@
     } catch (e) { /* 내용 없음 */ }
     if (!res.ok) {
       if (res.status === 401 && o.auth !== false && !location.pathname.startsWith('/login')) {
-        location.href = '/login?next=' + encodeURIComponent(location.pathname + location.search);
+        location.href = '/login?next=' + encodeURIComponent(location.pathname + location.search + location.hash);
         return new Promise(() => {});
       }
       const err = new Error((data && data.error) || '요청을 처리하지 못했어요. 잠시 뒤에 다시 해 주세요.');
@@ -576,6 +576,18 @@
   //  opts: {theme: 'paper'|'room'|'night'(예전 이름도 됨), tally(없으면 예시 응답), seed, direct, empty(true면 차트 없이 질문만)}
   //  부모는 position: relative + 16:9 여야 한다(.cover, .deck-thumb). viz.js가 없거나 그리다 실패하면 질문만 보인다.
   let miniSeq = 0;
+  const blankArt = (layout, titled) => {
+    const line = (w) => el('i', { style: { '--w': w } });
+    const say = (t, cls) => el('b', { class: 'disp' + (cls ? ' ' + cls : ''), text: t });
+    const title = titled ? null : say('제목을 입력해 주세요');
+    return el('div', { class: 'mini-blank is-' + (layout || 'paragraph') },
+      layout === 'heading' ? [title, line('52%')]
+        : layout === 'quote' ? [say('\u201c', 'big'), line('78%'), line('46%')]
+          : layout === 'number' ? [say('00', 'big'), line('52%')]
+            : layout === 'image' ? [title, el('span', { class: 'pic' }, icon('image', 24))]
+              : layout === 'bullets' ? [title, ['62%', '48%', '56%'].map((w) => el('span', { class: 'li' }, el('em'), line(w)))]
+                : [title, line('92%'), line('86%'), line('54%')]);
+  };
   function mini(slide, fallbackTitle, opts) {
     const o = opts || {};
     const s = slide || { type: 'content', question: '', config: {} };
@@ -589,9 +601,15 @@
     const ownTitle = g.Viz && typeof g.Viz.ownsTitle === 'function' ? !!g.Viz.ownsTitle(s) : s.type === 'content' && ['heading', 'quote', 'number', 'join'].includes(c.layout);
     if (shown && !ownTitle) stage.append(el('h1', { class: 'mini-q disp' + questionTier(shown) + (question ? '' : ' ph'), text: shown }));
     const box = stage.appendChild(el('div', { class: 'mini-viz' }));
+    // 아직 아무것도 적지 않은 내용 슬라이드는 빈 네모 대신 모양을 흐리게 그린다: 목록인지 이미지인지 축소판만 보고 알 수 있게
+    const blank = s.type === 'content' && c.layout !== 'join' && !question && !c.body && !c.imageId && !c.big;
     wrap._draw = () => {
       const V = g.Viz;
-      if (o.empty || !V) return;
+      if (o.empty || (!V && !blank)) return;
+      if (blank) {
+        put(box, blankArt(c.layout, !!fallbackTitle && !ownTitle));
+        return;
+      }
       try {
         const view = Object.assign({}, s, { id: s.id || 'mini' + (++miniSeq), config: c, question: ownTitle ? question || fallbackTitle || '' : question });
         if (s.type === 'qna') V.qna(box, o.qna || SAMPLE_QNA, view.id + ':qna', { fit: true, mini: true });
@@ -651,7 +669,8 @@
   // 스튜디오 머리글.
   //  topbar(user)                 → 로고 · 메뉴(내 발표 자료, 관리) · 참여 코드로 들어가기 · 계정
   //  topbar(user, center, right)  → 편집 화면처럼 가운데를 직접 채우는 좁은 머리글: 목록으로 · 로고 · center · right · 계정
-  //  opts: {nav: false(메뉴 숨김), door: false(참여 링크 숨김), back: '/app'(돌아갈 곳), compact, account}
+  //  opts: {nav: false(메뉴 숨김), door: false(참여 링크 숨김), back: '/app'(돌아갈 곳), home: '/app'(로고가 가는 곳), compact, account}
+  //  720px 아래에서는 메뉴가 지금 보기 이름을 단 버튼(.nav-pick) 하나로 접힌다. 누르면 모든 보기가 나온다.
   //  좁은 머리글에는 계정 버튼을 두지 않는다(오른쪽 끝은 그 화면의 가장 중요한 버튼 자리). 꼭 필요하면 opts.account: true.
   function topbar(user, center, right, opts) {
     const o = opts || {};
@@ -661,8 +680,8 @@
     const view = path === '/app' ? location.hash.replace(/^#/, '').split('=')[0] : '';
     const links = [
       { href: '/app', label: '내 발표 자료', on: (path === '/app' && view !== 'templates' && view !== 'runs') || path === '/edit' },
-      { href: '/app#templates', label: '템플릿', on: view === 'templates', extra: true },
-      { href: '/app#runs', label: '지난 결과', on: view === 'runs' || path === '/results', extra: true },
+      { href: '/app#templates', label: '템플릿', on: view === 'templates' },
+      { href: '/app#runs', label: '지난 결과', on: view === 'runs' || path === '/results' },
     ];
     if (user && user.role === 'admin') links.push({ href: '/admin', label: '관리', on: path === '/admin' });
     const showAccount = o.account !== undefined ? !!o.account : !compact;
@@ -677,10 +696,23 @@
     const door = o.door === false || compact ? null : el('a', { class: 'btn sm quiet door-link', href: '/', 'aria-label': '참여 코드로 들어가기' }, icon('phone', 16), el('span', { text: '참여 코드로 들어가기' }));
     return el('header', { class: 'topbar' + (compact ? ' compact' : '') },
       compact ? el('a', { class: 'btn sm quiet', href: o.back || '/app', 'aria-label': '목록으로' }, icon('back', 18)) : null,
-      brand('/app', { word: !compact }),
-      compact || o.nav === false ? null : el('nav', { class: 'topbar-nav', 'aria-label': '메뉴' }, links.map((l) => el('a', { href: l.href, class: (l.extra ? 'nav-x' : '') + (l.on ? ' on' : ''), 'aria-current': l.on ? 'page' : null, text: l.label }))),
+      brand(o.home || '/app', { word: !compact }),
+      compact || o.nav === false ? null : el('nav', { class: 'topbar-nav', 'aria-label': '메뉴' }, links.map((l) => el('a', { href: l.href, class: l.on ? 'on' : null, 'aria-current': l.on ? 'page' : null, text: l.label }))),
+      compact || o.nav === false ? null : navPick(),
       el('div', { class: 'topbar-center' }, center || null),
       el('div', { class: 'topbar-right' }, right || null, door, door && account ? el('span', { class: 'topbar-sep' }) : null, account));
+  }
+  // 좁은 화면의 보기 메뉴. 어느 보기가 켜져 있는지는 늘 옆의 메뉴(.topbar-nav)에서 읽는다
+  function navPick() {
+    const name = el('span');
+    const b = el('button', { class: 'nav-pick', type: 'button', 'aria-haspopup': 'menu', onclick: () => menu(b, $$('.topbar-nav a', b.parentElement).map((a) => ({ label: a.textContent, on: a.classList.contains('on'), onclick: () => a.click() }))) }, name, icon('down', 16));
+    b.sync = () => {
+      const on = $('.topbar-nav a.on', b.parentElement);
+      name.textContent = on ? on.textContent : '메뉴';
+      b.setAttribute('aria-label', on ? `메뉴 · 지금 보는 곳: ${on.textContent}` : '메뉴');
+    };
+    Promise.resolve().then(b.sync);
+    return b;
   }
   async function requireUser() {
     const r = await api('GET', '/api/me');

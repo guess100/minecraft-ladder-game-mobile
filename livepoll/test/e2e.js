@@ -82,11 +82,16 @@ async function boot() {
     const r = await fetch(u, { method: m, headers: b ? { 'Content-Type': 'application/json' } : {}, body: b ? JSON.stringify(b) : undefined });
     return r.json();
   }, [method, url, body]);
-  // 발표자 조작 도우미: 키를 누르고 화면이 갱신될 때까지 기다린다
+  // 발표자 조작 도우미: 키를 누르고 화면이 갱신될 때까지 기다린다.
+  // 발표 화면은 0.35초 안에 거듭된 키를 한 번으로 본다(두 번 눌린 키로 슬라이드를 건너뛰지 않게). 사람처럼 그보다는 띄워 누른다.
+  let keyAt = 0;
   t.key = async (k) => {
+    const rest = keyAt + 400 - Date.now();
+    if (rest > 0) await host.waitForTimeout(rest);
     const before = await host.evaluate(() => window.__lpVersion);
     await host.keyboard.press(k);
     await host.waitForFunction((v) => window.__lpVersion !== v, before, { timeout: 4000 });
+    keyAt = Date.now();
   };
   t.waitHost = (fn, arg) => host.waitForFunction(fn, arg, { timeout: 5000 });
   t.submit = (p) => p.click('.pl-foot .btn.primary');
@@ -167,19 +172,37 @@ const PARTS = {
     await host.locator('.opt-text').nth(1).fill('둘째');
     await host.click('text=보기 추가');
     await host.locator('.opt-text').nth(2).fill('셋째');
+    assert.equal(await host.locator('.opt-row .mark').count(), 0, '정답을 쓰지 않는 객관식에는 정답 동그라미가 없다');
+    await host.click('.switch:has-text("정답이 있는 질문") .track');
     await host.locator('.opt-row .mark').nth(2).click(); // 정답 표시
-    await host.click('.ed-tabs button:has-text("모양")');
     await host.click('.seg button:has-text("도넛")');
-    await host.click('.ed-tabs button:has-text("진행")');
-    await host.click('.switch:has-text("결과를 숨긴 채 시작") .track');
+    await host.click('.seg.times button:has-text("2분")');
+    await host.click('.switch:has-text("처음에 결과 가리기") .track');
     const saved = () => host.waitForFunction(() => document.querySelector('.save-state').textContent === '저장됨');
     await saved();
     let got = await hostApi('GET', '/api/presentations/' + presId);
     assert.equal(got.slides[0].config.hideStart, true);
+    assert.equal(got.slides[0].config.seconds, 120, '제한 시간이 저장된다');
     assert.equal(got.title, '분기 워크숍');
     assert.deepEqual(got.slides[0].config.options, ['첫째', '둘째', '셋째']);
     assert.deepEqual(got.slides[0].config.correct, [2]);
     assert.equal(got.slides[0].config.layout, 'donut');
+    // 복제하면 커서가 질문에 들어가 있어도 Ctrl+Z로 되돌아온다
+    await host.click('[aria-label="슬라이드 복제"]');
+    assert.equal(await host.locator('.ed-thumb').count(), 2);
+    await host.keyboard.press('Control+z');
+    assert.equal(await host.locator('.ed-thumb').count(), 1, '복제를 Ctrl+Z로 되돌린다');
+    // 새 퀴즈는 정답을 정해 두지 않고 고르게 한다: 안 고르면 채울 슬라이드로 센다
+    await host.click('#add-slide');
+    await host.click('.type-card:has-text("퀴즈 · 보기에서 고르기")');
+    await host.fill('#q-input', '몇 번일까요?');
+    for (let i = 0; i < 4; i++) await host.locator('.opt-text').nth(i).fill(`${i + 1}번`);
+    assert.equal(await host.locator('.opt-row .mark.on').count(), 0, '새 퀴즈에는 정답이 정해져 있지 않다');
+    await host.waitForFunction(() => /1장/.test(document.querySelector('#todo-btn').textContent));
+    await host.locator('.opt-row .mark').nth(1).click();
+    await host.waitForFunction(() => document.querySelector('#todo-btn').classList.contains('hidden'));
+    await host.click('#del-slide');
+    assert.equal(await host.locator('.ed-thumb').count(), 1);
     // 슬라이드 추가: 퀴즈(직접 입력)
     await host.click('#add-slide');
     await host.click('.type-card:has-text("퀴즈 · 직접 입력")');
@@ -196,6 +219,14 @@ const PARTS = {
     await saved();
     got = await hostApi('GET', '/api/presentations/' + presId);
     assert.equal(got.slides[1].type, 'ranking');
+    // 다른 창에서 먼저 저장했으면 덮지 않고 어느 쪽을 남길지 묻는다
+    await hostApi('PUT', '/api/presentations/' + presId, { title: '다른 창의 제목', settings: got.settings, slides: got.slides });
+    await host.fill('.title-input', '이 창의 제목');
+    await host.waitForSelector('.ed-note.is-warn');
+    assert.equal((await hostApi('GET', '/api/presentations/' + presId)).title, '다른 창의 제목', '고르기 전에는 저장하지 않는다');
+    await host.click('.ed-note button:has-text("내 것으로 덮어쓰기")');
+    await saved();
+    assert.equal((await hostApi('GET', '/api/presentations/' + presId)).title, '이 창의 제목');
     // 설정: 테마, 모든 슬라이드에서 질문 받기
     await host.click('#settings-btn');
     await host.click('.swatch:has-text("컬러 룸")');
@@ -250,7 +281,14 @@ const PARTS = {
     await host.click('text=템플릿으로 시작');
     await host.waitForSelector('.tpl');
     await shot(host, '48-templates');
+    // 템플릿은 먼저 어떤 슬라이드가 들었는지 보여 주고, 시작하기로 해야 자료가 만들어진다
+    const decksBefore = (await hostApi('GET', '/api/presentations')).presentations.length;
     await host.click('.tpl:has-text("교육 이해도 퀴즈")');
+    await host.waitForSelector('.modal .tp-slide');
+    assert.equal(await host.locator('.modal .tp-slide').count(), 5, '미리 보기에 슬라이드가 모두 나온다');
+    assert.equal((await hostApi('GET', '/api/presentations')).presentations.length, decksBefore, '미리 보기만으로는 자료가 생기지 않는다');
+    await shot(host, '48b-template-preview', 400);
+    await host.click('.modal .btn.primary');
     await host.waitForURL(/\/edit\?id=/);
     await host.waitForSelector('.ed-thumb');
     assert.equal(await host.locator('.ed-thumb').count(), 5);
@@ -266,6 +304,10 @@ const PARTS = {
     await host.click('.modal-foot .btn');
     await shot(host, '50-admin');
     await iconsOk(host, '관리');
+    await host.goto(base + '/admin#log');
+    await host.waitForSelector('.log td.d');
+    const logged = await host.locator('.log tr:has(td.a:text-is("발표 시작")) td.d').allTextContents();
+    assert.ok(logged.length && logged.every((x) => ['분기 워크숍', '행사 만족도 조사'].includes(x)), '기록에는 내부 번호가 아니라 발표 제목이 나온다: ' + logged.join(', '));
     const guestCtx = await browser.newContext({ viewport: { width: 1280, height: 760 } });
     const guest = await guestCtx.newPage();
     watch(guest, 'guest');
@@ -317,8 +359,7 @@ const PARTS = {
         // 첫 화면에서 코드를 직접 입력
         await p.goto(base + '/');
         await shot(p, '08-index');
-        await p.fill('.code-input', code);
-        await p.click('button[type=submit]');
+        await p.fill('.code-input', code); // 여섯 자리를 채우면 누르지 않아도 들어간다
         await p.waitForURL(/\/j\/\d{6}/);
       } else await p.goto(`${base}/j/${code}${i === 2 ? '?net=poll' : ''}`);
       await p.waitForSelector('.join-ava');
@@ -339,8 +380,8 @@ const PARTS = {
     }
     const [a, b, c] = players;
     await shot(a, '10-player-lobby');
-    await host.waitForFunction(() => document.querySelectorAll('.lobby .vz-person').length === 3, null, { timeout: 5000 });
-    assert.deepEqual((await host.locator('.lobby .vz-person > span:not(.ava)').allTextContents()).sort(), [...names].sort());
+    await host.waitForFunction(() => document.querySelectorAll('.lobby .l-person').length === 3, null, { timeout: 5000 });
+    assert.deepEqual((await host.locator('.lobby .l-person .l-name').allTextContents()).sort(), [...names].sort());
     await shot(host, '11-lobby', 800);
     // 같은 이름은 쓸 수 없다
     const dupCtx = await browser.newContext({ viewport: { width: 390, height: 800 } });
@@ -441,6 +482,7 @@ const PARTS = {
     await key('h');
     await key('h');
     await host.mouse.move(720, 320);
+    await host.waitForSelector('.st.tools-peek .st-handle'); // 대신 작은 손잡이가 도구가 있는 곳을 알려 준다
     assert.ok(await host.evaluate(() => !document.querySelector('.st').classList.contains('tools-on')), '키 입력과 위쪽 마우스 움직임은 도구 모음을 부르지 않는다');
 
     // 슬라이드 목록에서 골라 이동했다가 돌아온다
@@ -455,6 +497,23 @@ const PARTS = {
     await host.click('.menu-item:has-text("1. 오늘 워크숍")');
     await slideIs('객관식');
     await a.waitForSelector('text=잘 받았어요'); // 돌아와도 내 응답은 그대로
+
+    // 연결이 끊긴 동안 누른 다음 키는 잃지 않고, 이어지면 한 번만 넘어간다
+    await t.hostCtx.route('**/api/**', (r) => r.abort());
+    await host.waitForTimeout(400);
+    await host.keyboard.press('ArrowRight');
+    await host.waitForSelector('.st-slide .st-conn:not(.hidden)');
+    assert.equal(await host.locator('.toast').count(), 0, '끊긴 것을 오류 문구로 알리지 않는다');
+    await t.hostCtx.unroute('**/api/**');
+    await slideIs('워드클라우드');
+    await host.waitForSelector('.st-slide .st-conn.hidden', { state: 'attached' });
+    // 차트를 그리다가 오류가 나도 갱신은 이어지고, 그릴 수 있게 되면 스스로 다시 그린다
+    await host.evaluate(() => { const draw = Viz.draw; Viz.draw = () => { Viz.draw = draw; throw new Error('시험용 오류'); }; });
+    await key('ArrowLeft');
+    await slideIs('객관식');
+    await host.waitForSelector('.st-viz .vz-row');
+    assert.equal(t.problems.filter((x) => /시험용 오류/.test(x)).length, 1, '그리다가 난 오류는 기록에 남는다');
+    t.problems.splice(0, t.problems.length, ...t.problems.filter((x) => !/시험용 오류/.test(x)));
 
     // ================= 워드클라우드 (여러 번 제출) =================
     t.step = '워드클라우드';
@@ -488,6 +547,9 @@ const PARTS = {
     await waitHost(() => document.querySelectorAll('.vz-card').length === 3);
     assert.equal(await host.locator('.vz-card img').count(), 0, '응답은 글자로만 표시된다');
     await shot(host, '19-open', 1400);
+    const cardFont = () => host.evaluate(() => parseFloat(getComputedStyle(document.querySelector('.st-viz .vz-card > span')).fontSize) / (innerWidth / 177.78));
+    const fontOpen = await cardFont();
+    assert.ok(fontOpen > 5, `응답이 셋뿐이면 글자가 크다 (${fontOpen.toFixed(1)}u)`);
     // 공감 투표: Enter로 시작 → 서로의 응답에 공감 → Enter로 마감
     await a.waitForSelector('text=공감 투표가 시작돼요');
     await key('Enter');
@@ -510,6 +572,7 @@ const PARTS = {
     });
     await host.waitForSelector('.chip:has-text("3명 투표")');
     await shot(host, '19c-open-voting', 700);
+    assert.ok(Math.abs(await cardFont() - fontOpen) < 0.1, '공감 투표를 시작해도 응답 글자가 작아지지 않는다');
     await key('Enter'); // 투표 마감
     await a.waitForSelector('text=투표가 끝났어요');
     await a.waitForSelector('.vote-item.top');
@@ -545,6 +608,7 @@ const PARTS = {
       await submit(p);
     }
     await waitHost(() => { const r = [...document.querySelectorAll('.vz-row')].sort((x, y) => x.style.order - y.style.order); return r.length === 4 && /자동화/.test(r[0].textContent) && /문서 정리/.test(r[3].textContent); });
+    assert.equal(await host.evaluate(() => [...document.querySelectorAll('.st-viz .vz-row')].sort((x, y) => x.style.order - y.style.order).map((r) => r.querySelector('.vz-row-n').textContent).join(',')), '1,2,3,4', '막대 안 번호는 순위다');
     await shot(host, '23-ranking', 900);
 
     // ================= 100점 나누기 =================
@@ -571,7 +635,8 @@ const PARTS = {
       for (const [i, x] of v.entries()) await setRange(p, i, x);
       await submit(p);
     }
-    await waitHost(() => [...document.querySelectorAll('.vz-grid-xy')].map((x) => x.textContent).join(' | ') === '3.0, 8.0 | 7.0, 3.0');
+    await waitHost(() => [...document.querySelectorAll('.st-viz .vz-grid-dot:not(.is-off)')].map((x) => (x.getAttribute('aria-label') || '').split(': ')[1]).join(' | ') === '노력 3.0, 효과 8.0 | 노력 7.0, 효과 3.0');
+    assert.equal(await host.locator('.st-viz .vz-grid-chip:not(.is-off)').count(), 2, '이름표가 원판 옆에 붙는다');
     await shot(host, '26-grid', 900);
 
     // ================= 이미지에 핀 =================
@@ -587,8 +652,11 @@ const PARTS = {
     await waitHost(() => document.querySelectorAll('.vz-pin-layer i').length === 3);
     await key('Enter'); // 정답 영역 공개
     await host.waitForSelector('.vz-pin-area:not(.hidden)');
-    assert.match(await host.textContent('.vz-pin-area span'), /2명 적중/);
+    assert.match(await host.textContent('.vz-pin-note'), /2명 적중/);
     await shot(host, '28-pin', 600);
+    for (const p of [a, b]) await p.waitForSelector('text=맞혔어요'); // 정답이 공개되면 휴대폰에도 결과가 온다
+    await c.waitForSelector('text=아쉬워요');
+    assert.equal(await c.locator('.pin-ok').count(), 1, '휴대폰에도 정답 자리가 표시된다');
 
     // ================= 숫자 맞히기 =================
     t.step = '숫자';
@@ -604,10 +672,12 @@ const PARTS = {
     await host.waitForSelector('.vz-stat.ok');
     assert.match(await host.textContent('.vz-stat.ok'), /2명 적중/);
     await shot(host, '30-number', 900);
+    for (const p of [a, b]) await p.waitForSelector('text=맞혔어요');
+    await c.waitForSelector('text=아쉬워요');
   },
   // 퀴즈, 순위표와 시상대, Q&A, 리모컨, 종료와 결과
   async quiz(t) {
-    const { base, watch, shot, iconsOk, host, hostCtx, key, waitHost, submit, slideIs, players } = t;
+    const { base, browser, watch, shot, iconsOk, host, hostCtx, key, waitHost, submit, slideIs, players } = t;
     await t.login();
     t.step = '앞 장 채우기';
     const { sid, DECK } = await t.startAt(9);
@@ -620,6 +690,11 @@ const PARTS = {
     assert.equal(await a.locator('.opt').count(), 0, '시작 전에는 보기가 안 보인다');
     await shot(host, '31-quiz-wait');
     await key('Enter'); // 카운트다운 시작
+    await host.waitForSelector('.st-ready:not(.hidden) .rd-disc'); // 큰 화면은 그동안 3 · 2 · 1을 크게 센다
+    assert.equal(await host.locator('.st-viz .vz-tile:visible').count(), 0, '세는 동안에는 큰 화면에도 보기가 없다');
+    await host.keyboard.press('Space'); // 세는 동안 누른 다음 키는 흘려보낸다: 아래에서 보기가 열리고 답을 받는다
+    await a.waitForSelector('text=곧 보기가 나타나요'); // 문제를 읽는 동안에는 보기 자리에 초 세기만 보인다
+    assert.equal(await a.locator('.opt').count(), 0);
     await host.waitForSelector('.st-clock');
     for (const p of players) await p.waitForSelector('.opt');
     await shot(a, '32-player-quiz');
@@ -627,6 +702,9 @@ const PARTS = {
     await a.locator('.opt').nth(1).click();
     await b.waitForTimeout(600);
     await b.locator('.opt').nth(1).click();
+    const tileType = () => host.evaluate(() => [...new Set([...document.querySelectorAll('.st-viz .vz-tile-t')].map((x) => getComputedStyle(x).fontSize + ' ' + getComputedStyle(x).fontWeight))].join(' | '));
+    const typeOpen = await tileType();
+    assert.doesNotMatch(typeOpen, /\|/, '한 문제의 보기는 모두 같은 글자 크기다');
     await shot(host, '33-quiz-open');
     await c.locator('.opt').nth(3).click(); // 모두 답하면 자동으로 정답 공개
     await host.waitForSelector('.vz-tile.is-ok', { timeout: 6000 });
@@ -635,6 +713,7 @@ const PARTS = {
     await a.waitForFunction(() => /^\+[\d,]+점$/.test(document.querySelector('.score').textContent) && document.querySelector('.score').textContent !== '+0점');
     await c.waitForSelector('text=아쉬워요');
     await shot(host, '34-quiz-result', 1800);
+    assert.equal(await tileType(), typeOpen, '정답을 공개해도 보기 글자의 크기와 굵기가 그대로다');
     await shot(a, '35-player-quiz-right', 700);
     await key('Space'); // 순위표
     await host.waitForSelector('.vz-brow');
@@ -675,6 +754,7 @@ const PARTS = {
     await waitHost(() => { const r = [...document.querySelectorAll('.st-viz .vz-qrow')].sort((x, y) => x.style.order - y.style.order); return r.length === 2 && /자료는 공유/.test(r[0].textContent) && r[0].querySelector('.vz-votes b').textContent === '2'; });
     await shot(host, '40-qna', 600);
     await shot(c, '41-player-qna');
+    assert.equal(await a.locator('.q-item:has-text("다음 워크숍") button.upv').count(), 0, '내가 쓴 질문에는 공감 단추가 없다');
 
     // ================= 리모컨으로 넘기기 =================
     t.step = '리모컨';
@@ -723,6 +803,12 @@ const PARTS = {
     await c.click('.pl-foot .btn.primary');
     await c.waitForSelector('text=소중한 의견 고마워요');
     await shot(a, '44-player-ended');
+    const lateCtx = await browser.newContext({ viewport: { width: 390, height: 800 } });
+    const late = await lateCtx.newPage();
+    watch(late, 'late');
+    await late.goto(a.url().split('?')[0]);
+    await late.waitForSelector('text=이미 끝난 발표예요'); // 끝난 뒤에 링크를 연 사람에게는 없는 발표라고 하지 않는다
+    await lateCtx.close();
     await shot(host, '44b-closing');
     assert.equal(await host.evaluate(() => location.pathname), '/present', '큰 화면은 스스로 다른 쪽으로 넘어가지 않는다');
     assert.equal(await host.evaluate(() => document.querySelector('.stage').dataset.room), 'end');
@@ -749,6 +835,9 @@ const PARTS = {
     assert.match(csv, /참가자 평점,4\.5 \/ 5 \(2명\)/);
     const raw = await host.evaluate((id) => fetch(`/api/sessions/${id}/export?kind=raw&protect=0`).then((r) => r.text()), sid);
     assert.doesNotMatch(raw, /이두리/, '익명 발표의 응답 목록에는 이름이 없다');
+    await host.click('.rp-acts .btn.primary');
+    const [file] = await Promise.all([host.waitForEvent('download'), host.click('.modal .btn.primary')]);
+    assert.equal(fs.readFileSync(await file.path()).subarray(0, 2).toString(), 'PK', '엑셀 파일(.xlsx)을 내려받는다');
   },
   // 청중 속도(설문), 나이트 테마, 이름 기록, 질문 승인, 리모컨 연결
   async survey(t) {
@@ -852,6 +941,8 @@ const PARTS = {
     await host.keyboard.press('q');
     await host.waitForSelector('.qpanel-wait:not(.hidden)'); // 모두가 보는 화면에는 개수만 나온다
     assert.equal(await host.locator('.qpanel .vz-qrow').count(), 0, '승인 전 질문은 큰 화면에 나오지 않는다');
+    assert.equal(await host.locator('.qpanel-wait :text("새 창에서 승인하기")').count(), 1, 'PC만으로도 승인하러 갈 수 있다');
+    assert.ok(await host.evaluate(() => document.querySelector('.st-ticket').getBoundingClientRect().right <= document.querySelector('.qpanel').getBoundingClientRect().left), '질문 목록은 슬라이드를 덮지 않는다');
     assert.equal(await k1.evaluate(() => (document.querySelector('.qna-fab') || {}).textContent), '질문하기', '승인 전에는 다른 참가자에게 보이지 않는다');
     await shot(host, '56b-dark-qpanel-pending');
     // 로그인하지 않은 휴대폰을 QR로 리모컨에 연결한다(연결 코드는 한 번만 쓸 수 있다)

@@ -28,11 +28,13 @@
 .rp-kpis .stat { display: flex; flex-direction: column; }
 .rp-kpis .stat .k { font-size: var(--sd-2); color: var(--text-2); }
 .rp-kpis .stat .v { font-size: var(--sd-6); line-height: 1.25; }
-.rp-kpis .stat .h { font-size: var(--sd-1); color: var(--text-3); margin-top: 2px; }
-.rp-kpis .stat .h a { color: var(--text-2); }
+.rp-kpis .stat .h { font-size: var(--sd-2); color: var(--text-2); margin-top: 2px; }
+.rp-kpis .stat .h a { color: inherit; white-space: nowrap; }
 .rp-kpis .stat .h a:hover { color: var(--ink); }
 
 /* ---------- 보기 전환 · 질문으로 이동 · 표 ---------- */
+.report.is-loading { padding-top: 40px; }
+.rp-by { font-size: var(--sd-4); }
 .rp-tabs { display: flex; align-items: center; gap: 4px; min-height: var(--h-md); margin-top: 24px; }
 .rp-tabs .seg { flex: none; min-width: 240px; margin-right: 8px; }
 .rp-tabs .btn .ic:last-child { margin-left: -2px; }
@@ -56,14 +58,16 @@
 .res-tools { flex: none; margin: -6px 0; }
 .res-body { min-width: 0; }
 .res-viz { min-width: 0; }
-.res-none { padding: 2px 0; color: var(--text-3); }
+.res-none { padding: 2px 0; color: var(--text-2); }
 .res-table { grid-column: 2 / -1; justify-self: start; width: fit-content; min-width: min(520px, 100%); max-width: 100%; margin-top: 16px; padding: 4px 16px; border-radius: var(--r-12); background: var(--card); border: 1px solid var(--line); }
 .res-table .table-scroll { max-height: 436px; overflow: auto; scrollbar-width: thin; }
 .res-table table.simple { width: 100%; }
+.res-note { padding: 10px 0 8px; font-size: var(--sd-2); color: var(--text-2); }
 .res-table table.simple th { position: sticky; top: 0; background: var(--card); box-shadow: 0 1px 0 var(--line); }
 .res-table table.simple th:not(:first-child), .res-table table.simple td:not(:first-child) { padding-left: 16px; }
 .res-table table.simple th:last-child, .res-table table.simple td:last-child { padding-right: 0; }
-.res-table table.simple td:first-child { min-width: 160px; }
+.res-table table.simple td:first-child:not(.num) { min-width: 160px; }
+.res-table table.simple th.no, .res-table table.simple td.no { width: 72px; min-width: 0; }   /* 순위처럼 짧은 번호 칸 */
 .res-table th.num, .res-table td.num { text-align: right; white-space: nowrap; }
 .rp-row.is-target .res-q { text-decoration: underline; text-decoration-color: var(--primary); text-decoration-thickness: 3px; text-underline-offset: 6px; }
 
@@ -88,7 +92,9 @@
 .res-viz .vz-qrow.pending .vz-qtext > span:first-child, .res-viz .vz-qrow.answered .vz-qtext > span:first-child { color: var(--text-2); }
 /* 퀴즈 최종 순위: 왼쪽에 시상대, 오른쪽에 전체 순위 */
 .res-final { display: grid; grid-template-columns: minmax(0, 460px) minmax(0, 1fr); gap: 24px 48px; align-items: start; }
-.res-podium { min-width: 0; overflow: hidden; padding-top: 12px; }   /* 색종이는 시상대 칸 안에서만 날린다 */
+.res-podium { min-width: 0; overflow: hidden; padding-top: 12px; }
+.res-viz .vz-badge { display: none; }   /* 보기 이름 옆에 이미 '정답'이 있다 */
+.res-podium .vz-confetti { display: none; }   /* 보고서는 기록이다: 이름 위로 색종이가 날리지 않는다 */
 .res-board { min-width: 0; max-width: 600px; }
 .res-board .vz-bmove, .res-board .vz-bgain { display: none; }   /* 보고서에는 오르내림과 이번 문제 점수가 없다: 빈 칸을 이름에 돌려준다 */
 
@@ -100,17 +106,15 @@
 .rs-v { min-width: 72px; text-align: right; font-size: var(--sd-2); color: var(--text-2); }
 .rs-v b { font-size: var(--sd-3); color: var(--ink); }
 
-.rp-foot { margin-top: 20px; font-size: var(--sd-1); color: var(--text-3); }
+.rp-foot { margin-top: 20px; font-size: var(--sd-2); color: var(--text-2); }
 
-/* 내려받기 대화창: 두 가지 파일 */
-.rp-exports { display: flex; flex-direction: column; gap: 10px; }
-.rp-export { display: flex; align-items: center; gap: 14px; padding: 14px 16px; border-radius: var(--r-12); background: var(--card); border: var(--edge) solid var(--ink); color: var(--ink); text-decoration: none; transition: background var(--t-fast); }
-.rp-export:hover { background: var(--sunken); }
-.rp-export:active { transform: translateY(1px); }
-.rp-export > span:not(.ic) { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.rp-export b { font-size: var(--sd-3); }
-.rp-export small { font-size: var(--sd-1); color: var(--text-3); line-height: 1.45; }
-.rp-export > .ic:first-child { color: var(--text-2); }
+/* 내려받기 대화창: 엑셀 파일에 담기는 시트 두 장, 그 아래 CSV는 글줄 속 링크로만 */
+.rp-sheets { list-style: none; padding: 0; border-top: 1px solid var(--line); }
+.rp-sheets li { display: flex; gap: 14px; padding: 14px 0; border-bottom: 1px solid var(--line); }
+.rp-sheets li .ic { padding-top: 1px; color: var(--text-2); }
+.rp-sheets li p { font-size: var(--sd-2); color: var(--text-2); }
+.rp-csv { font-size: var(--sd-2); color: var(--text-2); }
+.rp-csv a { color: var(--ink); white-space: nowrap; }
 
 /* ---------- 좁은 화면 ---------- */
 @media (max-width: 1100px) {
@@ -149,8 +153,8 @@
   /* 번호는 질문과 같은 줄에, 차트와 표는 화면 폭을 다 쓴다 */
   .rp-row { grid-template-columns: 30px minmax(0, 1fr); gap: 0 6px; padding: 22px 0; }
   .rp-row > .res-body, .rp-row.wide > .res-body, .res-table { grid-column: 1 / -1; }
-  .res-line { flex-wrap: wrap; }
-  .res-tools { margin: 0 0 0 -8px; flex-basis: 100%; }
+  .res-line { flex-wrap: wrap; justify-content: space-between; gap: 0 6px; }
+  .res-tools { margin: -4px -8px -4px auto; }
   .res-tools .btn.sm, .res-more { height: var(--h-md); }
   .res-table { padding: 2px 12px; }
   .res-table .table-scroll table.simple { min-width: 0; }
@@ -169,22 +173,41 @@
   .rp-kpis .stat, .rp-kpis .stat:nth-child(n) { padding: 12px 10px 14px 0; border-top: 0; border-left: 0; }
   .rp-kpis .stat + .stat, .rp-kpis .stat + .stat:nth-child(n) { border-left: 1px solid var(--line); padding-left: 12px; }
   .rp-kpis .stat .h a { color: inherit; text-decoration: none; }
-  /* 화면에서 고른 보기와 상관없이 모든 질문이 나온다. 한 질문은 쪽 사이에서 잘리지 않는다. */
-  /* 화면에서 고른 보기와 상관없이 모든 질문이 나온다. 질문과 그 차트는 한 쪽에 함께 있고, 쪽은 질문 사이(또는 차트와 표 사이)에서 넘어간다. */
-  .rp-row, .rp-row[data-off] { display: grid; grid-template-columns: 36px minmax(0, 1fr); gap: 0 12px; padding: 18px 0; }
+  /* 화면에서 고른 보기와 상관없이 모든 질문이 나온다. 질문과 차트와 짧은 표는 한 쪽에 함께 있고, 긴 표(.is-long)는 차트와 떨어질 수 있다. */
+  /* 쪽 나누기는 격자보다 흐름 배치에서 믿을 만하다: 번호만 왼쪽에 띄우고 나머지는 위에서 아래로 쌓는다 */
+  .rp-row, .rp-row[data-off] { display: block; position: relative; padding: 18px 0 18px 44px; }
+  .res-no { position: absolute; left: 0; top: 18px; }
+  .rp-list .rp-row:first-child .res-no { top: 20px; }
   .rp-row:not(.wide) { break-inside: avoid; page-break-inside: avoid; }
-  .rp-row:not(.wide):has(.res-table:not(.hidden)) { break-inside: auto; page-break-inside: auto; }
-  .rp-row > .res-body, .rp-row.wide > .res-body { grid-column: 2; margin-top: 12px; }
+  .rp-row:not(.wide):has(.res-table.is-long:not(.hidden)) { break-inside: auto; page-break-inside: auto; }
+  /* 글 응답·Q&A: 짧으면 통째로, 길면 쪽지 줄 사이에서 넘어간다. 최종 순위는 시상대와 순위표 사이에서 넘어갈 수 있다. 제목만 쪽 끝에 남지 않는다 */
+  .rp-row.wide:not(:has(.vz-card:nth-child(13), .vz-qrow:nth-child(9), .res-final)) { break-inside: avoid; page-break-inside: avoid; }
+  .rp-row.wide > .res-no, .rp-row.wide > .res-main { break-after: avoid; page-break-after: avoid; }
+  .rp-row > .res-body, .rp-row.wide > .res-body { margin-top: 12px; }
   .rp-row:not(.wide) > .res-body { max-width: 520px; break-inside: avoid; page-break-inside: avoid; }
   .res-main, .vz-card, .vz-qrow, .vz-brow, .res-podium, .res-table tr { break-inside: avoid; page-break-inside: avoid; }
-  .res-main { break-after: avoid; page-break-after: avoid; }
-  .res-table { grid-column: 2; background: none; }
+  .res-main:has(+ .res-table:not(.hidden)) { break-after: avoid; page-break-after: avoid; }   /* 표가 없을 때 걸면 다음 질문까지 붙어 넘어간다 */
   .res-fold.is-clamped { max-height: none; overflow: visible; padding: 0; margin: 0; -webkit-mask-image: none; mask-image: none; }
-  .res-table { justify-self: stretch; width: auto; }
+  /* 표는 상자를 벗고 촘촘해진다. 쪽이 넘어가면 제목 줄이 다시 나오고, 처음과 끝의 세 줄은 떨어지지 않는다(한 줄만 남는 쪽이 없게) */
+  .res-table { width: 520px; margin-top: 10px; padding: 0; background: none; border: 0; border-radius: 0; }
+  .res-table { break-inside: avoid; page-break-inside: avoid; }   /* 한 쪽보다 길 때만 줄 사이에서 넘어간다 */
   .res-table .table-scroll { max-height: none; overflow: visible; }
-  .res-table table.simple th { position: static; box-shadow: none; }
-  .res-final { grid-template-columns: minmax(0, 1fr); }
-  .res-podium { max-width: 460px; }
+  .res-table.is-long { width: auto; }
+  .res-table.is-long .table-scroll { columns: 2; column-gap: 32px; }
+  .res-table table.simple thead { display: table-header-group; }
+  .res-table table.simple th { position: static; box-shadow: none; background: none; }
+  .res-table table.simple th, .res-table table.simple td { padding-top: 5px; padding-bottom: 5px; font-size: var(--sd-2); }
+  .res-table.is-long tbody tr:nth-child(-n + 2) { break-after: avoid; page-break-after: avoid; }
+  .res-table.is-long tbody tr:nth-last-child(-n + 2) { break-before: avoid; page-break-before: avoid; }
+  .res-card[data-type="open"]:not(.is-empty) .res-table { display: none; }   /* 쪽지에 같은 글이 모두 나와 있다 */
+  .res-final { display: block; }
+  .res-podium { width: 400px; margin-bottom: 16px; padding: 12px 16px; border-radius: var(--r-16); background: var(--paper); }   /* 흰 캐릭터가 흰 종이에 묻히지 않게 */
   .rp-row.is-target .res-q { text-decoration: none; }
-  .rp-foot { break-before: avoid; }
+  /* 전체 순위는 두 단으로 촘촘하게: 참가자 수십 명이 한 쪽에 들어간다 */
+  .res-board { max-width: none; }
+  .report .res-board .vz-solo .vz-board, .report .res-board .vz-board { display: block; max-width: none; columns: 2; column-gap: 32px !important; }
+  .report .res-board .vz-board .vz-brow { height: 30px; margin: 0; border-radius: var(--r-8); font-size: var(--sd-2); }
+  .report .res-board .vz-board .vz-brow .vz-bava { width: 22px; height: 22px; }
+  .report .res-board .vz-board .vz-brow .vz-bname { font-size: var(--sd-2); }
+  .res-board { break-inside: avoid; page-break-inside: avoid; }
 }

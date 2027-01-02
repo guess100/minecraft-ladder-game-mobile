@@ -113,8 +113,6 @@ body.remote-page { overflow: hidden; overscroll-behavior: none; --toast-bottom: 
 .rm-nav .rm-prev:disabled small { opacity: 1; }
 .rm.is-offline .rm-cover, .rm.is-offline .rm-meter, .rm.is-offline .rm-tools, .rm.is-offline .rm-step { opacity: .55; }
 
-}
-
 /* ---------- 시트 안 ---------- */
 .rm .sheet { -webkit-user-select: none; user-select: none; }
 .rm .sheet-head h2 { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }   /* 제목이 긴 질문일 때 */

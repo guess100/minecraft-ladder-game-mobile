@@ -87,6 +87,7 @@
   let stopped = false;
   let state = null;
   let skew = 0;
+  let readyAt = 0; // 퀴즈 보기가 열리는 때(이 기기의 시계로). 0이면 준비 중이 아니다
   let pollTimer = null;
   let retryTimer = null;
   let offTimer = null;
@@ -195,10 +196,15 @@
       if (s) onMsg(s);
       else flushQueued();
     } catch (e) {
-      if (e.status === 404) return onMsg({ type: 'gone', message: e.message });
+      if (e.status === 404 || e.status === 410) return onMsg(Object.assign({ type: 'gone', message: e.message }, e.data));
       setOnline(false);
     }
-    if (!stopped) pollTimer = setTimeout(poll, POLL_MS);
+    if (!stopped) pollTimer = setTimeout(poll, nextPoll());
+  }
+  // 정해진 때(보기가 열리는 때, 시간이 끝나는 때)가 다음 확인보다 이르면 그때 바로 물어본다.
+  function nextPoll() {
+    const left = !state ? 0 : readyAt ? readyAt - Date.now() : state.deadline ? state.deadline - (Date.now() + skew) : 0;
+    return left > 0 ? Math.min(POLL_MS, left + 120) : POLL_MS;
   }
 
   function queue(msg) {
@@ -220,7 +226,7 @@
     if (!sl || sl.id !== q.slideId || !sl.open) {
       queued = null;
       busy = false;
-      toast('그사이 질문이 넘어가서 보내지 못했어요.', true);
+      toast(sl && sl.id === q.slideId ? '그사이 응답이 마감돼서 보내지 못했어요.' : '그사이 질문이 넘어가서 보내지 못했어요.', true);
       return;
     }
     if (mode === 'ws' && !(ws && ws.readyState === 1)) return;
@@ -305,7 +311,10 @@
   let rating = false;
   let dirty = false; // 이 질문에서 무엇이든 손댔는지
   let profileWait = false; // 이름 바꾸기를 보내고 답을 기다리는 중
+  let openQ = ''; // 긴 질문을 펼쳐 둔 슬라이드
   const celebrated = new Set();
+  const told = new Set(); // 보내지 않은 답이 있다고 이미 알린 질문
+  const opened = new Set(); // 보기가 이미 한 번 등장한 퀴즈
 
   const cur = () => (state.deck ? state.deck[Math.min(at, state.deck.length - 1)] : state.slide);
   const isDone = (x) => x.mine !== null && x.mine !== undefined;
@@ -326,6 +335,9 @@
       const prevSlide = state && state.started && state.status === 'live' && state.me ? cur() : null;
       state = msg;
       if (msg.now) skew = msg.now - Date.now();
+      // 같은 카운트다운의 소식이 거듭 와도 숫자가 뒤로 가지 않게 처음 정한 때를 지킨다.
+      if (msg.phase !== 'ready') readyAt = 0;
+      else if (!readyAt || Math.abs(readyAt - Date.now() - msg.readyMs) > 700) readyAt = Date.now() + msg.readyMs;
       if (state.deck && state.started && !placed) {
         // 청중 속도에서는 발표자 화면을 따라가지 않는다. 처음이면 맨 앞부터, 다시 들어왔으면 아직 답하지 않은 질문부터 본다.
         placed = true;
@@ -334,8 +346,14 @@
       }
       const nowSlide = state.started && state.status === 'live' && state.me ? cur() : null;
       if (!prevSlide || !nowSlide || prevSlide.id !== nowSlide.id) {
-        // 쓰던 답은 기기에 남아 있어서, 같은 질문으로 돌아오면 다시 나타난다.
-        if (prevSlide && nowSlide && dirty && !editing && !isDone(prevSlide) && !emptyDraft(draft)) toast('쓰던 답은 저장해 뒀어요');
+        // 쓰던 글은 기기에 남아 있어서, 같은 질문으로 돌아오면 다시 나타난다. 보내진 것으로 읽히지 않게 말하고, 퀴즈가 시작될 때는 가리지 않는다.
+        const wrote = typeof draft === 'string' || (prevSlide && prevSlide.type === 'wordcloud');
+        if (prevSlide && nowSlide && wrote && dirty && !editing && !isDone(prevSlide) && !emptyDraft(draft) && nowSlide.type !== 'quiz' && !told.has(prevSlide.id)) {
+          told.add(prevSlide.id); // 같은 질문을 두고 거듭 말하지 않는다
+          const t = toast('앞 질문의 답은 보내지 않았어요. 그 질문이 다시 열리면 이어서 쓸 수 있어요.', { ms: 4200 });
+          t.replaceChild(icon('edit', 18), t.firstChild);
+          t.classList.add('plain');
+        }
         draft = null;
         editing = false;
         dirty = false;
@@ -383,10 +401,12 @@
         b.classList.remove('picked');
       }
     } else if (msg.type === 'gone') {
+      // 끊긴 사이에 발표가 끝났으면, 함께하던 사람에게는 끝난 장면(별점)을 그대로 보여 준다.
+      if (msg.ended && state && state.me) return onMsg({ type: 'state', status: 'ended', title: msg.title || state.title, theme: state.theme, me: state.me, rated: 0 });
       stopped = true;
       state = null;
       paintOff();
-      viewGone(msg.message);
+      viewGone(msg);
     }
   }
   // 오늘 한 일을 적어 둔다(끝났을 때 돌아보기에 쓴다).
@@ -442,24 +462,101 @@
   const vv = window.visualViewport;
   const coarse = window.matchMedia('(pointer: coarse)').matches;
   const isText = (n) => !!n && (n.tagName === 'TEXTAREA' || (n.tagName === 'INPUT' && /^(text|search|tel|url|email|number|password)$/.test(n.type)));
+  let wide = false;
+  let wideW = 0;
+  let fullH = 0; // 이 방향에서 본 가장 큰 높이
+  let typeH = 0; // 글을 쓰던 때의 높이
   function fit() {
     const zoomed = vv && vv.scale > 1.01;
     const h = vv && !zoomed ? vv.height : window.innerHeight;
-    const w = vv && !zoomed ? vv.width : window.innerWidth;
     const top = vv && !zoomed ? vv.offsetTop : 0;
     root.style.setProperty('--vh', h + 'px');
     root.style.top = top + 'px';
     const typing = isText(document.activeElement);
-    const wide = w > h && h < 500;
-    const kb = h < 480 || (coarse && typing);
+    // 가로 배치는 화면을 돌렸을 때만. 키보드가 올라와 보이는 높이가 줄어든 세로 화면은 가로가 아니다.
+    const iw = window.innerWidth;
+    if (!typing || iw !== wideW) wide = iw > window.innerHeight && window.innerHeight < 500 && iw >= 520;
+    if (iw !== wideW) fullH = 0;
+    wideW = iw;
+    fullH = Math.max(fullH, h);
+    if (typing) typeH = h;
     const was = root.classList.contains('kb');
+    // 보내기를 누르면 초점은 먼저 떠나지만 키보드는 아직 올라와 있다. 그때 배치를 되돌리면 단추가 손끝에서 달아난다.
+    const held = was && fullH - typeH > 60 && h < typeH + 40;
+    const kb = (!wide && h < 480) || (coarse && (typing || held));
     root.classList.toggle('kb', kb);
     root.classList.toggle('wide', wide);
     root.classList.toggle('typing', typing);
-    // 알림은 바닥 줄 위에, 키보드가 올라와 있으면 그 위에 뜬다.
+    fitQuestion(h, kb);
+    // 몸통의 높이: 2x2 판·그림·보기 줄이 이 안에 맞춰 커지고 작아진다.
+    const body = mainEl.querySelector('.p-body');
+    if (body) root.style.setProperty('--bh', body.clientHeight + 'px');
+    fitTiles();
+    for (const ta of root.querySelectorAll('.inwrap.area textarea')) grow(ta);
+    fades();
+    // 알림은 바닥 줄 위에, 키보드가 올라와 있으면 그 위에 뜬다. 글로 답하는 화면의 바닥은 입력 칸까지이므로 보내기 줄만 잰다.
     const under = Math.max(0, window.innerHeight - h - top);
-    document.body.style.setProperty('--toast-bottom', under + (foot && foot.isConnected ? foot.offsetHeight : 0) + 12 + 'px');
+    const row = foot && foot.isConnected ? (foot.classList.contains('entry') && !kb && foot.querySelector(':scope > .rowx')) || foot : null;
+    document.body.style.setProperty('--toast-bottom', under + (row ? Math.max(0, top + h - row.getBoundingClientRect().top) : 0) + 12 + 'px');
     if (kb && !was && typing) setTimeout(() => document.activeElement && document.activeElement.scrollIntoView({ block: 'nearest' }), 60);
+  }
+  // 긴 질문: 답할 자리를 남기고 접는다. 접힌 질문은 '질문 펼치기'로 모두 읽는다.
+  function fitQuestion(h, kb) {
+    const q = field.querySelector('.p-q');
+    const more = field.querySelector('.q-more');
+    if (!q || !more) return;
+    q.classList.remove('cut');
+    const lh = parseFloat(getComputedStyle(q).lineHeight) || 30;
+    const lines = Math.round(q.scrollHeight / lh);
+    const room = root.dataset.room === 'quiz' ? .15 : .17;
+    const max = wide || field.dataset.full ? 99 : kb ? 2 : Math.max(2, Math.floor((h * room) / lh));
+    const long = lines > max;
+    const shown = long && openQ === more.dataset.id;
+    more.classList.toggle('hidden', !long);
+    more.firstChild.textContent = shown ? '질문 접기' : '질문 펼치기';
+    more.setAttribute('aria-expanded', shown ? 'true' : 'false');
+    if (long && !shown) {
+      q.style.setProperty('--lines', String(max));
+      q.classList.add('cut');
+    }
+  }
+  // 퀴즈 타일: 가장 긴 낱말이 쪼개지지 않고 모두 한 화면에 들어오는 가장 큰 글자를 고른다(한 문제 안에서는 모두 같은 크기).
+  const TILE_STEPS = [[2, 25, 2], [2, 21, 3], [2, 17, 3], [1, 21, 2], [1, 17, 3], [1, 15, 9]];
+  const ruler = document.createElement('canvas').getContext('2d');
+  function wordWidth(text, px) {
+    ruler.font = `700 ${px}px ${getComputedStyle(root).fontFamily}`;
+    return Math.max(...String(text).split(/\s+/).map((x) => ruler.measureText(x).width)) * 1.02;
+  }
+  function fitTiles() {
+    const box = mainEl.querySelector('.ptiles');
+    const body = box && box.closest('.p-body');
+    if (!box || !body.clientHeight) return;
+    const texts = [...box.querySelectorAll('.t')];
+    for (const [cols, px, max] of texts.length < 3 ? [[2, 44, 1], ...TILE_STEPS] : TILE_STEPS) {
+      box.classList.toggle('one', cols === 1);
+      box.style.setProperty('--ts', px + 'px');
+      const room = texts[0].parentNode.clientWidth - 28 - (getComputedStyle(texts[0].parentNode).flexDirection === 'row' ? 50 : 0);
+      if (texts.every((t) => wordWidth(t.textContent, px) <= room && Math.round(t.offsetHeight / (px * 1.22)) <= max) && body.scrollHeight <= body.clientHeight + 1) return;
+    }
+  }
+  // 아래에 더 있으면 끝을 흐려서 알려 준다.
+  function fades() {
+    for (const b of mainEl.querySelectorAll('.p-body, .p-copy')) b.classList.toggle('more', !b.classList.contains('ready') && b.scrollHeight - b.clientHeight - b.scrollTop > 8);
+  }
+  document.addEventListener('scroll', (e) => {
+    if (e.target.classList && (e.target.classList.contains('p-body') || e.target.classList.contains('p-copy'))) fades();
+  }, { capture: true, passive: true });
+  if (document.fonts && document.fonts.addEventListener) document.fonts.addEventListener('loadingdone', () => fit());
+  // 여러 줄 칸은 쓰는 만큼 자란다. 글자 수는 칸 아래 줄에 따로 있어서 글과 겹치지 않는다.
+  function grow(ta) {
+    const cs = getComputedStyle(ta);
+    const lh = parseFloat(cs.lineHeight) || 25;
+    const pad = parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom); // 위아래 여백은 감싼 상자가 갖는다: 길어져 밀려도 글줄이 여백까지 번지지 않는다
+    const typing = root.classList.contains('kb');
+    const vh = parseFloat(root.style.getPropertyValue('--vh')) || 640;
+    const lines = ta.closest('.q-form') ? 3 : typing ? Math.max(2, Math.min(5, Math.floor((vh * .3) / lh))) : Math.max(4, Math.floor((vh * .3) / lh));
+    ta.style.height = 'auto';
+    ta.style.height = Math.min(lines * lh + pad, Math.max(ta.scrollHeight, parseFloat(cs.minHeight) || 0)) + 'px';
   }
   if (vv) {
     vv.addEventListener('resize', fit);
@@ -531,7 +628,9 @@
   function renderTimer() {
     cancelAnimationFrame(timerRaf);
     const on = !!(state && state.status === 'live' && state.started && state.deadline && state.timerMs);
+    const changed = timerBar.classList.contains('hidden') === on;
     timerBar.classList.toggle('hidden', !on);
+    if (changed) fit(); // 머리 블록의 높이가 바뀐다
     if (!on) return;
     const bar = timerBar.firstChild.firstChild;
     const num = timerBar.lastChild.firstChild;
@@ -596,17 +695,26 @@
     root.classList.add('is-scene');
     return actor;
   }
-  function questionField(sl, index, total) {
+  function moreBtn(id) {
+    // 글을 쓰던 중에 눌러도 키보드가 내려가지 않게 초점을 가져가지 않는다.
+    return el('button', { class: 'q-more hidden', type: 'button', data: { id }, onpointerdown: (e) => e.preventDefault(), onmousedown: (e) => e.preventDefault(), onclick: () => {
+      openQ = openQ === id ? '' : id;
+      fit();
+    } }, el('span'), icon('down', 16));
+  }
+  function questionField(sl, index, total, full) {
     const info = TYPES[sl.type] || { name: '' };
     sceneId = '';
     field.className = 'p-field';
     field.style.removeProperty('--field');
     field.style.removeProperty('--h');
     field.style.removeProperty('--hf');
+    if (full) field.dataset.full = '1';
+    else delete field.dataset.full;
     const q = sl.question || '';
     put(clear(field), headEl(),
       el('div', { class: 'p-qwrap' },
-        el('p', { class: 'pl-kicker p-eyebrow', text: `${index + 1} / ${total} · ${info.name}` }),
+        el('div', { class: 'p-qtop' }, el('p', { class: 'pl-kicker p-eyebrow', text: `${index + 1} / ${total} · ${info.name}` }), moreBtn(sl.id)),
         q ? el('h1', { class: 'p-q disp' + (q.length > 90 ? ' xl' : q.length > 40 ? ' l' : ''), text: q }) : null),
       timerBar);
     root.classList.remove('is-scene');
@@ -697,14 +805,15 @@
   function freshProfile() {
     const saved = !state.me && store.get(K_PROF);
     if (state.me) return { avatar: state.me.avatar, name: state.me.name, typed: true };
-    if (saved && saved.avatar) return saved;
+    if (saved && saved.avatar) return state.names && !saved.typed ? Object.assign(saved, { name: '' }) : saved;
     const avatar = Avatars.random();
-    return { avatar, name: Avatars.nickname(avatar), typed: false };
+    return { avatar, name: state.names ? '' : Avatars.nickname(avatar), typed: false };
   }
   // 얼굴과 이름을 함께 다시 뽑는다. 직접 적은 이름은 건드리지 않는다.
   function reroll(paint) {
     profileDraft.avatar = Avatars.random();
-    if (!profileDraft.typed) profileDraft.name = Avatars.nickname(profileDraft.avatar);
+    // 이름을 기록하는 발표에서는 별명을 지어 주지 않는다: 누가 답했는지 알아야 하는 자리다.
+    if (!profileDraft.typed && !state.names) profileDraft.name = Avatars.nickname(profileDraft.avatar);
     if (!state.me) store.set(K_PROF, Object.assign(profileDraft, { t: Date.now() }));
     paint(true);
   }
@@ -730,7 +839,7 @@
       const name = input.value.trim();
       if (!name) {
         nameErr.classList.remove('hidden');
-        nameErr.textContent = '이름을 적어 주세요. 다시 뽑기를 누르면 이름도 함께 나와요.';
+        nameErr.textContent = state.names ? '이름을 적어 주세요.' : '이름을 적어 주세요. 다시 뽑기를 누르면 이름도 함께 나와요.';
         input.setAttribute('aria-invalid', 'true');
         input.focus();
         return;
@@ -742,7 +851,7 @@
       profileWait = true;
       send({ t: 'profile', nickname: name, avatar: profileDraft.avatar });
     };
-    const label = el('label', { class: 'field' }, el('span', { text: '큰 화면에 보일 이름' }), el('div', { class: 'name-row' }, input, clearBtn));
+    const label = el('label', { class: 'field' }, el('span', { text: state.names ? '이름 · 큰 화면에도 보여요' : '큰 화면에 보일 이름' }), el('div', { class: 'name-row' }, input, clearBtn));
     return { input, label, submit, sync: () => {
       input.value = profileDraft.name;
       clearBtn.classList.toggle('hidden', !input.value);
@@ -758,7 +867,7 @@
   function viewJoin() {
     if (!profileDraft) profileDraft = freshProfile();
     root.dataset.room = 'lobby';
-    const avaBtn = el('button', { class: 'join-ava', type: 'button', 'aria-label': '캐릭터와 이름 다시 뽑기' });
+    const avaBtn = el('button', { class: 'join-ava', type: 'button', 'aria-label': state.names ? '캐릭터 다시 뽑기' : '캐릭터와 이름 다시 뽑기' });
     const rollBtn = el('button', { class: 'chip reroll', type: 'button' }, icon('dice', 18), '다시 뽑기');
     const f = nameField(false);
     const paint = (pop) => {
@@ -777,12 +886,14 @@
       }
     };
     const roll = () => reroll(paint);
+    // 이름을 쓰던 중에 다시 뽑아도 키보드가 내려갔다 올라오지 않게 초점을 그대로 둔다.
+    for (const b of [avaBtn, rollBtn]) b.addEventListener('mousedown', (e) => e.preventDefault());
     avaBtn.onclick = roll;
     rollBtn.onclick = roll;
     scene({ id: 'join', bg: Avatars.bg(profileDraft.avatar), h: 47, hero: 200, face: avaBtn, bubble: '반가워요!', plain: true, cls: 'join', extra: rollBtn });
     paint(false);
     const form = el('form', { class: 'join-form', onsubmit: f.submit, novalidate: '' });
-    mount(copy(heading('이 모습으로 들어갈까요?'), f.label, nameErr, joinNote()),
+    mount(copy(heading(state.names ? '이름을 알려 주세요' : '이 모습으로 들어갈까요?'), f.label, nameErr, joinNote()),
       el('footer', { class: 'pl-foot p-foot' }, el('button', { class: 'btn primary lg', type: 'submit', text: '입장하기' })), form);
     // 손가락으로 쓰는 기기에서는 키보드가 캐릭터를 가리지 않게 먼저 열지 않는다.
     if (!coarse) setTimeout(() => f.input.isConnected && f.input.select(), 60);
@@ -846,16 +957,44 @@
     paint();
     return r;
   };
-  const stepBtn = (text, label, fn) => el('button', { class: 'btn step', type: 'button', 'aria-label': label, onclick: fn, text });
-  // 글 입력 칸 하나: 오른쪽 아래에 글자 수가 보인다.
+  // − + 버튼: 한 번 누르면 한 칸, 누르고 있으면 계속 가고 점점 성큼성큼 간다. fn(몇 칸)
+  function stepBtn(text, label, fn, big) {
+    let timer = 0;
+    let held = 0;
+    const stop = () => clearTimeout(timer);
+    const again = () => {
+      held++;
+      fn(held > 30 && big ? Math.max(1, Math.round(big / 50)) : held > 12 && big ? Math.max(1, Math.round(big / 200)) : 1);
+      if (b.isConnected) timer = setTimeout(again, 90);
+    };
+    const b = el('button', { class: 'btn step', type: 'button', 'aria-label': label, text, onclick: () => {
+      if (!held) fn(1);
+      held = 0;
+    }, onpointerdown: (e) => {
+      if (e.button) return;
+      stop();
+      held = 0;
+      timer = setTimeout(again, 420);
+    }, onpointerup: stop, onpointerleave: stop, onpointercancel: () => {
+      stop();
+      held = 0;
+    }, oncontextmenu: (e) => e.preventDefault() });
+    return b;
+  }
+  // 글 입력 칸 하나와 글자 수. 한 줄 칸은 오른쪽 끝에, 여러 줄 칸은 글 아래 따로 떨어진 줄에 보인다.
   function inwrap(input, max) {
     const cnt = el('span', { class: 'cnt', 'aria-hidden': 'true' });
     const paint = () => {
       cnt.textContent = `${input.value.length} / ${max}자`;
+      cnt.classList.toggle('near', input.value.length >= max * .8);
     };
-    input.addEventListener('input', paint);
+    input.addEventListener('input', () => {
+      paint();
+      if (input.tagName === 'TEXTAREA') grow(input);
+    });
     paint();
-    return el('div', { class: 'inwrap' }, input, cnt);
+    // 상자 어디를 눌러도 글을 쓸 수 있다(여백과 글자 수 줄까지 누르는 자리다)
+    return el('div', { class: 'inwrap', onclick: (e) => e.target !== input && input.focus() }, input, cnt);
   }
   // 이미 보낸 것들(여러 번 보낼 수 있는 질문에서)
   function sentChips(list, cap) {
@@ -878,7 +1017,7 @@
         touch();
       } }, el('span', { class: 'n', text: String(i + 1) }), el('span', { class: 't', text: o }), el('span', { class: 'chk' }, icon('check', 15))));
       setSubmit({ valid: () => draft.length > 0, value: () => draft });
-      return { body: bodyOf('', el('div', { class: 'opts' + (btns.length > 5 ? ' many' : ''), role: c.multi ? 'group' : 'radiogroup', 'aria-label': '보기' }, btns),
+      return { body: bodyOf('', el('div', { class: 'opts' + (btns.length > 5 ? ' many' : ''), style: { '--n': String(btns.length) }, role: c.multi ? 'group' : 'radiogroup', 'aria-label': '보기' }, btns),
         el('p', { class: 'p-hint', text: c.multi ? '여러 개 고를 수 있어요' : '하나만 고를 수 있어요' })), pick: btns };
     },
     quiz(sl) {
@@ -900,14 +1039,15 @@
         return { body: bodyOf('slim'), foot: footEntry(el('div', { class: 'fields' }, w), el('p', { class: 'p-hint', text: '한 번만 보낼 수 있어요. 띄어쓰기와 대소문자는 달라도 괜찮아요.' })) };
       }
       setSubmit(null);
-      const long = c.options.some((o) => o.length > 24);
-      const btns = c.options.map((o, i) => el('button', { class: 'ptile opt' + (o.length > 12 ? ' small' : ''), type: 'button', style: { '--c': col(i) }, disabled: busy, onclick: (e) => {
+      const enter = !opened.has(sl.id);
+      opened.add(sl.id);
+      const btns = c.options.map((o, i) => el('button', { class: 'ptile opt', type: 'button', style: { '--c': col(i) }, disabled: busy, onclick: (e) => {
         btns.forEach((b) => (b.disabled = true));
         e.currentTarget.classList.add('picked');
         submit(i);
       } }, el('span', { class: 'n', text: String(i + 1) }), el('span', { class: 't', text: o })));
       footErr = el('p', { class: 'error-text p-tip hidden', role: 'alert' });
-      return { body: bodyOf('tiles', el('div', { class: 'ptiles' + (long ? ' one' : '') + (btns.length > 4 ? ' many' : '') }, btns), footErr,
+      return { body: bodyOf('tiles', el('div', { class: 'ptiles' + (enter ? ' in' : '') }, btns), footErr,
         el('p', { class: 'p-tip', text: c.scoring === 'flat' ? '누르면 바로 보내요. 한 번만 고를 수 있어요.' : '누르면 바로 보내요. 빠를수록 점수가 커요.' })), foot: null, pick: btns };
     },
     wordcloud(sl) {
@@ -920,11 +1060,16 @@
       const wraps = inputs.map((x) => inwrap(x, 20));
       const values = () => inputs.map((x) => x.value.trim()).filter(Boolean);
       // 키보드가 올라오면 지금 쓰는 칸만 남고, 나머지는 위에 작은 표로 보인다(누르면 그 칸으로 간다).
+      const keep = (e) => e.preventDefault(); // 눌러도 키보드가 내려가지 않게
+      const more1 = el('button', { class: 'chip add hidden', type: 'button', onpointerdown: keep, onmousedown: keep, onclick: () => go(inputs.findIndex((x, i) => i !== curI && !x.value.trim())) }, icon('plus', 18), '단어 더 적기');
+      const paintMore = () => more1.classList.toggle('hidden', !inputs[curI].value.trim() || !inputs.some((x, i) => i !== curI && !x.value.trim()));
       const paint = () => {
         wraps.forEach((w, i) => w.classList.toggle('cur', i === curI));
         clear(chips);
         const others = inputs.map((x, i) => [x.value.trim(), i]).filter(([t, i]) => t && i !== curI);
-        if (others.length) put(chips, el('p', { class: 'cap', text: `적은 단어 ${values().length}개 · ${n}개까지 보낼 수 있어요` }), others.map(([t, i]) => el('button', { class: 'chip', type: 'button', 'aria-label': `${t} 고치기`, onclick: () => go(i) }, el('span', { class: 't', text: t }), icon('edit', 18))));
+        if (n > 1) put(chips, el('p', { class: 'cap', text: `단어 ${curI + 1} / ${n} · 모두 ${n}개까지 함께 보낼 수 있어요` }));
+        put(chips, el('div', { class: 'chips' }, others.map(([t, i]) => el('button', { class: 'chip', type: 'button', 'aria-label': `${t} 고치기`, onpointerdown: keep, onmousedown: keep, onclick: () => go(i) }, el('span', { class: 't', text: t }), icon('edit', 18))), n > 1 ? more1 : null));
+        paintMore();
       };
       // 가려진 칸에는 커서가 들어가지 않으므로, 먼저 그 칸을 드러낸 뒤 커서를 옮긴다.
       const go = (i) => {
@@ -941,6 +1086,7 @@
         x.addEventListener('input', () => {
           draft[i] = x.value;
           for (let k = 0; k < n; k++) if (typeof draft[k] !== 'string') draft[k] = '';
+          paintMore();
           touch();
         });
         x.addEventListener('keydown', (e) => {
@@ -997,7 +1143,7 @@
           c.minLabel || c.maxLabel ? el('div', { class: 'rate-ends' }, el('span', { text: c.minLabel ? `1 · ${c.minLabel}` : '' }), el('span', { text: c.maxLabel ? `${c.maxLabel} · ${c.max}` : '' })) : null);
       });
       paintHint();
-      return { body: bodyOf('', rows, hint) };
+      return { body: bodyOf(c.items.length === 1 ? 'mid' : '', rows, hint) };
     },
     // 누른 순서대로 위에서부터 쌓이고, 쌓인 줄은 화살표나 손잡이로 자리를 바꾼다. 줄의 DOM 순서는 보기 순서 그대로다.
     ranking(sl) {
@@ -1011,7 +1157,7 @@
         paint(true);
         touch();
       } });
-      const list = el('div', { class: 'rank-list', role: 'list' });
+      const list = el('div', { class: 'rank-list' + (c.options.some((o) => o.length > 14) ? ' long' : ''), style: { '--n': String(n) }, role: 'list' });
       const rows = c.options.map((o, i) => {
         const num = el('span', { class: 'n' });
         const pick = el('button', { class: 'rank-pick', type: 'button', onclick: () => add(i) }, num, el('span', { class: 't', text: o }));
@@ -1046,7 +1192,7 @@
         order();
         if (before) flip(before, skip);
         const left = n - draft.length;
-        hint.textContent = left ? (draft.length ? `${draft.length + 1}번째로 중요한 것을 눌러 주세요` : '중요한 순서대로 눌러 주세요') : '끌거나 화살표를 눌러 순서를 바꿔 주세요';
+        hint.textContent = left ? (draft.length ? `${draft.length + 1}번째로 중요한 것을 눌러 주세요` : '중요한 순서대로 눌러 주세요') : rows[0].querySelector('.grip').offsetParent ? '끌거나 화살표를 눌러 순서를 바꿔 주세요' : '화살표를 눌러 순서를 바꿔 주세요';
         reset.classList.toggle('hidden', !draft.length);
         refreshSubmit();
       }
@@ -1149,7 +1295,7 @@
         };
         const r = range(0, 100, 5, draft[i], (v) => set(v), `${o} 점수`);
         return el('div', { class: 'pt-row', style: { '--c': col(i) } }, el('div', { class: 'pt-head' }, el('span', { class: 'n', text: String(i + 1) }), el('span', { class: 't', text: o }), val),
-          el('div', { class: 'stepper' }, stepBtn('−', `${o} 5점 줄이기`, () => set(draft[i] - 5)), r, stepBtn('+', `${o} 5점 늘리기`, () => set(draft[i] + 5))));
+          el('div', { class: 'stepper' }, stepBtn('−', `${o} 5점 줄이기`, () => draft[i] > 0 && set(draft[i] - 5)), r, stepBtn('+', `${o} 5점 늘리기`, () => set(draft[i] + 5))));
       });
       setSubmit({ valid: () => draft.reduce((a, b) => a + b, 0) > 0, value: () => draft });
       paintLeft();
@@ -1167,7 +1313,8 @@
       const pad = el('div', { class: 'xy-pad', 'aria-hidden': 'true' }, el('i', { class: 'mid x' }), el('i', { class: 'mid y' }),
         el('span', { class: 'lab t', text: c.yHigh || '높음' }), el('span', { class: 'lab b', text: c.yLow || '낮음' }), el('span', { class: 'lab l', text: c.xLow || '낮음' }), el('span', { class: 'lab r', text: c.xHigh || '높음' }), plot);
       const dots = c.items.map((it, i) => plot.appendChild(el('span', { class: 'xy-dot hidden', style: { '--c': col(i) }, text: String(i + 1) })));
-      const hint = el('p', { class: 'p-hint' });
+      // 지금 놓을 항목은 판 바로 위에 늘 보인다: 작은 화면에서는 아래 목록이 접힌 곳에 있다.
+      const now = el('div', { class: 'xy-now', role: 'status' }, el('span', { class: 'n' }), el('span', { class: 't' }, el('small'), el('b')));
       const ranges = [];
       const items = c.items.map((it, i) => {
         const pos = el('small');
@@ -1197,7 +1344,10 @@
           }
         });
         const left = draft.filter((p) => !p).length;
-        hint.textContent = left ? `판을 눌러 ${active + 1}번을 놓아 주세요${n > 1 ? ` · ${left}개 남음` : ''}` : '끌어서 자리를 고칠 수 있어요';
+        now.style.setProperty('--c', col(active));
+        now.firstChild.textContent = String(active + 1);
+        now.lastChild.lastChild.textContent = c.items[active];
+        now.lastChild.firstChild.textContent = !left ? '모두 놓았어요 · 끌어서 고칠 수 있어요' : draft[active] ? '끌어서 자리를 고쳐 주세요' : `판을 눌러 놓아 주세요 · ${n - left + 1} / ${n}`;
         refreshSubmit();
       };
       const fromEvent = (e) => {
@@ -1254,10 +1404,10 @@
       }));
       setSubmit({ valid: () => draft.every((p) => !!p), value: () => draft });
       place();
-      return { body: bodyOf('',
+      return { body: bodyOf('grid', now,
         el('div', { class: 'xy' }, el('div', { class: 'xy-axis y' }, icon('arrowUp', 16), el('b', { text: c.yLabel || '세로축' })), pad,
           el('div', { class: 'xy-axis x' }, el('b', { text: c.xLabel || '가로축' }), icon('arrowRight', 16))),
-        hint, el('div', { class: 'xy-items' }, items), a11y) };
+        el('div', { class: 'xy-items' }, items), a11y) };
     },
     pin(sl) {
       if (!draft || typeof draft.x !== 'number') draft = editing && sl.mine ? { x: sl.mine.x, y: sl.mine.y } : null;
@@ -1287,26 +1437,79 @@
       box.addEventListener('pointermove', (e) => e.buttons && setAt(e));
       place();
       setSubmit({ valid: () => !!draft, value: () => draft });
-      return { body: bodyOf('', box, hint) };
+      return { body: bodyOf('mid pin', box, hint) };
     },
     number(sl) {
       const c = sl.config;
       const fix = (v) => Math.round(v * 1e6) / 1e6;
       if (typeof draft !== 'number') draft = editing && typeof sl.mine === 'number' ? sl.mine : fix(c.min + Math.round((c.max - c.min) / c.step / 2) * c.step);
-      const big = el('div', { class: 'bignum', 'aria-live': 'polite' }, el('b', { text: fmtNum(draft) }), c.unit ? el('span', { text: c.unit }) : null);
-      const set = (v) => {
-        draft = fix(Math.min(c.max, Math.max(c.min, v)));
-        big.firstChild.textContent = fmtNum(draft);
+      const count = Math.round((c.max - c.min) / c.step); // 몇 칸짜리 막대인지
+      const inRange = `${fmtNum(c.min)}부터 ${fmtNum(c.max)}까지`;
+      const say = el('p', { class: 'p-hint', role: 'status' });
+      const rest = '숫자를 눌러 적거나, 막대와 − +로 맞춰 주세요';
+      say.textContent = rest;
+      // 큰 숫자가 곧 입력 칸이다: 범위가 넓으면 막대로는 정확히 맞출 수 없다.
+      const input = el('input', { type: 'text', class: 'num-in', inputmode: c.min < 0 ? 'text' : Number.isInteger(c.step) && Number.isInteger(c.min) ? 'numeric' : 'decimal', enterkeyhint: 'done', autocomplete: 'off', maxlength: '14', 'aria-label': `숫자 적기, ${inRange}`, value: fmtNum(draft) });
+      const size = () => {
+        big.classList.toggle('long', input.value.length > 7);
+        ruler.font = `700 100px ${getComputedStyle(root).fontFamily}`;
+        input.style.width = Math.max(ruler.measureText(input.value).width, 60) / 100 + .12 + 'em';
+      };
+      const big = el('label', { class: 'bignum' }, input, c.unit ? el('span', { text: c.unit }) : null);
+      const paint = () => {
+        if (document.activeElement !== input) input.value = fmtNum(draft);
+        size();
         r.value = String(draft);
         r._paint();
+      };
+      const set = (v) => {
+        draft = fix(Math.min(c.max, Math.max(c.min, c.min + Math.round((v - c.min) / c.step) * c.step)));
+        say.textContent = rest;
+        paint();
         touch();
       };
+      const read = () => {
+        const t = input.value.replace(/[^\d.\-]/g, '');
+        return t && Number.isFinite(Number(t)) ? Number(t) : null;
+      };
+      input.addEventListener('focus', () => {
+        input.value = String(draft);
+        size();
+        input.select();
+        const was = input.value;
+        setTimeout(() => document.activeElement === input && input.value === was && input.select(), 50); // 누른 손가락이 떨어지며 선택이 풀리는 브라우저가 있다
+      });
+      input.addEventListener('input', () => {
+        const v = read();
+        size();
+        if (v !== null && v >= c.min && v <= c.max) {
+          draft = fix(Math.min(c.max, c.min + Math.round((v - c.min) / c.step) * c.step));
+          say.textContent = rest;
+          r.value = String(draft);
+          r._paint();
+          touch();
+        } else say.textContent = `${inRange} 적을 수 있어요`;
+      });
+      input.addEventListener('blur', () => {
+        const v = read();
+        if (v !== null) {
+          set(v);
+          if (draft !== v) say.textContent = v < c.min || v > c.max ? `${inRange}만 돼서 ${fmtNum(draft)}에 맞췄어요` : `${fmtNum(c.step)} 단위라서 ${fmtNum(draft)}에 맞췄어요`;
+        } else paint();
+      });
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          e.stopPropagation(); // 완료를 누른 것이 곧바로 보내기가 되지 않게
+          input.blur();
+        }
+      });
       const r = range(c.min, c.max, c.step, draft, (v) => set(v), '숫자');
+      size();
       setSubmit({ valid: () => true, value: () => draft });
-      return { body: bodyOf('', big,
-        el('div', { class: 'stepper big' }, stepBtn('−', '줄이기', () => set(draft - c.step)), r, stepBtn('+', '늘리기', () => set(draft + c.step))),
-        el('div', { class: 'rate-ends wide' }, el('span', { text: fmtNum(c.min) + (c.unit || '') }), el('span', { text: fmtNum(c.max) + (c.unit || '') })),
-        el('p', { class: 'p-hint', text: '막대를 끌거나 − +를 눌러 맞춰 주세요' })) };
+      return { body: bodyOf('mid num', big,
+        el('div', { class: 'stepper big' }, stepBtn('−', '줄이기', (k) => set(draft - c.step * k), count), r, stepBtn('+', '늘리기', (k) => set(draft + c.step * k), count)),
+        el('div', { class: 'rate-ends wide' }, el('span', { text: fmtNum(c.min) + (c.unit || '') }), el('span', { text: fmtNum(c.max) + (c.unit || '') })), say) };
     },
   };
 
@@ -1391,7 +1594,8 @@
           q.status === 'pending' ? el('span', { class: 'badge warn', text: '승인 대기' }) : null,
           q.status === 'hidden' ? el('span', { class: 'badge gray', text: '숨겨짐' }) : null,
           q.status === 'answered' ? el('span', { class: 'badge good', text: '답변 완료' }) : null),
-        el('button', { class: 'upv' + (q.voted ? ' on' : ''), type: 'button', disabled: waiting, 'aria-label': `공감 ${q.votes}`, 'aria-pressed': q.voted ? 'true' : 'false', onclick: () => send({ t: 'qna', action: 'vote', id: q.id }) }, icon('thumb', 18), String(q.votes))));
+        // 내 질문에는 공감할 수 없다: 버튼이 아니라 받은 공감 수로 보인다.
+        q.mine ? el('span', { class: 'upv own', 'aria-label': `받은 공감 ${q.votes}개` }, icon('thumb', 18), String(q.votes)) : el('button', { class: 'upv' + (q.voted ? ' on' : ''), type: 'button', disabled: waiting, 'aria-label': `공감 ${q.votes}`, 'aria-pressed': q.voted ? 'true' : 'false', onclick: () => send({ t: 'qna', action: 'vote', id: q.id }) }, icon('thumb', 18), String(q.votes))));
     }
     const scope = qnaListEl.closest('.sheet') || mainEl;
     const formEl = scope.querySelector('.q-form');
@@ -1401,15 +1605,11 @@
   }
   // 질문 쓰는 줄: 칸과 보내기 버튼이 한 줄에 있다(키보드 위에서도 그대로).
   function qnaForm() {
-    const ta = el('textarea', { maxlength: '150', rows: '1', placeholder: '궁금한 것을 적어 주세요', enterkeyhint: 'send', 'aria-label': '질문' });
+    const ta = el('textarea', { maxlength: '150', rows: '1', placeholder: window.innerWidth < 340 ? '질문 적기' : '궁금한 것을 적어 주세요', enterkeyhint: 'send', 'aria-label': '질문' });
     const w = inwrap(ta, 150);
     w.classList.add('cur', 'area');
     qnaErr = el('p', { class: 'error-text hidden', role: 'alert' });
     qnaErr._input = ta;
-    const grow = () => {
-      ta.style.height = 'auto';
-      ta.style.height = Math.min(120, ta.scrollHeight + 3) + 'px';
-    };
     const ask = () => {
       const text = ta.value.trim();
       if (!text) {
@@ -1424,7 +1624,6 @@
     };
     ta.addEventListener('input', () => {
       clearError(qnaErr);
-      grow();
     });
     ta.addEventListener('keydown', (e) => {
       if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
@@ -1498,7 +1697,7 @@
     const s = state;
     root.dataset.room = 'end';
     if (!s.me) {
-      scene({ id: 'ended', code: LP.HOST, bg: 'var(--sunken)', h: 40, hero: 170, mood: 2, bubble: '끝났어요!', plain: true });
+      scene({ id: 'ended', code: LP.HOST, bg: 'var(--scene-closed)', h: 40, hero: 170, mood: 2, bubble: '끝났어요!', plain: true });
       return mount(copy(heading('발표가 끝났어요'), para('함께해 주셔서 고마워요.')), el('footer', { class: 'pl-foot p-foot' }, el('a', { class: 'btn lg', href: '/', text: '다른 발표에 참여하기' })));
     }
     if (!starDraft) starDraft = s.rated || 0;
@@ -1545,18 +1744,26 @@
       stars,
       answered || quizzes || journal.rx ? statsRow([
         answered ? [`${answered}개`, '답한 질문'] : null,
-        quizzes && journal.rank ? [`${journal.rank}위`, '퀴즈 순위'] : null,
+        quizzes && journal.rank && journal.total ? [`${journal.rank}위`, '퀴즈 순위'] : null,
         quizzes ? [`${fmtNum(journal.total || 0)}점`, '퀴즈 점수'] : null,
         journal.rx ? [`${fmtNum(journal.rx)}번`, '보낸 반응'] : null,
       ].filter(Boolean).slice(0, 3)) : null),
     el('footer', { class: 'pl-foot p-foot' }, footErr, sendBtn, away));
   }
-  function viewGone(message) {
+  function viewGone(msg) {
     sceneId = '';
     root.dataset.room = 'end';
-    scene({ id: 'gone', code: LP.HOST, bg: 'var(--sunken)', h: 40, hero: 170, mood: 5, bubble: '어라?', plain: true });
-    mount(copy(heading('발표를 찾지 못했어요'), para(message || '참여 코드를 다시 확인해 주세요.')),
-      el('footer', { class: 'pl-foot p-foot' }, el('a', { class: 'btn primary lg', href: '/', text: '참여 코드 다시 넣기' })));
+    if (msg.ended) {
+      // 코드는 맞았고 발표가 끝났을 뿐이다: 잘못 들어온 것처럼 말하지 않는다.
+      scene({ id: 'gone', code: LP.HOST, bg: 'var(--scene-closed)', h: 40, hero: 170, mood: 1, bubble: '다음에 봐요!', plain: true });
+      mount(copy(heading('이미 끝난 발표예요'), para('참여 코드는 맞지만 발표가 끝나서 더 들어갈 수 없어요.'),
+        msg.title ? el('div', { class: 'recap' }, el('span', { class: 'n plain' }, icon('note', 18)), el('div', { class: 'tx' }, el('small', { text: '끝난 발표' }), msg.title)) : null),
+      el('footer', { class: 'pl-foot p-foot' }, el('a', { class: 'btn primary lg', href: '/', text: '다른 발표에 참여하기' })));
+    } else {
+      scene({ id: 'gone', code: LP.HOST, bg: 'var(--scene-closed)', h: 40, hero: 170, mood: 5, bubble: '어라?', plain: true });
+      mount(copy(heading('발표를 찾지 못했어요'), para(msg.message || '참여 코드를 다시 확인해 주세요.')),
+        el('footer', { class: 'pl-foot p-foot' }, el('a', { class: 'btn primary lg', href: '/', text: '참여 코드 다시 넣기' })));
+    }
     timerBar.classList.add('hidden');
     paintChrome();
     fit();
@@ -1573,6 +1780,71 @@
       skipped.length ? el('div', { class: 'pace-list' }, skipped.map(([x, i]) => el('button', { class: 'pace-item', type: 'button', onclick: () => goTo(i) }, el('span', { class: 'n', text: String(i + 1) }), el('span', { class: 't' }, x.question || '', el('small', { text: '아직 답하지 않았어요' }))))) : null),
     footWait());
   }
+
+  // 퀴즈가 열리기 직전: 질문은 제자리에 먼저 나와 있고, 그 아래에서 큰 화면과 같은 박자로 3 → 2 → 1을 센다.
+  let readyTimer = 0;
+  function viewReady(sl, index) {
+    questionField(sl, index, state.total, true);
+    const disc = el('div', { class: 'cd', role: 'timer', 'aria-live': 'off' });
+    mount(bodyOf('ready', el('div', { class: 'cd-mid' }, disc, el('p', { class: 'cd-t', text: sl.config.mode === 'type' ? '곧 답 칸이 나타나요' : '곧 보기가 나타나요', 'aria-live': 'polite' })),
+      el('div', { class: 'cd-me', 'aria-hidden': 'true' }, Avatars.face(Avatars.withMood(state.me.avatar, 4)))), null);
+    clearTimeout(readyTimer);
+    const tick = () => {
+      if (!disc.isConnected) return;
+      const left = readyAt - Date.now();
+      const sec = Math.max(1, Math.ceil(left / 1000));
+      if (disc.dataset.n !== String(sec)) {
+        disc.dataset.n = String(sec);
+        put(clear(disc), el('b', { text: String(sec) }));
+      }
+      if (left > 0) readyTimer = setTimeout(tick, Math.max(16, left - (sec - 1) * 1000 + 8));
+    };
+    tick();
+  }
+  // '이에요/예요': 마지막 글자에 받침이 있는지로 고른다(숫자는 읽는 소리로).
+  function isWord(text) {
+    const ch = String(text).replace(/[\s)\]'"’”.!?]+$/, '').slice(-1);
+    const k = ch.charCodeAt(0) - 0xac00;
+    return text + ((k >= 0 && k < 11172 ? k % 28 > 0 : /[013678lmnr]/i.test(ch)) ? '이에요' : '예요');
+  }
+  // 정답이 있는 투표(객관식·핀·숫자)에서 발표자가 정답을 보여 준 뒤
+  function viewAnswer(sl, where, card, lastHint) {
+    const c = sl.config;
+    const v = sl.mine;
+    const did = isDone(sl);
+    const id = (did ? (sl.right ? 'pright:' : 'pwrong:') : 'pnone:') + sl.id;
+    const unit = (n) => fmtNum(n) + (c.unit || '');
+    const pin = sl.type === 'pin';
+    const list = sl.type === 'choice' ? (c.correct || []).map((i) => c.options[i]) : [];
+    const answer = sl.type === 'number' ? unit(c.correct) : pin ? '표시한 곳' : list.join(', ');
+    const near = sl.type === 'number' && c.margin ? `${unit(fix6(c.correct - c.margin))}부터 ${unit(fix6(c.correct + c.margin))}까지 정답이에요.` : '';
+    const small = !!card || pin;
+    const sceneOf = (o) => scene(Object.assign({ id, h: small ? 30 : 40, hero: small ? 128 : 180, cls: small ? 'small' : '' }, o));
+    const chip = (cls, ic, text) => el('span', { class: 'chip ' + cls }, icon(ic, 18), el('span', { class: 't', text }));
+    const answerRow = () => (list.length > 1
+      ? el('div', { class: 'recap col', style: { '--c': 'var(--good-fill)' } }, el('small', { text: `정답 ${list.length}개` }), el('div', { class: 'lines' }, list.map((t) => el('div', { class: 'ln' }, el('span', { class: 'n' }, icon('check', 18)), el('span', { class: 't', text: t })))))
+      : el('div', { class: 'recap', style: { '--c': 'var(--good-fill)' } }, el('span', { class: 'n' }, icon('check', 18)), el('div', { class: 'tx' }, el('small', { text: '정답' }), answer, near ? el('small', { text: near }) : null)));
+    const map = pin ? el('div', { class: 'pin-box still' }, el('img', { src: '/img/' + c.imageId, alt: '정답 자리가 표시된 이미지', draggable: 'false' }),
+      c.correct ? el('span', { class: 'pin-ok', style: { left: c.correct.x * 100 + '%', top: c.correct.y * 100 + '%', width: c.correct.w * 100 + '%', height: c.correct.h * 100 + '%' } }) : null,
+      did ? el('span', { class: 'pin-me', style: { left: v.x * 100 + '%', top: v.y * 100 + '%' } }) : null) : null;
+    const legend = pin ? el('p', { class: 'p-hint', text: did ? '초록 상자가 정답 자리, 빨간 점이 내가 고른 곳이에요' : '초록 상자가 정답 자리예요' }) : null;
+    let kids;
+    if (did && sl.right) {
+      sceneOf({ bg: 'var(--scene-right)', mood: 6, bubble: '앗싸!', conf: CF.right, n: 16, act: 'jump' });
+      kids = [pin ? null : chip('good', 'check', `정답 · ${answer}`), heading('맞혔어요!', true), pin ? null : para(near || '큰 화면에서 결과를 함께 봐요.'), map, legend, card, pin ? null : recapOf(sl)];
+    } else if (did) {
+      sceneOf({ bg: 'var(--scene-wrong)', mood: 5, bubble: '아깝다!', left: true, act: 'tilt' });
+      const mineText = sl.type === 'number' ? unit(v) : sl.type === 'choice' ? v.map((i) => c.options[i]).join(', ') : '';
+      kids = [pin ? null : chip('bad', 'x', `내 답 · ${mineText}`), heading('아쉬워요', true), pin ? null : para('큰 화면에서 결과를 함께 봐요.'), map, legend, pin ? null : answerRow(), card, sl.type === 'choice' && v.length > 1 ? recapOf(sl) : null];
+    } else {
+      sceneOf({ bg: 'var(--scene-closed)', mood: 0, bubble: '정답은요?' });
+      const short = !pin && answer.length <= 14;
+      kids = [heading(pin ? '정답은 여기예요' : short ? `정답은 ${isWord(answer)}` : '정답이 나왔어요', true), pin ? null : para(short && near ? near : '이번에는 답을 보내지 않았어요.'), map, legend, short || pin ? null : answerRow(), card];
+    }
+    mount(copy(where(), kids, lastHint), footWait());
+    return drawResult(sl);
+  }
+  const fix6 = (v) => Math.round(v * 1e6) / 1e6;
 
   function viewSlide(sl) {
     const s = state;
@@ -1623,6 +1895,9 @@
         para(c.scoring === 'flat' ? '맞히면 1,000점이에요. 문제가 열리면 보기가 여기에 나타나요.' : '빨리 맞힐수록 점수가 커요. 문제가 열리면 보기가 여기에 나타나요.')), footWait());
     }
 
+    if (sl.type === 'quiz' && sl.phase === 'ready') return viewReady(sl, index);
+    if (sl.shown) return viewAnswer(sl, where, resultCard(sl), lastHint);
+
     if (sl.type === 'quiz' && (sl.phase === 'result' || sl.phase === 'board') && s.quiz && sl === s.slide) {
       const z = s.quiz;
       const correctText = c.mode === 'type' ? (c.answers || []).join(', ') : (c.correct || []).map((i) => c.options[i]).join(', ');
@@ -1643,10 +1918,13 @@
             statsRow(z.quizzes ? [[`${rights} / ${z.quizzes}`, '맞힌 문제'], rights && z.avgMs ? [`${secText(z.avgMs)}초`, '평균 시간'] : [`${fmtNum(z.players)}명`, '참가자'], best ? [`${fmtNum(best)}점`, '최고 점수'] : null]
               : [[`${fmtNum(z.players)}명`, '참가자'], seen ? [`${rights}개`, '맞힌 문제'] : null, best ? [`${fmtNum(best)}점`, '최고 점수'] : null])), footWait());
         }
-        scene({ id: 'board:' + sl.id, h: 42, hero: 184, mood: rank === 1 ? 3 : 1, bubble: rank === 1 ? '내가 1등!' : rank ? '좋아요!' : '다음엔 꼭!' });
+        // 말풍선은 순위에 맞춘다: 뒤쪽 순위에 '좋아요!'라고 하지 않는다.
+        const third = Math.max(1, Math.round(z.players / 3));
+        const [say, mood] = !rank ? ['다음엔 꼭!', 2] : rank === 1 ? ['내가 1등!', 3] : rank <= third ? ['잘하고 있어요', 1] : rank > z.players - third ? ['아직 몰라요!', 2] : ['따라잡아요!', 0];
+        scene({ id: 'board:' + sl.id, h: 42, hero: 184, mood, bubble: say });
         return mount(copy(where(), el('p', { class: 'p-eyebrow', text: `순위표 · ${fmtNum(z.players)}명 참여` }),
           heading(rank ? `지금 ${rank}위예요` : '아직 점수가 없어요', true),
-          para(rank ? '큰 화면에서 순위표를 함께 봐요.' : '다음 문제부터 점수를 모을 수 있어요.'),
+          para(rank ? (z.tie ? '점수가 같으면 더 빨리 맞힌 사람이 앞서요.' : '큰 화면에서 순위표를 함께 봐요.') : '다음 문제부터 점수를 모을 수 있어요.'),
           el('div', { class: 'score plain' }, el('span', { text: `${fmtNum(z.total)}점` })),
           statsRow([rankStat, [`+${fmtNum(z.got)}점`, '이번 문제'], [`${fmtNum(z.players)}명`, '참가자']])), footWait());
       }
@@ -1716,10 +1994,10 @@
       return mount(copy(where(), el('span', { class: 'chip ink' }, icon('clock', 18), '시간 초과'), heading('시간이 다 됐어요', true), para('곧 정답이 공개돼요.')), footWait());
     }
     // 마감
-    scene({ id: 'closed:' + sl.id, bg: 'var(--sunken)', h: card ? 28 : 42, hero: card ? 118 : 184, mood: 2, bubble: '여기까지!', cls: card ? 'small' : '' });
+    scene({ id: 'closed:' + sl.id, bg: 'var(--scene-closed)', h: card ? 28 : 42, hero: card ? 118 : 184, mood: 2, bubble: '여기까지!', cls: card ? 'small' : '' });
     mount(copy(where(), el('span', { class: 'chip ink' }, icon('clock', 18), '마감'), heading('응답이 마감됐어요', true),
       para(card ? '모인 결과예요.' : pace ? '다른 질문에 답해 보세요.' : '결과는 큰 화면에서 함께 봐요. 다음 질문이 열리면 바로 알려 드릴게요.'), card,
-      answered ? recapOf(sl) : el('div', { class: 'recap' }, el('span', { class: 'n plain' }, icon('clock', 18)), el('div', { class: 'tx' }, el('small', { text: '내 응답' }), '이번에는 답을 보내지 못했어요')), lastHint), footWait());
+      answered ? recapOf(sl) : el('div', { class: 'recap' }, el('span', { class: 'n plain' }, icon('clock', 18)), el('div', { class: 'tx' }, el('small', { text: '내 응답' }), dirty && !emptyDraft(draft) ? '쓰던 답을 보내기 전에 마감됐어요' : '이번에는 답을 보내지 못했어요')), lastHint), footWait());
     return drawResult(sl);
   }
   let pickList = null; // 숫자 키로 고를 수 있는 보기 버튼들 (PC)
@@ -1733,7 +2011,7 @@
     const finish = live && s.started && !!s.me && !!s.deck && at >= s.deck.length;
     const sl = live && s.started && s.me && !finish ? cur() : null;
     // 입장 화면에서는 이름을 쓰는 동안 다른 소식이 와도 다시 그리지 않는다.
-    const key = live && !s.me ? ['join', s.names ? 1 : 0, s.theme, s.title].join('|') : [s.status, s.started, s.me ? s.me.avatar + s.me.name : 0, sl ? sl.id : '', sl ? sl.phase : '', sl ? sl.open : '', sl ? JSON.stringify(sl.mine) : '', sl && sl.tally ? 1 : 0, sl ? sl.voting || 0 : 0, editing,
+    const key = live && !s.me ? ['join', s.names ? 1 : 0, s.theme, s.title].join('|') : [s.status, s.started, s.me ? s.me.avatar + s.me.name : 0, sl ? sl.id : '', sl ? sl.phase : '', sl ? sl.open : '', sl && sl.shown ? `s${sl.right}` : '', sl ? JSON.stringify(sl.mine) : '', sl && sl.tally ? 1 : 0, sl ? sl.voting || 0 : 0, editing,
       s.quiz ? `${s.quiz.got}/${s.quiz.rank}/${s.quiz.final}/${s.quiz.total}` : '', at, s.rated || 0, s.qna ? 1 : 0, s.names ? 1 : 0, s.theme, (s.reactions || []).join(''),
       finish && s.deck ? s.deck.map((x) => (isDone(x) ? 1 : 0)).join('') : ''].join('|');
     if (!force && key === lastKey) {

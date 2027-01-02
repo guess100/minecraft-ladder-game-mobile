@@ -6,6 +6,18 @@
   const isSignup = location.pathname.startsWith('/signup');
   const invite = qs('invite') || '';
   const offline = '서버에 연결하지 못했어요. 인터넷 연결을 확인하고 다시 해 주세요.';
+  // 로그인한 뒤 돌아갈 곳(?next=). 주소는 누구나 지어 보낼 수 있으므로 이 사이트 안의 쪽으로만 보낸다.
+  // 브라우저가 실제로 읽는 방식(new URL)으로 풀어 출처를 견준다. 역슬래시와 제어 문자는 브라우저마다 달리 읽으니 아예 받지 않는다.
+  function nextPage() {
+    const raw = qs('next') || '';
+    if (!raw.startsWith('/') || /[\\\u0000-\u001f\u007f]/.test(raw)) return '/app';
+    try {
+      const u = new URL(raw, location.origin);
+      return u.origin === location.origin && !/^\/(login|signup)/.test(u.pathname) ? u.href : '/app'; // 경로가 //로 시작해도 안전하게 전체 주소로 준다
+    } catch (e) {
+      return '/app';
+    }
+  }
 
   // 이름표 + 입력칸 + 도움말/잘못 한 줄
   function field(label, input, help) {
@@ -55,8 +67,7 @@
       btn.disabled = true;
       try {
         await api('POST', '/api/login', { login: id.input.value.trim(), password: pw.input.value }, { auth: false });
-        const next = qs('next');
-        location.href = next && next.startsWith('/') && !next.startsWith('//') ? next : '/app';
+        location.href = nextPage();
       } catch (ex) {
         btn.disabled = false;
         if (ex.status === 401 || ex.status === 400) {
@@ -77,17 +88,29 @@
   // 초대 링크 없이 가입 주소로 들어온 사람에게: 폼 대신 어떻게 하면 되는지
   const noInvite = (title, text) => el('div', { class: 'door-state' }, Avatars.face('19-3-5'),
     el('h1', { text: title }), el('p', { text }),
-    el('a', { class: 'btn primary', href: '/login', text: '로그인하러 가기' }));
+    el('a', { class: 'btn primary lg', href: '/login', text: '로그인하러 가기' }));
 
-  function signupForm() {
+  const deadInvite = () => noInvite('이 초대 링크는 쓸 수 없어요', '이미 다른 분이 가입했거나 7일이 지난 링크예요. 관리자에게 새 초대 링크를 받아 주세요.');
+  // 링크가 살아 있는지 먼저 물어본다: 못 쓰는 링크인데 이름과 비밀번호까지 적게 하지 않는다.
+  function signup() {
     if (!invite) return noInvite('초대 링크가 있어야 가입할 수 있어요', '관리자에게 초대 링크를 받아, 그 주소를 그대로 열어 주세요. 이미 계정이 있다면 로그인하면 돼요.');
+    const box = el('div', { class: 'door-state' }, LP.loading('초대 링크를 확인하고 있어요'));
+    api('GET', '/api/invite?invite=' + encodeURIComponent(invite), undefined, { auth: false }).then(
+      (r) => box.replaceWith(signupForm(r.expiresAt)),
+      (e) => box.replaceWith(e.status === 403 ? deadInvite() : signupForm()), // 물어보지 못했을 뿐이면 폼을 보여 준다(보낼 때 다시 확인한다)
+    );
+    return box;
+  }
+
+  function signupForm(until) {
+    const d = until ? new Date(until) : null;
     const id = field('아이디', el('input', { class: 'input lg', id: 'f-id', type: 'text', autocomplete: 'username', autocapitalize: 'none', spellcheck: 'false', maxlength: '30' }), '영문 소문자와 숫자, 점(.) 밑줄(_) 하이픈(-)으로 3~30자');
     const name = field('이름', el('input', { class: 'input lg', id: 'f-name', type: 'text', autocomplete: 'name', maxlength: '30' }), '다른 발표자와 관리자에게 보이는 이름이에요');
     const pw = field('비밀번호', el('input', { class: 'input lg', id: 'f-pw', type: 'password', autocomplete: 'new-password', maxlength: '100' }), '8자 이상으로 정해 주세요');
     const err = el('p', { class: 'error-text form-err hidden', role: 'alert' });
     const btn = el('button', { class: 'btn primary lg', type: 'submit', text: '가입하기' });
     const form = el('form', { class: 'door-form', novalidate: true },
-      el('h1', { text: '발표자 가입' }), el('p', { text: '초대받은 분만 가입할 수 있어요. 초대 링크 하나로 한 사람이 가입해요.' }),
+      el('h1', { text: '발표자 가입' }), el('p', { text: d ? `한 사람만 쓸 수 있는 초대예요. ${d.getMonth() + 1}월 ${d.getDate()}일까지 가입해 주세요.` : '초대 링크 하나로 한 사람만 가입할 수 있어요.' }),
       id.el, name.el, pw.el, err, btn,
       el('p', { class: 'door-alt' }, '이미 계정이 있나요? ', el('a', { href: '/login', text: '로그인' })));
     id.input.addEventListener('blur', () => {
@@ -114,7 +137,7 @@
         btn.disabled = false;
         if (ex.status === 403) {
           // 초대 링크가 이미 쓰였거나 기한이 지났다: 폼을 치우고 어떻게 하면 되는지 알려 준다
-          form.replaceWith(noInvite('이 초대 링크는 쓸 수 없어요', '이미 다른 분이 가입했거나 7일이 지난 링크예요. 관리자에게 새 초대 링크를 받아 주세요.'));
+          form.replaceWith(deadInvite());
         } else if (ex.status === 409 || /아이디/.test(ex.message || '')) {
           id.set(ex.message);
           id.input.focus();
@@ -179,6 +202,6 @@
   }
 
   $('#root').append(el('div', { class: 'door' },
-    el('main', { class: 'door-l' }, brand('/'), isSignup ? signupForm() : loginForm()),
+    el('main', { class: 'door-l' }, brand('/'), isSignup ? signup() : loginForm()),
     joinSide()));
 })();
