@@ -737,6 +737,11 @@ class LiveSession {
       open: this.canAnswer(slide), phase: this.displayPhase(slide),
       mine: this.mineOf(slide, this.bucket(slide.id).get(pid)),
     };
+    if (slide.type === 'quiz' && (o.phase === 'wait' || o.phase === 'ready')) {
+      // 보기는 모두에게 한꺼번에 열린다: 열리기 전에는 몇 개인지만 보낸다
+      o.config.optionCount = (o.config.options || []).length;
+      o.config.options = [];
+    }
     if (this.answerShown(slide)) {
       // 정답 공개 뒤: 휴대폰은 내 답이 맞았는지 보여 준다. 답하지 않았으면 right는 null
       o.shown = true;

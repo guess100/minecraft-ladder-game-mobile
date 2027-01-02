@@ -11,7 +11,7 @@ const dbOpen = require('./db').open;
 const createAuth = require('./auth');
 const { Manager, cleanSettings } = require('./live');
 const T = require('./types');
-const { rawCsv, summaryCsv } = require('./export');
+const { rawCsv, summaryCsv, resultXlsx } = require('./export');
 const { runMaintenance, DEFAULT_RETENTION_DAYS } = require('./maintenance');
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
@@ -208,7 +208,11 @@ function createApp(opts = {}) {
     db.run('INSERT INTO presentations(id, owner_id, title, settings, slides, created_at, updated_at) VALUES(?,?,?,?,?,?,?)', id, user.id, cleanText(body.title, 80) || '제목 없는 발표', JSON.stringify(cleanSettings(body.settings)), JSON.stringify(slides), now, now);
     return { id };
   });
-  route('GET', '/api/presentations/:id', { auth: 'user' }, ({ user, params }) => presOut(ownPresentation(user, params.id)));
+  route('GET', '/api/presentations/:id', { auth: 'user' }, ({ user, params }) => {
+    const p = ownPresentation(user, params.id);
+    const on = mgr.liveOf(p.id).at(-1); // 지금 이 자료로 진행 중인 발표: 편집 화면이 "발표 이어 하기"를 보여 준다
+    return { ...presOut(p), live: on ? { id: on.id, code: on.code, startedAt: on.startedAt, joined: on.namedCount() } : null };
+  });
   route('PUT', '/api/presentations/:id', { auth: 'user', limit: 512 * 1024 }, ({ user, params, body }) => {
     const p = ownPresentation(user, params.id);
     // base = 화면이 불러온 판의 updatedAt. 그사이 다른 창이 고쳤으면 덮어쓰지 않고 알려 준다. base 없이 보내면 그대로 저장한다
@@ -298,12 +302,17 @@ function createApp(opts = {}) {
   route('GET', '/api/sessions/:id/results', { auth: 'user' }, ({ user, params }) => ownSession(user, params.id).results());
   route('GET', '/api/sessions/:id/export', { auth: 'user' }, ({ user, params, query, res }) => {
     const s = ownSession(user, params.id);
-    const kind = query.get('kind') === 'summary' ? 'summary' : 'raw';
-    const csv = kind === 'summary' ? summaryCsv(s) : rawCsv(s, query.get('protect') !== '0');
+    const kind = ['summary', 'xlsx'].includes(query.get('kind')) ? query.get('kind') : 'raw';
+    const protect = query.get('protect') !== '0';
+    const body = kind === 'xlsx' ? resultXlsx(s, protect) : kind === 'summary' ? summaryCsv(s) : rawCsv(s, protect);
     db.audit(user.id, 'session.export', `${s.id} ${kind}`);
-    const name = encodeURIComponent(`${s.title}-${kind === 'summary' ? '집계' : '응답목록'}.csv`);
-    res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="result.csv"; filename*=UTF-8''${name}`, 'Cache-Control': 'no-store' });
-    res.end(csv);
+    const ext = kind === 'xlsx' ? 'xlsx' : 'csv';
+    const name = encodeURIComponent(`${s.title}-${{ xlsx: '결과', summary: '집계', raw: '응답목록' }[kind]}.${ext}`).replace(/['()*]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase());
+    res.writeHead(200, {
+      'Content-Type': kind === 'xlsx' ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : 'text/csv; charset=utf-8',
+      'Content-Disposition': `attachment; filename="result.${ext}"; filename*=UTF-8''${name}`, 'Cache-Control': 'no-store',
+    });
+    res.end(body);
     return undefined;
   });
   route('DELETE', '/api/sessions/:id', { auth: 'user' }, ({ user, params }) => {

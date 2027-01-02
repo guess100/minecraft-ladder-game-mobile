@@ -372,6 +372,13 @@ test('투표형: 바로 응답 받기, 실시간 결과, 다음 슬라이드로 
   const sum = await api('GET', `/api/sessions/${s.id}/export?kind=summary`);
   assert.match(sum.text, /한식,3,75/);
   assert.match(sum.text, /일식,0,0,정답/);
+  const book = await fetch(base + `/api/sessions/${s.id}/export?kind=xlsx&protect=0`, { headers: { cookie } });
+  assert.match(book.headers.get('content-type'), /spreadsheetml\.sheet$/);
+  assert.match(decodeURIComponent(book.headers.get('content-disposition')), /-결과\.xlsx$/);
+  const sheets = unzip(Buffer.from(await book.arrayBuffer()));
+  assert.match(sheets['xl/workbook.xml'], /질문별 집계.*응답 목록/);
+  assert.match(sheets['xl/worksheets/sheet1.xml'], />한식<\/t><\/is><\/c><c r="B\d+" s="0"><v>3<\/v><\/c><c r="C\d+" s="0"><v>75<\/v>/, '숫자는 숫자 칸으로 들어간다');
+  assert.match(sheets['xl/worksheets/sheet2.xml'], /회의를 줄여 주세요/);
 
   v = (await cmd(s.id, { type: 'end' })).json;
   assert.equal(v.status, 'ended');
@@ -1150,6 +1157,25 @@ test('한 주소에서 새 기기가 너무 많이 참가하면 막는다', asyn
   await a3.close();
 });
 
+// 압축 파일을 풀어 { 이름: 글 }로. 엑셀 내보내기가 제대로 된 파일인지 본다(차례표·길이·검사값까지)
+function unzip(buf) {
+  const zlib = require('node:zlib');
+  const end = buf.lastIndexOf(Buffer.from('504b0506', 'hex'));
+  const out = {};
+  let at = buf.readUInt32LE(end + 16);
+  for (let i = 0; i < buf.readUInt16LE(end + 10); i++) {
+    assert.equal(buf.readUInt32LE(at), 0x02014b50);
+    const [crc, size, full, n] = [buf.readUInt32LE(at + 16), buf.readUInt32LE(at + 20), buf.readUInt32LE(at + 24), buf.readUInt16LE(at + 28)];
+    const local = buf.readUInt32LE(at + 42);
+    const name = buf.toString('utf8', at + 46, at + 46 + n);
+    const data = zlib.inflateRawSync(buf.subarray(local + 30 + n, local + 30 + n + size));
+    assert.deepEqual([data.length, zlib.crc32(data)], [full, crc], name);
+    out[name] = data.toString('utf8');
+    at += 46 + n;
+  }
+  return out;
+}
+
 // 서버를 하나 더 띄워 쓰는 시험의 도우미
 async function other(opts, fn) {
   const a = createApp({ memory: true, quiet: true, env: { ADMIN_USER: 'admin', ADMIN_PASSWORD: 'admin-pass-1234' }, ...opts });
@@ -1175,11 +1201,13 @@ test('퀴즈: 준비 3·2·1이 끝나야 보기와 타이머가 열리고, 준�
   assert.equal(v.deadline, 0);
   const st = await p.next((m) => m.type === 'state' && m.phase === 'ready');
   assert.ok(st.readyMs > 0 && !st.deadline);
+  assert.deepEqual([st.slide.config.options, st.slide.config.optionCount], [[], 2], '보기는 열리기 전에 휴대폰으로 보내지 않는다');
   assert.equal((await p.answer(1)).type, 'error', '준비 중에는 답할 수 없다');
   for (const type of ['next', 'reveal', 'next']) v = (await cmd(s.id, { type })).json; // 스페이스를 여러 번 눌러도
   assert.equal(v.phase, 'ready', '정답이 공개되거나 다음으로 넘어가지 않는다');
   const open = await p.next((m) => m.type === 'state' && m.phase === 'open');
   assert.equal(open.timerMs, 20000);
+  assert.deepEqual(open.slide.config.options, ['a', 'b']);
   assert.ok(open.deadline - open.now > 19000, '제한 시간은 보기가 열릴 때부터 센다');
   assert.equal((await p.answer(1)).type, 'ack');
   await p.next((m) => m.type === 'state' && m.phase === 'result');
@@ -1262,6 +1290,16 @@ test('두 창에서 같은 자료를 고치면 덮어쓰지 않고 알려 준다
   assert.equal((await api('GET', `/api/presentations/${id}`)).json.title, '첫째 창');
   assert.equal((await put('둘째 창', a.json.updatedAt)).status, 200);
   assert.equal((await put('그대로 저장', undefined)).status, 200, '판을 보내지 않으면 그대로 저장한다');
+  // 편집 화면은 이 자료로 진행 중인 발표가 있는지도 안다
+  assert.equal(mine.live, null);
+  const { json: run } = await api('POST', `/api/presentations/${id}/sessions`, {});
+  assert.equal(run.error, '1번 슬라이드(객관식): 질문을 입력해 주세요.\n1번 슬라이드(객관식): 보기를 2개 이상 입력해 주세요.');
+  assert.deepEqual(run.problems.map((x) => [x.slide, x.type]), [[0, '객관식'], [0, '객관식']]);
+  await api('PUT', `/api/presentations/${id}`, { title: '진행', settings: {}, slides: [{ type: 'content', question: '안내', config: {} }] });
+  const { json: on } = await api('POST', `/api/presentations/${id}/sessions`, {});
+  const live = (await api('GET', `/api/presentations/${id}`)).json.live;
+  assert.deepEqual([live.id, live.code, live.joined], [on.id, on.code, 0]);
+  await cmd(on.id, { type: 'end' });
 });
 
 test('초대 링크는 쓰기 전에 확인할 수 있고, 사용 기록에는 발표 제목이 붙는다', async () => {

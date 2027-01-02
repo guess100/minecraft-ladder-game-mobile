@@ -1,6 +1,7 @@
 'use strict';
-// 결과 내보내기: 엑셀에서 한글이 깨지지 않도록 UTF-8 BOM을 붙인 CSV.
+// 결과 내보내기: 엑셀 파일 하나(질문별 집계 + 응답 목록), 또는 CSV(한글이 깨지지 않도록 UTF-8 BOM을 붙인다).
 const T = require('./types');
+const { workbook, head, title } = require('./xlsx');
 
 const SMALL_GROUP = 5;
 
@@ -36,7 +37,7 @@ function valueText(slide, value) {
 
 // 응답 한 건이 한 줄. protect=true면 참가자가 5명 미만일 때 글로 쓴 응답을 뺀다.
 // 이름은 "응답에 이름 기록" 설정을 켠 발표에서만 붙는다. 그 밖에는 "참가자 N"으로 나온다.
-function rawCsv(s, protect) {
+function rawRows(s, protect) {
   const small = protect && s.participants.size < SMALL_GROUP;
   const named = s.settings.names;
   const who = (pid) => {
@@ -44,7 +45,7 @@ function rawCsv(s, protect) {
     if (!p) return '';
     return named && p.nickname ? p.nickname : `참가자 ${p.seq}`;
   };
-  const rows = [['슬라이드', '유형', '질문', '참가자', '응답', '정답 여부', '점수', '숨김', '응답 시각']];
+  const rows = [head(['슬라이드', '유형', '질문', '참가자', '응답', '정답 여부', '점수', '숨김', '응답 시각'])];
   const qnaRows = (label, question) => {
     for (const q of [...s.questions.values()].sort((a, b) => a.at - b.at)) {
       rows.push([label, 'Q&A', question, who(q.pid), small ? '(인원이 적어 제외)' : q.text, '', `공감 ${q.votes.size}`, q.status === 'hidden' ? '숨김' : q.status === 'answered' ? '답변 완료' : q.status === 'pending' ? '승인 안 됨' : '', stamp(q.at)]);
@@ -75,92 +76,100 @@ function rawCsv(s, protect) {
     }
   });
   if (!qnaDone && s.questions.size) qnaRows('', '참가자 질문');
-  return toCsv(rows);
+  return rows;
 }
 
 // 문항별 집계.
-function summaryCsv(s) {
+function summaryRows(s) {
   const res = s.results();
   const rows = [['진행', s.title], ['시작', stamp(s.startedAt)], ['종료', stamp(s.endedAt)], ['참가자 수', res.joined]];
   if (res.rating.count) rows.push(['참가자 평점', `${res.rating.avg} / 5 (${res.rating.count}명)`]);
   rows.push([]);
   const qnaBlock = (list) => {
-    rows.push(['질문', '공감', '상태']);
+    rows.push(head(['질문', '공감', '상태']));
     for (const q of list) rows.push([q.text, q.votes, { visible: '', answered: '답변 완료', hidden: '숨김', pending: '승인 안 됨' }[q.status]]);
     rows.push([]);
   };
   s.slides.forEach((slide, i) => {
     if (slide.type === 'content') return;
-    rows.push([`${i + 1}. ${slide.question}`, T.TYPE_NAMES[slide.type]]);
+    rows.push(title([`${i + 1}. ${slide.question}`, T.TYPE_NAMES[slide.type]]));
     const c = slide.config;
     if (slide.type === 'qna') return qnaBlock(s.qnaList(null, true));
     const t = s.tallyFor(slide, { forHost: true, forExport: true, includeHidden: true });
     rows.push(['응답자 수', t.n]);
     switch (slide.type) {
       case 'choice':
-        rows.push(['보기', '응답 수', '비율(%)', c.correct.length ? '정답' : '']);
+        rows.push(head(['보기', '응답 수', '비율(%)', c.correct.length ? '정답' : '']));
         c.options.forEach((o, k) => rows.push([o, t.counts[k], pct(t.counts[k], t.n), c.correct.includes(k) ? '정답' : '']));
         break;
       case 'quiz':
         rows.push(['정답자 수', t.right]);
         if (c.mode === 'type') {
-          rows.push(['입력한 답', '응답 수', '정답']);
+          rows.push(head(['입력한 답', '응답 수', '정답']));
           for (const a of t.answers) rows.push([a.text, a.count, a.ok ? '정답' : '']);
         } else {
-          rows.push(['보기', '응답 수', '비율(%)', '정답']);
+          rows.push(head(['보기', '응답 수', '비율(%)', '정답']));
           c.options.forEach((o, k) => rows.push([o, t.counts[k], pct(t.counts[k], t.n), c.correct.includes(k) ? '정답' : '']));
         }
         break;
       case 'wordcloud':
-        rows.push(['단어', '횟수', '숨김']);
+        rows.push(head(['단어', '횟수', '숨김']));
         for (const w of t.words) rows.push([w.word, w.count, w.hidden ? '숨김' : '']);
         break;
       case 'scale':
-        rows.push(['항목', '평균', ...Array.from({ length: c.max }, (_, k) => `${k + 1}점`)]);
+        rows.push(head(['항목', '평균', ...Array.from({ length: c.max }, (_, k) => `${k + 1}점`)]));
         c.items.forEach((it, k) => rows.push([it, t.items[k].avg, ...t.items[k].dist]));
         break;
       case 'ranking':
-        rows.push(['순위', '보기', '점수', '1위로 고른 수']);
+        rows.push(head(['순위', '보기', '점수', '1위로 고른 수']));
         t.order.forEach((opt, pos) => rows.push([pos + 1, c.options[opt], t.score[opt], t.firsts[opt]]));
         break;
       case 'points':
-        rows.push(['보기', '받은 점수 합', '비율(%)', '1인 평균']);
+        rows.push(head(['보기', '받은 점수 합', '비율(%)', '1인 평균']));
         t.order.forEach((opt) => rows.push([c.options[opt], t.sums[opt], pct(t.sums[opt], t.total), t.avg[opt]]));
         break;
       case 'grid':
-        rows.push(['항목', `${c.xLabel || '가로축'} 평균`, `${c.yLabel || '세로축'} 평균`]);
+        rows.push(head(['항목', `${c.xLabel || '가로축'} 평균`, `${c.yLabel || '세로축'} 평균`]));
         c.items.forEach((it, k) => rows.push([it, t.items[k].x, t.items[k].y]));
         break;
       case 'pin':
         if (c.correct) rows.push(['정답 영역 안에 꽂은 수', t.hit]);
-        rows.push(['핀의 위치는 "응답 목록" 파일에 있어요.']);
+        rows.push(['핀의 위치는 "응답 목록"에 있어요.']);
         break;
       case 'number':
         rows.push(['평균', t.mean], ['중앙값', t.median]);
         if (c.correct !== null) rows.push(['정답', c.correct], ['허용 오차', c.margin], ['맞힌 수', t.hit]);
-        rows.push([t.exact ? '값' : '구간', '응답 수']);
+        rows.push(head([t.exact ? '값' : '구간', '응답 수']));
         for (const b of t.bins) rows.push([t.exact ? b.from : `${b.from}~${b.to}`, b.count]);
         break;
       case 'open':
         rows.push(['응답 수', t.total]);
         if (slide.config.vote) {
-          rows.push(['공감을 많이 받은 응답', '공감']);
+          rows.push(head(['공감을 많이 받은 응답', '공감']));
           for (const it of t.items.filter((x) => x.votes > 0).slice(0, 10)) rows.push([it.text, it.votes]);
         }
-        rows.push(['응답 내용은 "응답 목록" 파일에 있어요.']);
+        rows.push(['응답 내용은 "응답 목록"에 있어요.']);
         break;
     }
     rows.push([]);
   });
   if (res.qna) {
-    rows.push(['참가자 질문']);
+    rows.push(title(['참가자 질문']));
     qnaBlock(res.qna);
   }
   if (res.board) {
-    rows.push(['퀴즈 순위'], ['순위', '이름', '점수']);
+    rows.push(title(['퀴즈 순위']), head(['순위', '이름', '점수']));
     for (const r of res.board) rows.push([r.rank, r.name, r.score]);
   }
-  return toCsv(rows);
+  return rows;
 }
 
-module.exports = { rawCsv, summaryCsv };
+const rawCsv = (s, protect) => toCsv(rawRows(s, protect));
+const summaryCsv = (s) => toCsv(summaryRows(s));
+// 시트 둘: 보고서에 옮겨 쓰기 좋은 집계가 앞, 한 줄에 응답 하나인 목록이 뒤(첫 줄 고정, 거르기 단추)
+const resultXlsx = (s, protect) => workbook([
+  { name: '질문별 집계', rows: summaryRows(s), widths: [44] },
+  { name: '응답 목록', rows: rawRows(s, protect), widths: [10, 14, 36, 16, 50, 11, 11, 15, 20], filter: true },
+]);
+
+module.exports = { rawCsv, summaryCsv, resultXlsx };
